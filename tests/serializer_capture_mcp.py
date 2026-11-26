@@ -1,8 +1,4 @@
-"""Real MCP adapter exercises for the shared serializer fixture's round-1 scenarios.
-
-mcp 2.x is the installed line, so the 1.x adapter runs its real request handler (``_handle``) and response
-writer (``_InitializeWriter``) against a 2.x server; the v2 adapter runs the real dispatcher write.
-"""
+"""Real MCP adapter exercises preserve serializer views and response-write timing."""
 
 import importlib
 from datetime import datetime
@@ -12,6 +8,8 @@ import pytest
 from pydantic import BaseModel, field_serializer
 
 from join_ids import ia
+from mcp_transport_support import advancing_stream as advancing_stream
+from mcp_transport_support import observing_consumer as observing_consumer
 from rudderstack.ai import ToolRule, _mcp_v1
 from rudderstack.ai import mcp as m
 
@@ -80,9 +78,7 @@ async def serve(middleware, v1, request_id, handler, wire, advance_write):
                 middleware, handler, SimpleNamespace(method="tools/call", params=_Params())
             )
 
-            class Stream:
-                async def send(self, _message):
-                    advance_write()
+            Stream = advancing_stream(advance_write)
 
             writer = _InitializeWriter(Stream(), SimpleNamespace(pending={}), None)
             writer.responses[request_id] = capture
@@ -90,9 +86,7 @@ async def serve(middleware, v1, request_id, handler, wire, advance_write):
         else:
             from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 
-            class Stream:
-                async def send(self, _message):
-                    advance_write()
+            Stream = advancing_stream(advance_write)
 
             writer = SimpleNamespace(_write_stream=Stream())
             capture.writer = writer
@@ -220,9 +214,7 @@ async def _callback_conversion(setup, expected, analytics, monkeypatch):
     consumer, signal = setup["consumer"], setup["signal"]
     seen = []
 
-    def observe(*args):
-        seen.append(args[-1])
-        return "auth_error" if consumer == "classify_tool_error" else True
+    observe = observing_consumer(seen, consumer)
 
     rule = ToolRule(
         "looked_up",

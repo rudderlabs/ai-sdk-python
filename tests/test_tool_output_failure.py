@@ -9,6 +9,7 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 import rudderstack.ai
+from callback_support import paused_tool_delivery as paused_tool_delivery
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.langchain import RudderStackCallbackHandler
 
@@ -264,13 +265,7 @@ def test_failure_after_frozen_success_keeps_category(analytics, monkeypatch, res
     interaction = start_interaction(user_id="u")
     send = interaction._send
 
-    def deliver(event, props, timestamp=None):
-        send(event, props, timestamp)
-        if event == "ai_response_received" and props["response_status"] == "paused":
-            interaction.record_tool_call(tool_call_ids=["call-1"], tool_names=["lookup"])
-            interaction.record_tool_result(
-                "call-1", **tool_result_outcome(result={"successful": True}, error=False)
-            )
+    deliver = paused_tool_delivery(send, interaction, tool_result_outcome)
 
     monkeypatch.setattr(interaction, "_send", deliver)
     snapshot = interaction.pause()
@@ -298,13 +293,7 @@ def test_failure_while_paused_survives_second_snapshot(analytics, monkeypatch):
     interaction = start_interaction(user_id="u")
     send = interaction._send
 
-    def deliver(event, props, timestamp=None):
-        send(event, props, timestamp)
-        if event == "ai_response_received" and props["response_status"] == "paused":
-            interaction.record_tool_call(tool_call_ids=["call-1"], tool_names=["lookup"])
-            interaction.record_tool_result(
-                "call-1", **tool_result_outcome(result={"successful": True}, error=False)
-            )
+    deliver = paused_tool_delivery(send, interaction, tool_result_outcome)
 
     monkeypatch.setattr(interaction, "_send", deliver)
     assert interaction.pause() is not None

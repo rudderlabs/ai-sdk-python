@@ -1,4 +1,4 @@
-"""SDK-6111 (Claude Agent SDK adapter): turn extras across deployed-ID rows, provider hints, dated rows."""
+"""Claude Agent usage retains deployed model IDs, provider hints and turn extras."""
 
 import asyncio
 import copy
@@ -10,6 +10,7 @@ import pytest
 from claude_agent_sdk._internal.message_parser import parse_message
 
 import rudderstack.ai
+from claude_agent_support import messages as _shared_messages
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messages
 
@@ -124,9 +125,7 @@ def c2_frames(session, first_label="bedrock", second_label="firstParty"):
 
 
 async def _run(frames, resumed):
-    async def messages():
-        for frame in frames:
-            yield parse_message(frame)
+    messages = _shared_messages(frames)
 
     with ai_interaction(user_id="u"):
         async for _ in tracked_messages(messages(), resumed=resumed):
@@ -399,9 +398,7 @@ async def test_gd_alias_group_order_and_models_seen_across_results(analytics, en
         start, end = entry["input"]["reverse_range"]
         frames[start:end] = reversed(frames[start:end])
 
-    async def messages():
-        for frame in frames:
-            yield parse_message(frame)
+    messages = _shared_messages(frames)
 
     with interaction.activate():
         async for _ in tracked_messages(messages(), usage_baseline={"model_usage": {}, "total_cost_usd": 0}):

@@ -6,20 +6,17 @@ Example:
     >>> instrument_litellm()  # once at startup  # doctest: +SKIP
     >>> litellm.completion(model="anthropic/claude-sonnet-4-5", messages=messages)  # doctest: +SKIP
 
-This is the path for frameworks that call LiteLLM (CrewAI, DSPy, smolagents). One public call is one
-recorded call: LiteLLM's ``fallbacks=`` retries through ``litellm.acompletion`` again, and those inner
-attempts are not reported on their own. Cost is LiteLLM's ``_hidden_params["response_cost"]`` (the
-provider's own cost when it reports one, e.g. OpenRouter's), then usage cost, else a registered price.
-Completion streams report usage only with ``stream_options.include_usage``: it is asked for when the
-caller set no ``stream_options``, and
-the extra usage-only chunk is then hidden. Their cost comes from ``usage.cost`` when present, else a
-registered price. Responses reuse the OpenAI Responses parser for usage, status, hosted and function
+Frameworks using LiteLLM (CrewAI, DSPy, smolagents) record one call per public call, excluding
+inner ``fallbacks=`` attempts. Cost uses ``_hidden_params["response_cost"]`` (the provider's cost),
+then usage cost, then a registered price. Completion streams request ``stream_options.include_usage``
+only when the caller supplied no ``stream_options`` and hide the extra usage-only chunk.
+Stream cost uses ``usage.cost`` when present, otherwise a registered price.
+Responses reuse the OpenAI Responses parser for usage, status, hosted and function
 tools, content and streamed events; inner completion bridges are excluded.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import functools
 import importlib
@@ -34,6 +31,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from ._call_content import Projection, release_call_capture
+from ._callbacks import caller as _call_owner
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
 from ._errors import report
 from ._intercept import (
@@ -95,22 +93,13 @@ _lock = threading.Lock()
 _inside_call: contextvars.ContextVar[tuple[int, Any] | None] = contextvars.ContextVar(
     "rudderstack_litellm_call", default=None
 )
-# A sync completion(fallbacks=...) inside a running event loop runs its attempts on another thread, which
-# does not see the contextvar: those attempts are recognised by their caller instead.
+# Fallback worker threads cannot see the contextvar; recognise attempts by their caller.
 _FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
 
 
 def _fallback_attempt() -> bool:
     caller = sys._getframe(2)  # the wrapper's caller
     return caller.f_globals.get("__name__") == _FALLBACKS
-
-
-def _call_owner() -> tuple[int, Any]:
-    try:
-        task = asyncio.current_task()
-    except RuntimeError:
-        task = None
-    return threading.get_ident(), task
 
 
 def _inner_call() -> bool:
@@ -127,7 +116,6 @@ def _inner_call() -> bool:
 def _module(module: ModuleType | None) -> ModuleType:
     if module is not None:
         return module
-    # Not `import litellm`: mypy runs without LiteLLM installed (it has its own dependency group).
     return importlib.import_module("litellm")
 
 
@@ -505,7 +493,6 @@ def _prepare(
         safe_call(
             _record_response_tool_results if responses else _record_chat_tool_results, interaction, request
         )  # results of earlier tool calls
-    if interaction is not None:
         from ._call_content import _Pass
         from ._core import call_details
 

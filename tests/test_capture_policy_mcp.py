@@ -1,4 +1,4 @@
-"""capture_content per feature for wrap_mcp_server (SDK-6888); mirrors the Node.js SDK's tests."""
+"""Capture_content per feature for wrap_mcp_server; mirrors the Node.js SDK's tests."""
 
 from __future__ import annotations
 

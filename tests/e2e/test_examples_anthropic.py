@@ -1,13 +1,4 @@
-"""Anthropic examples: extended thinking with a one-hour prompt cache, Bedrock and Vertex AI, SDK retries.
-
-``-m e2e`` runs each example's real client against the cassette shared with the Node.js SDK
-(spec/fixtures/cassettes/examples/node-anthropic-thinking-cache.json,
-node-anthropic-cloud-{bedrock,vertex}.json, node-provider-retries.json), replayed by the mock LLM
-server, and checks every field against the cassette.
-``-m live`` runs it against the real API behind the recording proxy and checks the events against that
-recording; each live run is skipped without its credentials. Expected values come from the cassette, never
-from what the SDK emitted.
-"""
+"""Anthropic examples cover thinking, prompt caching, cloud deployments and retries."""
 
 from __future__ import annotations
 
@@ -16,10 +7,11 @@ import json
 import math
 import os
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
+from example_support import require_env as require_env
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import assert_cassette_events
@@ -63,12 +55,6 @@ CLOUDS: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
-
-
 def price_of(example: str) -> dict[str, float]:
     """The price the example registers (its prices.py)."""
     spec = importlib.util.spec_from_file_location(f"{example}_prices", EXAMPLES / example / "prices.py")
@@ -84,11 +70,7 @@ def round8(value: float) -> float:
 
 
 def expected_cost(calls: list[dict[str, int]], price: dict[str, float]) -> float:
-    """``total_cost_usd`` of ``calls``, each rounded to 8 decimals as the SDKs price it.
-
-    ``input`` includes cached and cache-write tokens; ``cache_write_1h`` is the part of ``cache_write``
-    written to Anthropic's 1-hour cache.
-    """
+    """``total_cost_usd`` of ``calls``, each rounded to 8 decimals as the SDKs price it."""
     write = price.get("cache_write_per_mtok", price["input_per_mtok"])
     total = 0.0
     for usage in calls:
@@ -145,10 +127,7 @@ def replayed(
 def recorded_live(
     server: MockServer, example: str, upstream: str, env: dict[str, str], save_as: str, events: int = 2
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run ``example`` against the real API behind the recording proxy: its events and the recording.
-
-    ``env`` values may contain ``{proxy}``, replaced by the proxy's URL.
-    """
+    """Run ``example`` against the real API behind the recording proxy: its events and the recording."""
     write_key = f"wk_{example}_live_{uuid.uuid4().hex[:6]}"
     with RecordingProxy(upstream) as proxy:
         run_env = example_env(server, write_key, False, "ANTHROPIC") | {
@@ -164,16 +143,6 @@ def recorded_live(
     for event in found:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
     return found, cassette
-
-
-def require_env(*names: str) -> dict[str, str]:
-    missing = [name for name in names if not os.environ.get(name)]
-    if missing:
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"- skipped: no {', '.join(missing)}\n")
-        pytest.skip(f"{', '.join(missing)} not set")
-    return {name: os.environ[name] for name in names}
 
 
 def responses(events: list[dict[str, Any]]) -> list[dict[str, Any]]:

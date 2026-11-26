@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
 from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
@@ -128,11 +128,9 @@ def _usage_fields(usage: Any) -> _UsageFields:
 
 
 def _finish_reason(status: Any, incomplete_reason: Any = None) -> str:
-    """Chat Completions' terms for a Responses status.
+    """Map completed to ``stop`` and incomplete token limits (including absent reasons) to ``length``.
 
-    ``stop`` when completed, ``length`` when cut off at the output-token limit, otherwise the incomplete
-    reason (``content_filter``) or status (``failed``). An output item reports ``incomplete`` without a
-    reason: the token limit is the reason it has.
+    Otherwise keep the incomplete reason or status.
     """
     if not _text(status) or status == "completed":
         return "stop"
@@ -148,11 +146,7 @@ def _call_error(finish_reason: str) -> str | None:
 
 
 def _terminal_response(error: BaseException) -> Any:
-    """The failed or incomplete Responses response, with usage, that ``error`` was raised for, else ``None``.
-
-    The Agents SDK raises ``ModelBehaviorError`` for it without keeping the response, so it is read
-    from the raising frame (best effort): the call is billed, and its usage is what the answer cost.
-    """
+    """Recover a failed/incomplete response with billed usage from ModelBehaviorError frames, best effort."""
     if not isinstance(error, ModelBehaviorError):
         return None
     tb = error.__traceback__
@@ -385,12 +379,8 @@ def _chat_output(output: Any) -> dict[str, Any]:
 
 @dataclass
 class _Run:
-    """Per-run state shared by the hooks and the trace processor."""
-
     provider: str
     hooks: RudderStackRunHooks | None = None
-    in_flight: dict[tuple[int, int], Any] = field(default_factory=dict)
-    tool_starts: dict[str, int] = field(default_factory=dict)
 
 
 # Strong keys: a _Run's hooks hold its interaction, so weak keys never let go. Bounded (oldest go), and
@@ -410,7 +400,6 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
     are called after RudderStack's.
 
     Args:
-        interaction: The interaction to report into.
         provider: Provider label for every model call. Defaults to ``openai``.
         hooks: The caller's run hooks, forwarded every callback.
     """

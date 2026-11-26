@@ -135,9 +135,6 @@ class BoundedSet[T]:
     def discard(self, item: T) -> None:
         self._items.pop(item, None)
 
-    def remove(self, item: T) -> None:
-        del self._items[item]
-
     def clear(self) -> None:
         self._items.clear()
 

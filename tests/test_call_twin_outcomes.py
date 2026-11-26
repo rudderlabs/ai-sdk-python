@@ -60,7 +60,7 @@ def test_unset_span_preserves_wrapper_failure(analytics, terminal):
 @pytest.mark.parametrize("span_first", [False, True])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_failed_twin_pricing_provenance_survives_json(analytics, monkeypatch, error, span_first, explicit):
-    from test_sdk_6111 import review_pending
+    from test_pending_call_accounting import review_pending
 
     configure(emit_llm_calls=True, credits=lambda _: 7)
     register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)

@@ -1,13 +1,12 @@
 # Claude Agent SDK quickstart
 
-`tracked_query` is a drop-in for `claude_agent_sdk.query()`: it yields the same messages and emits the events from the final `ResultMessage`. Cost and per-model usage come from the SDK, so no prices are needed. The agent gets one tool, `lookup_order`, on a real local MCP server (`mcp_server.py`, built on the `mcp` package) configured as `orders`, and no built-in Claude Code tools.
+Uses `tracked_query` as a drop-in for `claude_agent_sdk.query()`. It yields the same messages and emits events from the final `ResultMessage`.
+
+Cost and per-model usage come from the SDK, so no prices are needed. The agent gets the `lookup_order` tool on the local `orders` MCP server. `mcp_server.py` builds that server with the `mcp` package. Built-in Claude Code tools are disabled.
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, ANTHROPIC_API_KEY
-uv run python main.py
-```
+See [Setup](../README.md#setup).
 
 stdio is the default: the Claude Agent SDK starts `mcp_server.py` itself.
 
@@ -33,7 +32,7 @@ uv run pytest tests/e2e/test_examples_agents.py -m e2e -k claude_mcp
 uv run pytest tests/e2e/test_examples.py -m e2e -k claude-agent-sdk-quickstart
 ```
 
-From the repository root. The first runs both transports against `spec/fixtures/cassettes/examples/python-claude-agent-sdk-mcp.json`, a recording of a real run replayed by the mock LLM server, and checks every event field against the recorded calls, including `mcp_server: "orders"` on the tool. The second runs the example against the mock model (which always uses the tool once) and a mock 429 (`response_status: error`, `error_type: rate_limit`, exit code 1).
+The first selection replays the real recording `spec/fixtures/cassettes/examples/python-claude-agent-sdk-mcp.json` over both transports. Checks each event field, including `mcp_server: orders`. The second selection uses a model that calls the tool once. It also checks a 429 error and exit code 1.
 
 ## Validate
 
@@ -42,10 +41,8 @@ From the repository root. The first runs both transports against `spec/fixtures/
 | `ai_user_prompt_created` | Before the first model call | `feature: claude_agent_example`, `prompt_text`; `context.wrapperLibrary.integration: claude-agent-sdk` |
 | `ai_response_received` | After the final `ResultMessage` | `response_status: success`; `llm_call_count` (one per API call, at least 2); `tool_call_count` at least 1; `tool_breakdown` row `{"tool_name": "lookup_order", "mcp_server": "orders", "call_count": 1}`; `total_cost_usd` from the SDK (greater than 0); no `total_reasoning_tokens`; `response_text` |
 
-Against the real API over stdio, through the recording proxy, with the events checked against that recording (skipped without `ANTHROPIC_API_KEY`):
+Live test against the real API over stdio. Requires `ANTHROPIC_API_KEY`:
 
 ```bash
 uv run pytest tests/e2e/test_examples_agents.py -m live -k claude_mcp
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

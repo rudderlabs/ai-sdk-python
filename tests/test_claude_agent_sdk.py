@@ -1,7 +1,4 @@
-"""The real Claude Agent SDK ``query()`` against a scripted CLI transport (no subprocess, no network).
-
-The examples' end-to-end tests run the bundled Claude Code CLI against the mock API instead.
-"""
+"""The real Claude Agent SDK ``query()`` against a scripted CLI transport (no subprocess, no network)."""
 
 import asyncio
 import contextlib
@@ -15,6 +12,8 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, Transport
 
 import rudderstack.ai
+from claude_agent_support import result as _result
+from claude_agent_support import result as _shared_result
 from rudderstack.ai import ai_context, ai_interaction
 from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messages, tracked_query
 
@@ -449,17 +448,7 @@ async def test_tracked_messages_wraps_any_stream(analytics):
 async def test_tracked_messages_later_turn_is_the_persons(analytics):
     """No prompt is known to tracked_messages: a turn that starts with its reply is user, as in Node.js."""
 
-    def result():
-        return ResultMessage(
-            subtype="success",
-            duration_ms=1,
-            duration_api_ms=1,
-            is_error=False,
-            num_turns=1,
-            session_id="s",
-            total_cost_usd=0.01,
-            usage={"input_tokens": 5, "output_tokens": 2},
-        )
+    result = _shared_result
 
     async def stream():
         yield result()
@@ -1366,19 +1355,6 @@ def errors():
     rudderstack.ai.configure(on_error=lambda error, info: seen.append((error, info)))
     yield seen
     rudderstack.ai.configure(on_error=None)
-
-
-def _result():
-    return ResultMessage(
-        subtype="success",
-        duration_ms=1,
-        duration_api_ms=1,
-        is_error=False,
-        num_turns=1,
-        session_id="s",
-        total_cost_usd=0.01,
-        usage={"input_tokens": 5, "output_tokens": 2},
-    )
 
 
 def test_a_failing_record_claude_result_never_raises(analytics, errors, monkeypatch):

@@ -127,34 +127,45 @@ def test_group_sample_detects_broken_behavior(analytics, monkeypatch, group, cas
 
         def broken(self, *args, **kwargs):
             text = original(self, *args, **kwargs)
-            return text.replace("model_dump", "BROKEN_CAPTURE") if self.name == "events.md" else text
+            return text.replace("model_dump", "BROKEN_CAPTURE") if self.name == "privacy.md" else text
 
         monkeypatch.setattr(Path, "read_text", broken)
     with pytest.raises(AssertionError):
         exercise_fixture(case, analytics, monkeypatch)
 
 
-def test_documentation_rejects_unbacked_serializer_claim(analytics, monkeypatch):
+@pytest.mark.parametrize(
+    ("document", "paragraph_start"),
+    [
+        ("privacy.md", "Capture accepts any callable"),
+        ("privacy.md", "`Interaction.pause()` keeps detached"),
+        ("privacy.md", "A failing serializer"),
+        ("privacy.md", "Provider content projections"),
+        ("privacy.md", "`Interaction.pause()` is refused"),
+        ("mcp.md", "MCP result content is captured"),
+    ],
+)
+def test_documentation_rejects_unbacked_serializer_claim(analytics, monkeypatch, document, paragraph_start):
     from pathlib import Path
 
     original = Path.read_text
 
     def read(self, *args, **kwargs):
         text = original(self, *args, **kwargs)
-        if self.name == "events.md":
-            text = text.replace(
-                "Capture accepts any callable",
-                "Serializers are always thread-safe. Capture accepts any callable",
-            )
+        if self.name == document:
+            paragraphs = text.split("\n\n")
+            index = next(i for i, p in enumerate(paragraphs) if p.startswith(paragraph_start))
+            paragraphs[index] += " Serializers are always thread-safe."
+            text = "\n\n".join(paragraphs)
         return text
 
     monkeypatch.setattr(Path, "read_text", read)
     case = copy.deepcopy(next(c for c in FIXTURE["cases"] if c["id"] == "D1-serializer"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="Serializers are always thread-safe"):
         exercise_fixture(case, analytics, monkeypatch)
 
 
-@pytest.mark.parametrize("fault", ["document", "readme_claim", "case", "stale"])
+@pytest.mark.parametrize("fault", ["document", "privacy_claim", "case", "stale"])
 def test_documentation_case_rejects_declared_fault(analytics, monkeypatch, fault):
     """A declared document, claim, backing case or stale location that is wrong fails its case."""
     from pathlib import Path
@@ -171,8 +182,8 @@ def test_documentation_case_rejects_declared_fault(analytics, monkeypatch, fault
 
         def read(self, *args, **kwargs):
             text = original(self, *args, **kwargs)
-            if fault == "readme_claim" and self.name == "README.md":
-                return text.replace("calls itself", "calls")  # docs/ still carries it
+            if fault == "privacy_claim" and self.name == "privacy.md":
+                return text.replace("calls itself", "calls")
             if fault == "stale" and self.name == "tracing.md":
                 return text + "\n\nSpans on inspects native fields first.\n"
             return text

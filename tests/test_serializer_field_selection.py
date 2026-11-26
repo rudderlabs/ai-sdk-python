@@ -1,4 +1,4 @@
-"""Python siblings of the SDK-6948 first Go review findings."""
+"""Serializer capture preserves native field selection and pending tool content."""
 
 from dataclasses import dataclass
 
@@ -6,6 +6,7 @@ import pytest
 
 from rudderstack.ai import _call_content as content
 from rudderstack.ai import configure, start_interaction
+from serializer_support import counting_payload as counting_payload
 
 
 class FailingSerializer:
@@ -101,12 +102,7 @@ def test_native_fields_keep_base_selection():
 def test_pending_tool_capture_reused_in_resumed_segment(analytics, spans):
     from rudderstack.ai import ToolRule
 
-    class Value:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Value = counting_payload()
 
     configure(
         capture_content=True,

@@ -1,4 +1,4 @@
-"""SDK-6111 / SDK-6017: call merging and pending usage across pause edge cases."""
+"""Call merging and pending usage across pause edge cases."""
 
 import json
 import threading
@@ -7,20 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import report as report
 from rudderstack.ai import configure, start_interaction
-
-
-def report(interaction, *, span=False, **fields):
-    return interaction._record(
-        **{
-            "provider": "openai",
-            "model": "gpt-4.1",
-            "from_span": span,
-            "started_ns": 100_000_000,
-            "ended_ns": 110_000_000,
-            **fields,
-        }
-    )
 
 
 def call_tokens(analytics):
@@ -102,7 +90,7 @@ def test_p2_tool_recorded_by_synchronous_track_callback_during_paused_call_deliv
         send(event, props, timestamp)
         if event == "ai_llm_response_received" and not entered:
             entered.append(True)
-            # No ID: the pause does not wait on it (SDK-6017), so it is counted now.
+            # No ID: the pause does not wait on it, so it is counted now.
             interaction.record_tool_call(tool_names=["lookup"])
 
     monkeypatch.setattr(interaction, "_send", deliver)

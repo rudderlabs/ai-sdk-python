@@ -122,9 +122,6 @@ def encode_span(
     """Encode a normalised span or a ReadableSpan with the same content policy."""
     scope_name = getattr(span.instrumentation_scope, "name", None) or None
     kinds = span_kinds(capture_content)
-    # A tool-execution span: its message content is the tool's arguments and result (tool_calls kind).
-    # Markers: GenAI semconv (also Pydantic AI v3+ and Eve), OpenInference, Traceloop, the Vercel AI SDK
-    # (ai.toolCall spans) and LangSmith's OTel exporter.
     tool_span = is_tool_span(getattr(span, "attributes", None) or {})
 
     def attributes(raw: Any, all_content: bool = False, tool_scope: bool = False) -> list[JsonDict]:

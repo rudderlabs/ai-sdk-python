@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from conftest import schema_errors
+from perf_fakes import NullAnalytics as NullAnalytics
 from rudderstack.ai import (
     DEFAULT_LIMITS,
     ErrorInfo,
@@ -218,9 +219,7 @@ def test_remembered_clients_are_capped(analytics, errors):
     configure(limits={"max_map_entries": 2})
     _core._clients.clear()
 
-    class Client:
-        def track(self, *args: Any, **kwargs: Any) -> None:
-            pass
+    Client = NullAnalytics
 
     clients = [Client() for _ in range(3)]
     for client in clients:

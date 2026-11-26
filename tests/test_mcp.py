@@ -1,10 +1,4 @@
-"""MCP server events (rudderstack.ai.mcp) against a real ``mcp`` server and client.
-
-Both protocol eras run for real: ``Client(mode="legacy")`` performs the ``initialize`` handshake
-(2025-11-25, or 2025-06-18 with the client's offer pinned), ``Client(mode="2026-07-28")`` sends the
-stateless per-request ``_meta`` envelope. Every event is validated against the v0.4 schema by the
-``local_analytics`` fixture.
-"""
+"""MCP server events (rudderstack.ai.mcp) against a real ``mcp`` server and client."""
 
 from __future__ import annotations
 
@@ -22,6 +16,9 @@ from typing import Any
 import anyio
 import httpx
 import pytest
+
+from mcp_transport_support import own_capability as own_capability
+from mcp_transport_support import register_owned_tool as register_owned_tool
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
@@ -874,11 +871,7 @@ async def test_highlevel_own_request_context_before_listing_and_after_wrapping(l
     seen: list[dict[str, Any]] = []
     server = build_server()
 
-    def register():
-        @server.tool()
-        def owned(request_context: dict[str, Any]) -> str:
-            seen.append(request_context)
-            return "ok"
+    register = register_owned_tool(server, seen)
 
     if not late:
         register()
@@ -1066,9 +1059,7 @@ async def test_server_defined_request_capability_wins(local_analytics, mode, low
         open_world_hint=True,
     )
 
-    def request_capability(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    request_capability = own_capability("request_capability")
 
     if lowlevel:
         tool = types.Tool(
@@ -1954,7 +1945,7 @@ def test_mcp_events_identity_through_identify(local_analytics):
     assert events[0]["properties"]["account_id"] == "acme"
 
 
-# --------------------------------------------------------------------------- containment (SDK-5687)
+# --------------------------------------------------------------------------- containment
 
 
 class Boom(Exception):
@@ -2053,7 +2044,7 @@ def test_track_mcp_event_subscription_never_raises(local_analytics, errors):
     assert infos(errors) == [{"kind": "internal", "where": "mcp.track_mcp_event_subscription"}]
 
 
-# --------------------------------------------------------------------------- limits (SDK-5687)
+# --------------------------------------------------------------------------- limits
 
 
 def limited(entries: int) -> list[Any]:
@@ -2587,9 +2578,7 @@ async def test_server_defined_submit_feedback_wins(local_analytics, mode, lowlev
         open_world_hint=True,
     )
 
-    def submit_feedback(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    submit_feedback = own_capability("submit_feedback")
 
     if lowlevel:
         tool = types.Tool(

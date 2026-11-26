@@ -1,14 +1,4 @@
-"""Sustained load: concurrent interactions (wrapped OpenAI calls, tool calls, streams, provider
-errors) and MCP tools/call requests, each from a new interaction, through the real RudderStack client
-to a local data plane. Phase 1 has a healthy data plane, phase 2 one that answers HTTP 500.
-
-Run with ``uv run pytest -m load tests/load -s``; LOAD_SECONDS (phase 1; phase 2 runs half as long),
-LOAD_RATE (interactions per second, each followed by one MCP call) and LOAD_WORKERS scale it. Phase 1
-also waits while the RudderStack client's queue is half full: a fast runner outruns the client's one
-upload thread, and the client then drops events, which says nothing about this SDK. Phase 2 lets the
-queue fill, and every event must be delivered, refused by the full queue, or lost after the client's
-retries. The same workload runs in the Node.js and Go SDKs.
-"""
+"""Concurrent interactions and MCP calls retain delivery accounting under sustained load."""
 
 from __future__ import annotations
 
@@ -76,9 +66,7 @@ class _Client(RudderClient):
 
 
 def _hold_nothing(record: logging.LogRecord) -> bool:
-    """pytest keeps every log record until the test ends, and the memory bound counts what they hold.
-    Drops the client's warning per refused event (_Client counts them) and keeps its other records as
-    text, without the exception that references the failed batch."""
+    """Pytest keeps every log record until the test ends, and the memory bound counts what they hold."""
     if record.msg == "analytics-python queue is full":
         return False
     record.msg, record.args, record.exc_info = record.getMessage(), (), None

@@ -1,10 +1,6 @@
-"""Span dedup state shared by every copy of this package loaded in one process (SDK-6799 part 3).
+"""Process-wide span dedup registry shared by every copy of this package on ``sys``.
 
-A vendored copy, or a second version, runs its own RudderStack span processor over the same OTel spans.
-The coverage and replacement marks, the end decision, the span ancestry and the start order therefore
-live in one registry on the ``sys`` module, as the Node.js SDK shares them through a global symbol.
-The registry holds only builtin and stdlib containers, and records read by attribute, so every copy
-reads it alike; a change of shape takes a new name.
+Builtin/stdlib containers and attribute-based records let copies share state; shape changes need a new name.
 
 Locking rules, for every user of ``lock``:
 

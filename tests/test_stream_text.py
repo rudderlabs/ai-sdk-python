@@ -1,4 +1,4 @@
-"""Streamed answer text is kept only when a classifier or evaluator will read it (SDK-5687)."""
+"""Streamed answer text is kept only when a classifier or evaluator will read it."""
 
 from __future__ import annotations
 

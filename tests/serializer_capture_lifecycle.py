@@ -1,9 +1,9 @@
 """Real provider lifecycle exercises for the shared serializer fixture."""
 
 import pytest
-from pydantic import BaseModel
 
 from rudderstack.ai import configure, start_interaction
+from serializer_support import Choice as _shared_Choice
 
 
 async def exercise_agents_callback_identity_and_exception(analytics):
@@ -205,9 +205,7 @@ async def exercise_late_real_openai_completion(analytics, typed_control):
     from rudderstack.ai.openai import wrap_openai
     from test_emit_spans import attrs
 
-    class Choice(BaseModel):
-        type: str = "function"
-        function: dict[str, str] = {"name": "answer"}
+    Choice = _shared_Choice
 
     entered, release = (asyncio.Event(), asyncio.Event())
 
@@ -387,9 +385,7 @@ def exercise_late_real_sync_completion(analytics, provider, typed_control=True):
         client = wrap_openai(raw)
     interaction = start_interaction(user_id="u", emit_prompt=False)
 
-    class Choice(BaseModel):
-        type: str = "function"
-        function: dict[str, str] = {"name": "answer"}
+    Choice = _shared_Choice
 
     def call():
         with interaction.activate():

@@ -15,7 +15,7 @@ from ._intercept import get
 
 
 def timestamp(value: Any) -> int | None:
-    """Convert the framework timestamp without changing observation timing."""
+    """Parse ISO timestamps to nanoseconds; non-string values yield ``None``."""
     if isinstance(value, str):
         return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1e9)
     return None
@@ -125,10 +125,8 @@ class AgentsIntegrationSpans:
         )
         if handle is None:
             return
-        # A model span that took an OTel span's IDs keeps them. A child that started first reserved
-        # another ID: point the reservation, and the children, at the OTel ID, unless a child was
-        # already sent; then keep the reserved ID, under the OTel span, which is exported after all.
-        # Not once a processor dropped the OTel span at its end: the model span then keeps its IDs.
+        # Adopt OTel IDs unless an exported child requires the reservation under its late OTel parent.
+        # Keep original IDs when the OTel span was dropped.
         if handle.otel_replaced:
             reserved = self.ids.get(key)
             if reserved is None:

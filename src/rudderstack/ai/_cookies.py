@@ -1,7 +1,6 @@
-"""Identity from the RudderStack JavaScript SDK (v3) cookies on an incoming request.
+"""Decode incoming identity cookies using npm ``@rudderstack/analytics-js-cookies``' ``getDecryptedValue``.
 
-The decoder is a port of ``getDecryptedValue`` from ``@rudderstack/analytics-js-cookies``. Legacy
-v1.1 cookies (``RudderEncrypt:``, AES) are not supported: they read as unreadable and are skipped.
+Legacy v1.1 ``RudderEncrypt:`` AES cookies are unreadable and skipped.
 """
 
 from __future__ import annotations

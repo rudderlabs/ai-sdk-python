@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -16,6 +15,11 @@ from mcp.server.lowlevel import Server
 from mcp.server.mcpserver import Elicit, ElicitationResult, MCPServer, Resolve
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel
+
+from mcp_transport_support import add as _shared_add
+from mcp_transport_support import broken as _shared_broken
+from mcp_transport_support import list_destinations as _shared_list_destinations
+from mock_server import free_port as free_port
 
 CLIENT_INFO = types.Implementation(name="claude-ai", title="Claude", version="0.9.2")
 INTERACTION = "com.rudderstack/interaction_id"
@@ -33,20 +37,11 @@ def build_server(name: str = "workspace-mcp", *, version: str = "1.4.0") -> MCPS
     """Tools, a static and a templated resource and a prompt, as a customer server would have."""
     server = MCPServer(name, version=version)
 
-    @server.tool()
-    def add(a: int, b: int) -> int:
-        """Add two numbers."""
-        return a + b
+    server.tool()(_shared_add)
 
-    @server.tool()
-    def broken(reason: str) -> str:
-        """Always fails."""
-        raise ValueError(f"cannot do {reason}")
+    server.tool()(_shared_broken)
 
-    @server.tool()
-    def list_destinations(workspace_id: str) -> dict[str, Any]:
-        """One page of destinations."""
-        return {"items": [workspace_id], "next_cursor": "page-2"}
+    server.tool()(_shared_list_destinations)
 
     @server.tool()
     def create_audience(answer: Annotated[ElicitationResult[Confirm], Resolve(confirm_audience)]) -> str:
@@ -159,12 +154,6 @@ def build_lowlevel(seen: list[dict[str, Any]] | None = None) -> Server[Any]:
         on_list_prompts=list_prompts,
         on_get_prompt=get_prompt,
     )
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 @contextlib.contextmanager

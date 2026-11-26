@@ -1,8 +1,4 @@
-"""Dedup honours an OTel span's own ``rudderstack.interaction_id`` (SDK-6799 part 3).
-
-A model span the app routed to another interaction (open, ended, paused or unknown) is never covered or
-adopted by the ambient interaction's SDK call. No ID, or the ambient interaction's own, dedups as before.
-"""
+"""Dedup honours an OTel span's own ``rudderstack.interaction_id``."""
 
 from __future__ import annotations
 

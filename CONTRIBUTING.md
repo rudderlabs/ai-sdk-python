@@ -4,10 +4,10 @@ Thanks for helping improve `rudderstack-ai`. This guide covers the local setup, 
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/) 0.12.24 exactly: `pyproject.toml` pins it (`[tool.uv] required-version`), and an older uv refuses to run (`uv run` fails). Check with `uv --version`; Homebrew users run `brew upgrade uv`, or use `uvx uv@0.12.24 <command>` without upgrading. uv installs the right Python for you.
+You need [uv](https://docs.astral.sh/uv/) 0.12.24 exactly: `pyproject.toml` pins it (`[tool.uv] required-version = "==0.12.24"`), and all other versions are rejected. Check with `uv --version`; use `uvx uv@0.12.24 <command>` to invoke the pinned version. uv installs the right Python for you.
 
 ```bash
-uv sync --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai   # package, every extra but LiteLLM, dev tools and all examples
+uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai   # package, every extra but LiteLLM, dev tools and all examples
 ```
 
 Three integrations need versions the workspace cannot lock next to the rest, so each has its own dependency group and environment, and the default suite skips their tests. Run them as their CI jobs do:
@@ -36,6 +36,8 @@ Three integrations need versions the workspace cannot lock next to the rest, so 
     tests/test_mcp_client_user_agent.py \
     tests/test_mcp_caller_model.py \
     tests/test_mcp_error_message.py \
+    tests/test_serializer_mcp_v1.py \
+    tests/test_serializer_mcp_delivery.py \
     tests/e2e/test_examples_mcp.py::test_mcp_server_fastmcp_v1_example -m 'not live' --cov=rudderstack.ai._mcp_v1
   ```
 
@@ -50,7 +52,7 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these on every 
 | Format | `uv run ruff format --check .` (fix with `uv run ruff format .`) |
 | Types | `uv run mypy` |
 | Unit tests + coverage | `uv run pytest --cov` (fails under 90%) |
-| Cross-SDK conformance fixtures | `uv run pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py tests/test_check.py` |
+| Cross-SDK conformance fixtures | `uv run pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py tests/test_check.py tests/test_audit_normalisation_conformance.py` |
 | Examples end to end (incl. their 429 paths), OTLP payloads posted to a real Collector | `uv run pytest -m "e2e or otlp_receiver"` (see [below](#how-the-tests-work) for `OTLP_RECEIVER_URL`) |
 | Overhead benchmarks: per interaction, per stream chunk and per MCP call, with and without the SDK ([docs/performance.md](docs/performance.md)) | `uv run pytest -m bench tests/bench` |
 | Load test: sustained interactions and MCP calls through the real RudderStack client to a local data plane (`LOAD_SECONDS`, `LOAD_RATE`) | `uv run pytest -m load tests/load` |
@@ -83,6 +85,16 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 - Tracing tests live in [`tests/tracing`](tests/tracing) and run real tracer providers through the exporter and a real RudderStack client into the mock data plane (`make_harness`, `rudder_client` in `tests/conftest.py`). [`tests/tracing_support.py`](tests/tracing_support.py) validates every `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](spec/ai-otel-span-v0.1.schema.json) and parses its `otlp` with the official OTLP protobuf definitions. The tracing examples' e2e tests are in [`tests/e2e/test_tracing_examples.py`](tests/e2e/test_tracing_examples.py).
 - With `OTLP_RECEIVER_URL` set, `uv run pytest -m "e2e or otlp_receiver"` also posts every `otlp` payload to that OTLP/HTTP receiver. Locally: `docker run --rm -p 4318:4318 -v $PWD/tests/otelcol.yaml:/etc/otelcol/config.yaml otel/opentelemetry-collector:0.162.0`, then `OTLP_RECEIVER_URL=http://127.0.0.1:4318`.
 
+Regression matrices in the [pause tests](tests/test_pause_resume.py) exercise Pause, End and RecordCall in each callable
+family above that runs on an existing interaction, including separate call/tool cap notices.
+Python uses a second thread to detect an RLock held by the callback's caller. Background hooks verify the ended interaction stays ended,
+rejects new calls, retains prior usage and emits one classification or evaluation.
+
+The [shared integration fixture](spec/fixtures/integration-spans-v0.1.json) is run by Python for all supported
+frameworks; [Python executor cases](tests/test_integration_spans.py) live alongside it without changing the shared
+language-neutral fixture.
+
+
 ### The shared spec
 
 `spec/` is copied byte for byte from [ai-sdk-node](https://github.com/rudderlabs/ai-sdk-node): the event schemas, the RudderStack catalog and the fixtures both SDKs run. Change them in the Node.js repository first, then copy them here; never edit them only here.
@@ -108,7 +120,7 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 
 1. `src/rudderstack/ai/<name>.py`, reporting into `resolve_interaction_for_call()` / `Interaction.record_call()`, with `input_tokens` normalised to include cached and cache-write tokens and the provider response ID passed for de-duplication.
 2. An extra with a tested range in `pyproject.toml`, and the integration tag value agreed with the Node.js package.
-3. Tests against the real library (extend the mock server if needed), an example under `examples/` with its e2e test, and README sections (quick start, compatibility).
+3. Tests against the real library (extend the mock server if needed), an example under `examples/` with its e2e test, and a [README integration-table entry](README.md#integrations) and [integration documentation](docs/integrations.md).
 
 ## Releasing
 

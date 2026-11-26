@@ -1,6 +1,8 @@
 # Deep Agents (Claude and Gemini)
 
-A support desk built with [Deep Agents](https://github.com/langchain-ai/deepagents) (`deepagents` on PyPI) on two providers. One `RudderStackCallbackHandler` reports every model call and tool run, both subagents included, in one `ai_response_received`. The Node.js SDK has the same example (`examples/deep-agents` in [`ai-sdk-node`](https://github.com/rudderlabs/ai-sdk-node)).
+A support desk built with [Deep Agents](https://github.com/langchain-ai/deepagents) (`deepagents` on PyPI) on two providers. One `RudderStackCallbackHandler` reports every model call and tool run, both subagents included, in one `ai_response_received`.
+
+The Node.js SDK has the same example (`examples/deep-agents` in [`ai-sdk-node`](https://github.com/rudderlabs/ai-sdk-node)).
 
 | Agent | Role | Model | Tools |
 | --- | --- | --- | --- |
@@ -14,13 +16,9 @@ The researcher is a compiled subagent (`{"name", "description", "runnable": crea
 
 ## Run
 
-From the repository root (`uv sync --all-packages --all-extras` once):
+See [Setup](../README.md#setup).
 
-```bash
-cd examples/deep-agents
-cp .env.example .env    # ANTHROPIC_API_KEY, GOOGLE_API_KEY, RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL
-uv run python main.py
-```
+Set `ANTHROPIC_API_KEY`.
 
 `GOOGLE_API_KEY` is the Gemini API key (from Google AI Studio). `langchain-google-genai` reads `GOOGLE_API_KEY`, else `GEMINI_API_KEY`; the [`google-genai-quickstart`](../google-genai-quickstart) example, on the Google Gen AI SDK, reads `GEMINI_API_KEY`. Set `ANTHROPIC_MODEL` or `GEMINI_MODEL` to use other models; register their prices too. Prices are registered for both models (`register_price`); the Gemini price is registered for provider `gcp.gemini`, the label LangChain calls carry.
 
@@ -48,7 +46,7 @@ ai_response_received
 uv run pytest tests/e2e/test_examples_agents.py -m e2e -k deep_agents
 ```
 
-From the repository root: replays [`spec/fixtures/cassettes/examples/python-deep-agents.json`](../../spec/fixtures/cassettes/examples/python-deep-agents.json), recorded from the real Anthropic and Gemini APIs, through the mock LLM server, and derives every expected value from the recording: which agent made each call (Gemini calls are the researcher's; Claude calls after `support` asks for `billing` are billing's up to its final answer), each row's provider, model, tokens and cost (registered prices x recorded usage), the tool rows with their `parent_tool`, and totals equal to the rows' sums.
+Replays [`spec/fixtures/cassettes/examples/python-deep-agents.json`](../../spec/fixtures/cassettes/examples/python-deep-agents.json), recorded from Anthropic and Gemini. Gemini calls belong to `researcher`. Claude calls after the billing delegation belong to `billing` until its final answer. Checks each row's provider, model, tokens and cost against the recording and registered rates. Checks `parent_tool` and totals against the rows' sums.
 
 ## Validate
 
@@ -62,5 +60,3 @@ Against both real APIs, through the recording proxy, with the events checked aga
 ```bash
 uv run pytest tests/e2e/test_examples_agents.py -m live -k deep_agents
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

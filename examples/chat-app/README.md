@@ -15,10 +15,9 @@ Create a JavaScript source for the page and set its write key as `RUDDERSTACK_JS
 
 ## Run
 
-```bash
-cp .env.example .env    # ANTHROPIC_API_KEY, RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL; optionally RUDDERSTACK_JS_WRITE_KEY, RUDDERSTACK_CONFIG_URL, ANTHROPIC_MODEL, PORT
-uv run python main.py   # http://localhost:3000, or set PORT
-```
+See [Setup](../README.md#setup).
+
+Set `ANTHROPIC_API_KEY`. `ANTHROPIC_MODEL` optionally overrides the model. The server defaults to http://localhost:3000. `PORT` overrides the port.
 
 Optional modes, combinable:
 
@@ -38,7 +37,7 @@ RUDDERSTACK_TRACING=1 RUDDERSTACK_PRODUCT_EVENTS=1 RUDDERSTACK_WRAP_CLIENT=0 uv 
 uv run pytest tests/e2e/test_examples.py -m e2e -k chat_app
 ```
 
-From the repository root: starts the app under uvicorn against the mock LLM server (`tests/mock_server.py`) and the mock data plane, sends the JavaScript SDK's `rl_anonymous_id` / `rl_session` cookies and `x-user-id`, posts two messages and one feedback, and checks every event against the conformance schema. Also covered: a rate-limited model (429), tracing (`RUDDERSTACK_TRACING=1`) and AI events from spans, with and without the wrapper. The tracing tests need `uv sync --all-packages`.
+Starts uvicorn and sends `rl_anonymous_id`, `rl_session` and `x-user-id`. Posts two messages and one feedback. Also covers 429 errors, tracing and product events from spans. The span cases run with and without the wrapper.
 
 ## Validate
 
@@ -53,10 +52,8 @@ From the repository root: starts the app under uvicorn against the mock LLM serv
 
 All server events carry `userId: demo_user_1` and the browser's `anonymousId` and `context.sessionId`. On a provider error the answer has `response_status: error` and `error_type: rate_limit`.
 
-Against the real API, with the mock data plane (skipped without `ANTHROPIC_API_KEY`; includes the tracing variant):
+Live test against the real API. Requires `ANTHROPIC_API_KEY`; includes the tracing variant:
 
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k chat_app
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

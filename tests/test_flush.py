@@ -17,6 +17,8 @@ import pytest
 from rudderstack.analytics.client import Client
 
 import rudderstack.ai
+from callback_support import late_flush as late_flush
+from conftest import error_records as _error_records
 from rudderstack.ai import ErrorInfo, _core, ai_interaction, ai_task, configure, start_interaction
 
 
@@ -38,6 +40,9 @@ def background(server: Any) -> Any:
     yield client, lambda: [e for e in server.events if e.get("_write_key") == write_key]
     client.join()
     configure(analytics=None)
+
+
+received = _error_records
 
 
 class Hung:
@@ -241,14 +246,6 @@ class Failing:
         raise self.error
 
 
-@pytest.fixture
-def received() -> Any:
-    seen: list[tuple[BaseException, ErrorInfo]] = []
-    configure(on_error=lambda error, info: seen.append((error, info)))
-    yield seen
-    configure(on_error=None)
-
-
 @pytest.mark.parametrize("call", ["flush", "shutdown"])
 def test_a_client_flush_error_reaches_on_error_unchanged(analytics, received, call):
     _core._clients.clear()
@@ -313,9 +310,7 @@ def test_a_client_flush_error_raised_after_the_deadline_still_reaches_on_error(a
         def track(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def flush(self) -> None:
-            release.wait()
-            raise self.error
+        flush = late_flush(release)
 
     client = Late()
     _core.note_client(client)
@@ -339,9 +334,7 @@ async def test_a_cancelled_aflush_still_passes_a_later_client_flush_error_on(ana
         def track(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        def flush(self) -> None:
-            release.wait()
-            raise self.error
+        flush = late_flush(release)
 
     client = Late()
     _core.note_client(client)

@@ -1,12 +1,4 @@
-"""Posts emitted ``otlp`` payloads verbatim to a real OpenTelemetry Collector.
-
-CI starts ``otel/opentelemetry-collector`` and sets ``OTLP_RECEIVER_URL`` (e.g.
-``http://127.0.0.1:4318``). Locally::
-
-    docker run --rm -p 4318:4318 -v $PWD/tests/otelcol.yaml:/etc/otelcol/config.yaml \
-        otel/opentelemetry-collector:0.162.0
-    OTLP_RECEIVER_URL=http://127.0.0.1:4318 uv run pytest -m otlp_receiver
-"""
+"""Posts emitted ``otlp`` payloads verbatim to a real OpenTelemetry Collector."""
 
 from __future__ import annotations
 

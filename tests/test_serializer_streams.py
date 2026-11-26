@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from serializer_support import drive as drive
 
 HIDDEN, VISIBLE = "HIDDEN_CANARY", "visible"
 calls = []
@@ -32,13 +33,6 @@ class SerDict(dict):
 def output(analytics):
     props = analytics.one("ai_llm_response_received")["properties"]
     return props.get("output_text"), props
-
-
-def drive(observer, chunks):
-    observer.started_ns = 1
-    for c in chunks:
-        observer.on_chunk(c)
-    observer.finish(None, None)
 
 
 def anthropic_chunks():
@@ -192,8 +186,7 @@ def test_anthropic_nonstream_control(analytics):
 
 @pytest.mark.parametrize("provider", ["openai_chat", "anthropic"])
 def test_real_sdk_stream_through_wrapper(analytics, monkeypatch, provider):
-    """End to end: real SDK client, real wrapper proxy, SSE transport; the SDK's own delta class gets a
-    model_dump that hides its native text (as an app pydantic serializer would)."""
+    """A real SDK stream captures the delta serializer view instead of native text."""
     configure(capture_content=True, emit_llm_calls=True, redact=False)
     calls.clear()
     if provider == "openai_chat":

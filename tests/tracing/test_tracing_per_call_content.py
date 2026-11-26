@@ -1,4 +1,4 @@
-"""product_events: per-call content (SDK-6798) built from model-call span attributes."""
+"""Product_events: per-call content built from model-call span attributes."""
 
 from __future__ import annotations
 

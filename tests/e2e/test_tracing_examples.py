@@ -1,12 +1,4 @@
-"""Run the tracing example apps end to end and validate the ``ai_otel_span`` events they sent.
-
-``-m e2e``: OpenAI and the data plane are the local mock. Each event must match
-``spec/ai-otel-span-v0.1.schema.json`` and carry valid OTLP/JSON; with ``OTLP_RECEIVER_URL`` set, each
-``otlp`` payload is also posted to that OpenTelemetry Collector. ``-m live``: the real OpenAI API
-(``OPENAI_API_KEY``), mock data plane.
-
-Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
-"""
+"""Run the tracing example apps end to end and validate the ``ai_otel_span`` events they sent."""
 
 from __future__ import annotations
 

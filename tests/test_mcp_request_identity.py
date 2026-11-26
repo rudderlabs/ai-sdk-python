@@ -872,7 +872,7 @@ async def test_oauth_identity_on_all_request_events(local_analytics, feedback):
                 assert not {"token_scopes", "country"} & properties.keys()
 
 
-# SDK-6943: every client source goes through the shared client-info rules.
+# every client source goes through the shared client-info rules.
 SENT = {
     "name": "agent for jane.doe@acme.com",
     "version": "v1.2.3",

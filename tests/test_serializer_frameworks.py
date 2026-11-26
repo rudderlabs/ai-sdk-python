@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 
 from rudderstack.ai import ToolRule, configure, start_interaction
+from serializer_support import Hiding as Hiding
 
 HIDDEN, VISIBLE = "HIDDEN_CANARY", "visible"
 
@@ -175,17 +176,6 @@ def test_agents_model_span_output_is_read_when_the_span_ends(analytics, spans, f
     events = json.dumps(analytics.events)
     assert "SENT" in events
     assert "PRIVATE_ADDED" not in events
-
-
-class Hiding:
-    """A block whose app serializer shows VISIBLE where its native fields hold HIDDEN."""
-
-    def __init__(self, shown, **native):
-        self.__dict__.update(native)
-        self._shown = shown
-
-    def model_dump(self, **kwargs):
-        return self._shown
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai_chat", "openai_responses", "bedrock"])

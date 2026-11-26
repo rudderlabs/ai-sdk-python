@@ -1,4 +1,4 @@
-"""Maintainer decisions D17-D24 and regressions for other SDK findings."""
+"""Span ownership, failure containment and completion preserve event compatibility."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from rudderstack.ai._call_content import MAX_DEPTH, strip_binary
 from rudderstack.ai._intercept import BaseStreamObserver, build_stream_helper_interceptor
 from rudderstack.ai._span_otlp import any_value
 from rudderstack.ai._version import __version__
+from stream_support import recorded_chunks as recorded_chunks
+from stream_support import stream_manager as stream_manager
 from test_emit_spans import attrs, intercepted
 
 
@@ -52,18 +54,7 @@ async def test_helper_entered_after_owner_ended_uses_current_context(
     bob = make_client()
     stream = SimpleNamespace()
 
-    class Manager:
-        def __enter__(self) -> Any:
-            return stream
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-        async def __aenter__(self) -> Any:
-            return stream
-
-        async def __aexit__(self, *args: Any) -> None:
-            pass
+    Manager = stream_manager(stream)
 
     alice = ai.start_interaction(user_id="alice")
     with alice.activate():
@@ -95,9 +86,7 @@ async def test_late_unread_stream_finishes_at_drain(analytics: Any, drain: str, 
     reads = []
     i = ai.start_interaction() if explicit else None
 
-    async def chunks() -> Any:
-        reads.append(True)
-        yield "chunk"
+    chunks = recorded_chunks(reads)
 
     async def respond(**kwargs: Any) -> Any:
         if i is not None:
@@ -154,18 +143,7 @@ async def test_helper_setup_failure_finishes_span(
     raw = iter([])
     stream = SimpleNamespace() if failure == "no_raw" else SimpleNamespace(_raw_stream=raw)
 
-    class Manager:
-        def __enter__(self) -> Any:
-            return stream
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-        async def __aenter__(self) -> Any:
-            return stream
-
-        async def __aexit__(self, *args: Any) -> None:
-            pass
+    Manager = stream_manager(stream)
 
     def broken(*args: Any) -> Any:
         raise ValueError("observer setup")

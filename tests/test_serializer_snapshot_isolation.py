@@ -1,4 +1,4 @@
-"""Regressions reconstructed from the first serializer review evidence."""
+"""Serializer snapshots detach provider data and isolate callback failures."""
 
 import asyncio
 import copy

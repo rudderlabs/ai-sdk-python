@@ -6,6 +6,7 @@ from opentelemetry.sdk.trace import TracerProvider
 
 import rudderstack.ai as ai
 from rudderstack.ai.tracing import create_span_processor
+from tracing_support import next_detached_span as next_detached_span
 
 CHAT = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai", "gen_ai.request.model": "gpt-mock"}
 
@@ -115,15 +116,7 @@ def test_ambiguous_replacement_drops_detached_followup(
         b.pause()
     first.end()
 
-    def next_b():
-        tracer.start_span(
-            "B next detached",
-            attributes={
-                **CHAT,
-                "rudderstack.interaction_id": b.id,
-                "gen_ai.completion.0.content": "B_PRIVATE",
-            },
-        ).end()
+    next_b = next_detached_span(tracer, b, CHAT)
 
     if foreign:
         with ai.ai_interaction(user_id="foreign", analytics=analytics.client):

@@ -1,13 +1,14 @@
 # Google Gen AI quickstart
 
-Wraps a `google.genai.Client` with `wrap_google_genai`. A Gemini chat calls a `get_weather` function, gets the result back and streams the answer, all in one `ai_interaction`. The example registers a price for `gemini-3.5-flash-lite` (replace it with your rates), so the event carries `total_cost_usd`.
+Wraps `google.genai.Client` with `wrap_google_genai`. A Gemini chat calls `get_weather` and streams the answer in one `ai_interaction`.
+
+The tool result is sent back before the stream starts. The registered `gemini-3.5-flash-lite` price supplies `total_cost_usd`. Replace it with your rates.
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, GEMINI_API_KEY; optionally GEMINI_MODEL, GEMINI_BASE_URL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `GEMINI_API_KEY`. `GEMINI_BASE_URL` optionally overrides the endpoint.
 
 `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `gcp.vertex_ai`, so register a price with `provider="gcp.vertex_ai"` for them.
 
@@ -17,7 +18,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples.py -m e2e -k google
 ```
 
-From the repository root: runs the example with the real `google-genai` client against the local mock server, which replays [`spec/fixtures/cassettes/google-genai.json`](../../spec/fixtures/cassettes/google-genai.json) (recorded from the real Gemini API with `gemini-3.5-flash-lite`, scrubbed), and checks every event field and the cost against it. A second test checks that a provider 429 still delivers the error event before the script exits with code 1.
+Replays [`spec/fixtures/cassettes/google-genai.json`](../../spec/fixtures/cassettes/google-genai.json) through the real Google Gen AI client. The recording is scrubbed from a real `gemini-3.5-flash-lite` run. Checks each event field and cost. Also checks delivery of a 429 error before exit code 1.
 
 ## Validate
 
@@ -34,5 +35,3 @@ Against the real API (skipped without `GEMINI_API_KEY`):
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k google
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

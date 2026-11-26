@@ -1,9 +1,8 @@
-"""Property tests for provider usage parsing: whatever a provider puts in its usage field, the app
-gets the provider SDK's result unchanged and every event the SDK sends still conforms to the spec."""
+"""Provider usage parsing preserves raw SDK outcomes and conforming events."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -19,9 +18,9 @@ from property_support import (
     outcome,
     spec_errors,
 )
+from property_support import _restore as _restore
 
 import rudderstack.ai
-from conftest import reset
 from rudderstack.ai import ai_interaction
 
 TOKEN_TOTALS = [
@@ -32,12 +31,6 @@ TOKEN_TOTALS = [
     "total_cache_write_tokens",
 ]
 analytics = Collect()
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _restore() -> Iterator[None]:
-    yield
-    reset()
 
 
 def usage(shape: dict[str, st.SearchStrategy[Any]]) -> st.SearchStrategy[Any]:
@@ -53,9 +46,7 @@ def check(
     http: Any = httpx,
     rejects: bool = False,
 ) -> None:
-    """Runs ``call`` on the raw and the wrapped client: the app sees the same result or the same error
-    (a provider SDK that ``rejects`` odd usage fails the call itself), and the SDK sends one
-    conforming answer."""
+    """Raw and wrapped clients produce the same result or error and one conforming response."""
     rudderstack.ai.configure(analytics=analytics, capture_content=False, emit_spans=False)
     analytics.events.clear()
     raw = outcome(lambda: call(make(answering(body, http))))

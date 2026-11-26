@@ -1,4 +1,4 @@
-"""SDK-6948 serializer capture regressions and shared contract driver."""
+"""Serializer capture regressions and shared contract driver."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, field_serializer
 
+from mcp_transport_support import checked_write as checked_write
 from rudderstack.ai import _call_content as content
+from serializer_support import counting_payload as counting_payload
 
 
 @pytest.mark.parametrize("buffer", [bytes, bytearray, memoryview])
@@ -23,12 +25,7 @@ def test_byte_field_serializer_runs(buffer):
 
 
 def test_repeated_duck_serializer_runs_once():
-    class Payload:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Payload = counting_payload()
 
     value = Payload()
     assert content.strip_binary([value, value]) == [{"public": 1}, {"public": 1}]
@@ -691,6 +688,7 @@ def audit_documented_serializer_behavior(path, text):
         "each serializer runs once": "test_repeated_duck_serializer_runs_once",
         "repeated references": "test_tool_size_and_rule_properties_share_pass",
         "pause keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
+        "`interaction.pause()` keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
         "later reports serialize": "test_shared_serializer_fixture",
         "reports retain no new references": "test_projected_answer_siblings_release_response",
         "a failing serializer": "test_accessor_siblings_isolate_null",
@@ -702,7 +700,7 @@ def audit_documented_serializer_behavior(path, text):
         "callbacks, rules": "test_hidden_parent_tool_results_keep_base_rule_inputs",
         "provider content projections": "test_projected_answer_siblings_release_response",
         "manual span attributes at end": "test_shared_serializer_fixture",
-        "capture runs outside sdk locks": "test_shared_serializer_fixture",
+        "`interaction.pause()` is refused": "test_shared_serializer_fixture",
         "known counter limits": "test_shared_serializer_fixture",
         "captured content honours": "test_byte_field_serializer_runs",
         "each value runs once per report": "test_tool_size_and_rule_properties_share_pass",
@@ -719,8 +717,25 @@ def audit_documented_serializer_behavior(path, text):
         "where the sdk sees only": "test_mcp_capture_waits_for_write",
     }
     paragraphs = text.split("\n\n")
-    if path == "README.md":
-        selected = [p for p in paragraphs if p.startswith("Captured content honours")]
+    if path == "docs/privacy.md":
+        selected = [
+            p
+            for p in paragraphs
+            if "Capture accepts any callable" in p
+            or p.startswith(
+                (
+                    "Each serializer runs once",
+                    "Pause keeps detached",
+                    "`Interaction.pause()` keeps detached",
+                    "A failing serializer",
+                    "MCP result content is captured",
+                    "Callbacks, rules, error classification",
+                    "Provider content projections",
+                    "`Interaction.pause()` is refused",
+                    "Known counter limits:",
+                )
+            )
+        ]
     else:
         start = next(i for i, p in enumerate(paragraphs) if "Capture accepts any callable" in p)
         selected = paragraphs[start : start + 4]
@@ -744,19 +759,17 @@ STALE_CLAIMS = ("spans on inspects native fields first",)
 
 
 def audit_declared_documents(setup):
-    """Problems in the documents, claims, backing cases and stale locations a documentation case declares.
-
-    A declared directory stands for any markdown file under it; every other SDK document must itself carry
-    each declared claim, so a document that lacks one cannot pass on another's text. The spec files are
-    shared by all SDKs: they must exist but cannot carry an SDK's wording.
-    """
+    """Problems in the documents, claims, backing cases and stale locations a documentation case declares."""
     import re
 
     root = Path(__file__).parents[1]
     problems = []
 
     def files(entry):
+        entry = "docs/privacy.md" if entry == "README.md" else entry
         found = sorted((root / entry).rglob("*.md")) if entry.endswith("/") else [root / entry]
+        if entry == "docs/privacy.md":
+            found.append(root / "docs/mcp.md")
         return [f for f in found if f.is_file()]
 
     claims = setup.get("claims_by_sdk", {}).get("python", [])
@@ -1861,8 +1874,10 @@ def exercise_fixture(case, analytics, monkeypatch):
             "known_counter_limits": ("outside",),
             "no_stale_field_walk_claim": ("serializer",),
         }
-        for path in ("docs/events.md", "README.md", "spec/CHANGELOG.md"):
+        for path in ("docs/privacy.md", "spec/CHANGELOG.md"):
             document = (Path(__file__).parents[1] / path).read_text()
+            if path == "docs/privacy.md":
+                document += "\n\n" + (Path(__file__).parents[1] / "docs/mcp.md").read_text()
             if not path.startswith("spec/"):
                 unbacked = audit_documented_serializer_behavior(path, document)
                 assert len(unbacked) == expected["unbacked_behavior_lines"], unbacked
@@ -2018,10 +2033,7 @@ async def exercise_mcp(
             from rudderstack.ai._mcp_v1 import _InitializeWriter
 
             class Stream:
-                async def send(self, message):
-                    assert not events
-                    if not success:
-                        raise OSError("write failed")
+                send = checked_write(events, success)
 
             writer = _InitializeWriter(Stream(), SimpleNamespace(pending={}), None)
             writer.responses[1] = capture
@@ -2041,10 +2053,7 @@ async def exercise_mcp(
                 async def _handle_request(self, *args):
                     pass
 
-                async def _write(self, message):
-                    assert not events
-                    if not success:
-                        raise OSError("write failed")
+                _write = checked_write(events, success)
 
             monkeypatch.setattr(
                 _mcp_v2,
@@ -2337,12 +2346,7 @@ def test_adopted_wrapper_captures_context_once(analytics):
     from rudderstack.ai import configure, start_interaction
     from rudderstack.ai._span import begin_wrapper, register_otel_call
 
-    class Context:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Context = counting_payload()
 
     configure(capture_content=True, emit_spans=True, redact=False)
     value = Context()

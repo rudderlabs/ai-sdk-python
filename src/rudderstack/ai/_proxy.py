@@ -1,9 +1,6 @@
 """Wrap provider clients and streams without monkeypatching.
 
-:class:`ClientProxy` delegates every attribute to the real client and swaps in
-interceptors only at specific paths (e.g. ``("chat", "completions", "create")``).
-The original client is never modified, so Langfuse, Datadog or any other
-instrumentation on the same SDK keeps working.
+Intercept selected client paths while delegating other attributes, preserving other instrumentation.
 """
 
 from __future__ import annotations
@@ -22,8 +19,7 @@ from ._span import completion_scope, finish_wrapper, wrapper_details
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
 
-# Python's import cache covers normal aliases; independently vendored packages share
-# this interpreter registry so the outer wrapper can unwrap their proxy safely.
+# Share proxy types across vendored packages so outer wrappers can unwrap them safely.
 _proxy_types: set[type[Any]] = vars(builtins).setdefault("_rudderstack_ai_proxy_types", set())
 
 _REWRAP = ("with_options", "copy")  # these return a new client: keep it instrumented
@@ -160,28 +156,27 @@ class _StreamProxyBase:
             completion.__exit__(None, None, None)
 
     def _finish_once(self, status: str | None, exc: BaseException | None = None) -> None:
-        if not self._done:
-            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
-            cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
-            if (
-                handle is not None
-                and handle.span_id
-                and cancelled
-                and safe_call(getattr(self._observer, "stream_complete", lambda: False))
-            ):
-                status, exc = None, None
-            if self._owner_task is not None:
-                self._owner_task.remove_done_callback(self._task_done)
-                self._owner_task = None
-            if self._interaction is not None:
-                safe_call(self._interaction.untrack_stream, self)
-            details = getattr(self._observer, "details", None) or {}
-            with wrapper_details(details, completion=True):
-                safe_call(self._observer.finish, status, exc)
-            handle = details.get("wrapper_span")
-            if handle is not None and not handle.ended:
-                safe_call(self._finish_span, handle)
-                handle._end("span_capture_error", failed=True)
+        handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+        cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
+        if (
+            handle is not None
+            and handle.span_id
+            and cancelled
+            and safe_call(getattr(self._observer, "stream_complete", lambda: False))
+        ):
+            status, exc = None, None
+        if self._owner_task is not None:
+            self._owner_task.remove_done_callback(self._task_done)
+            self._owner_task = None
+        if self._interaction is not None:
+            safe_call(self._interaction.untrack_stream, self)
+        details = getattr(self._observer, "details", None) or {}
+        with wrapper_details(details, completion=True):
+            safe_call(self._observer.finish, status, exc)
+        handle = details.get("wrapper_span")
+        if handle is not None and not handle.ended:
+            safe_call(self._finish_span, handle)
+            handle._end("span_capture_error", failed=True)
 
     def _task_done(self, task: asyncio.Task[Any]) -> None:
         self._owner_task = None
@@ -216,8 +211,7 @@ class SyncStreamProxy(_StreamProxyBase):
         self._iterator: Iterator[Any] | None = None
 
     def __iter__(self) -> Iterator[Any]:
-        # A fresh generator: CPython closes it as soon as a `for` loop breaks, so an
-        # abandoned stream is reported as cancelled right away.
+        # CPython closes this fresh generator on `break`, reporting abandoned streams as cancelled.
         try:
             with wrapper_details(getattr(self._observer, "details", None)):
                 iterator = iter(self._stream)

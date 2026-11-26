@@ -31,11 +31,7 @@ def sample_rates_of(value: Mapping[str, float] | None) -> dict[str, float]:
 
 
 def bucket(interaction_id: str) -> float:
-    """Where an interaction falls in [0, 1): the first 4 bytes of SHA-256 over its id.
-
-    Every event of the interaction gets the same draw, so they are kept or dropped together.
-    Identical in Node.js and Go.
-    """
+    """Shared interaction draw in [0, 1), using the first four SHA-256 bytes as in Node.js and Go."""
     # Pair up surrogates, then turn lone ones into U+FFFD, as Node's and Go's UTF-8 encoding does.
     canonical = interaction_id.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     digest = hashlib.sha256(canonical.encode("utf-8")).digest()
@@ -43,9 +39,8 @@ def bucket(interaction_id: str) -> float:
 
 
 def sample(event: str, properties: dict[str, Any], rates: Mapping[str, float]) -> dict[str, Any] | None:
-    """The properties to send under ``sample_rates``.
+    """Drop sampled-out events; discard app stamps and add ``sample_rate`` to events kept below rate 1.
 
-    App stamps are discarded; SDK ``sample_rate`` is added when kept below rate 1; ``None`` when sampled out.
     Events without an ``interaction_id`` draw at random.
     """
     rate = rates.get(event)

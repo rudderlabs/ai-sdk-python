@@ -1,4 +1,4 @@
-"""SDK-6799 executing review: shared coverage, call ancestry, unavailable destinations, delivery limit."""
+"""Span dedup preserves call ancestry, destination availability and delivery limits."""
 
 from __future__ import annotations
 

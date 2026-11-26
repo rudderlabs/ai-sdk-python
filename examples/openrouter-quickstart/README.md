@@ -4,10 +4,9 @@ Wraps an `openai.OpenAI` client pointed at OpenRouter with `wrap_openai(provider
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, OPENROUTER_API_KEY; optionally OPENROUTER_MODEL, OPENROUTER_BASE_URL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `OPENROUTER_API_KEY`. `OPENROUTER_BASE_URL` optionally overrides the endpoint.
 
 `OPENROUTER_MODEL` defaults to `openai/gpt-oss-20b:free`. OpenRouter sends usage on every stream: its final chunk carries `usage` and one choice with an empty delta repeating `finish_reason`, counted once.
 
@@ -17,7 +16,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples.py -m e2e -k openrouter
 ```
 
-From the repository root: runs the example against the local mock server, replays `spec/fixtures/cassettes/examples/python-openrouter-quickstart.json` and checks every event field against it (including `total_cost_usd: 0` from OpenRouter's `usage.cost`), and checks that a provider 429 still delivers the error event before the script exits with code 1.
+Replays `spec/fixtures/cassettes/examples/python-openrouter-quickstart.json` and checks each event field. Includes `total_cost_usd: 0` from OpenRouter's `usage.cost`. Also checks delivery of a 429 error before exit code 1.
 
 ## Validate
 
@@ -29,10 +28,8 @@ From the repository root: runs the example against the local mock server, replay
 
 Both events have `userId: user_42`, the forwarded `anonymousId`, and `context.wrapperLibrary.integration: openai`.
 
-Against the real API, through the recording proxy, with the events checked against that recording (skipped without `OPENROUTER_API_KEY`):
+Live test against the real API. Requires `OPENROUTER_API_KEY`:
 
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k openrouter
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

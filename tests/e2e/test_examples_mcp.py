@@ -1,14 +1,4 @@
-"""The MCP examples end to end: real servers over stdio and Streamable HTTP, on both protocol eras.
-
-``-m e2e``: ``examples/mcp-server``, ``examples/mcp-server-lowlevel`` and (in the ``mcp1`` group, ``mcp``
-1.x) ``examples/mcp-server-fastmcp-v1`` drive their ``server.py`` as an AI client would;
-``examples/openai-agents-mcp`` runs an agent (scripted mock model) against ``examples/mcp-server``. The
-server processes send their events to the mock data plane, where each one is validated against the v0.4
-schema.
-
-``-m live``: each example against the real data plane in ``RUDDERSTACK_WRITE_KEY`` /
-``RUDDERSTACK_DATA_PLANE_URL`` (the agent also against the OpenAI API); skipped without them.
-"""
+"""The MCP examples end to end: real servers over stdio and Streamable HTTP, on both protocol eras."""
 
 from __future__ import annotations
 
@@ -18,14 +8,13 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import EXAMPLES, TIMEOUT, events_for, example_env, run_script
 
 from conftest import conformance_errors
-from mock_server import MockServer
 
 # Per session (4: stdio and Streamable HTTP, each on 2025-11-25 and 2026-07-28), in order.
 SESSION = [
@@ -39,12 +28,6 @@ SESSION = [
 ]
 # One mcp_client_seen per server process and window: two stdio processes, one HTTP server.
 CLIENT_SEEN = 3
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 @pytest.mark.e2e

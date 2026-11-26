@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from rudderstack.ai import configure
-from test_sdk6111_twin_pricing_metadata import CALL, Recorder, pending
+from test_twin_pricing_metadata import CALL, Recorder, pending
 
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])

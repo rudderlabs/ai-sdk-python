@@ -1,8 +1,4 @@
-"""A completion failure after an SDK span suppressed an OTel span still sends one span (SDK-6799 part 3).
-
-Caller-owned values (exceptions, integration attributes) are read one field at a time; if the full
-message still cannot be built, the admitted core goes out with the final IDs, timing and status.
-"""
+"""A completion failure after an SDK span suppressed an OTel span still sends one span."""
 
 from __future__ import annotations
 
@@ -18,6 +14,7 @@ import rudderstack.ai as ai
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
 from rudderstack.ai._span import activate, begin_integration, finish_integration
 from rudderstack.ai.tracing import create_span_processor
+from tracing_support import nested_failure as nested_failure
 
 MODEL = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai"}
 
@@ -332,13 +329,9 @@ def test_a_bedrock_call_with_a_hostile_error_still_sends_one_span(
     error = hostile_error("str")
 
     class Client(FakeBedrock):
-        def converse(self, **kwargs: Any) -> Any:
-            run.nested()
-            raise error
+        converse = nested_failure(run, error)
 
-        def converse_stream(self, **kwargs: Any) -> Any:
-            run.nested()
-            raise error
+        converse_stream = nested_failure(run, error)
 
     client = wrap_bedrock(Client())
     with ai.ai_interaction(user_id="u"):

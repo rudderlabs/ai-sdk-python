@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from mock_server import EVENT_STREAM, MockServer
+from mock_server import server_url as server_url
 
 CASSETTES = pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes"
 REDACTED = "<redacted>"
@@ -601,10 +602,7 @@ class RecordingProxy:
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
 
-    @property
-    def url(self) -> str:
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host!s}:{port}"
+    url = property(server_url)
 
     def __enter__(self) -> RecordingProxy:
         self._thread.start()

@@ -9,6 +9,7 @@ from rudderstack.ai import configure, start_interaction
 from rudderstack.ai._core import _call_details
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
 from rudderstack.ai.openai import _chat_input_messages, _record_chat_completion
+from serializer_support import counting_payload as counting_payload
 
 
 @pytest.mark.parametrize("spans", [False, True], ids=["spans-off", "spans-on"])
@@ -147,12 +148,7 @@ def test_provider_failure_releases_handoff_capture(analytics, spans, mode):
     configure(capture_content=True, emit_llm_calls=True, emit_spans=spans, redact=False)
     memos = []
 
-    class Value:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Value = counting_payload()
 
     value = Value()
     failure = ValueError("provider failed")

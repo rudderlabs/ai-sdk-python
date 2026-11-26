@@ -60,9 +60,6 @@ __all__ = ["wrap_openai"]
 INTEGRATION = "openai"
 
 
-# ------------------------------------------------------------------ chat completions
-
-
 def _chat_tool_name(tool_call: Any) -> str | None:
     """A function tool's name, or a custom tool's."""
     name: str | None = get(get(tool_call, "function"), "name") or get(get(tool_call, "custom"), "name")
@@ -513,9 +510,6 @@ def _chat_observer(provider: str) -> Any:
     return make
 
 
-# ------------------------------------------------------------------ responses API
-
-
 def _response_tool_name(item: Any) -> str | None:
     """A function, custom or MCP tool's name; a hosted tool's type without ``_call`` (``web_search``)."""
     kind = str(get(item, "type") or "")
@@ -563,7 +557,6 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
 
 
 def _responses_text(output: Any) -> str:
-    """The answer's text of a Responses ``output``."""
     return "".join(
         get(part, "text") or ""
         for item in output or []
@@ -799,9 +792,6 @@ def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
         on_response(interaction, parsed, requested_model, started_ns, request, get(raw, "headers") or {})
 
     return record
-
-
-# ------------------------------------------------------------------ public API
 
 
 def wrap_openai[ClientT](

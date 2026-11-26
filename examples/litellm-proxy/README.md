@@ -1,6 +1,8 @@
 # LiteLLM proxy with a fallback
 
-The OpenAI client against a [LiteLLM proxy](https://docs.litellm.ai/docs/simple_proxy), wrapped with `wrap_openai(client, provider="litellm")`. It asks for a model group that fails over to another model. The proxy runs the fallback, so the app makes one request and one call is reported:
+The OpenAI client against a [LiteLLM proxy](https://docs.litellm.ai/docs/simple_proxy), wrapped with `wrap_openai(client, provider="litellm")`. It asks for a model group that fails over to another model.
+
+The proxy runs the fallback, so the app makes one request and one call is reported:
 
 - `model` is the deployment that served it (the `x-litellm-model-name` header; the body's `model` is the group the app asked for), and `provider` its vendor prefix (`openai/qwen3:1.7b` -> `openai`);
 - `requested_model` (on `usage_breakdown`) is the group the app asked for;
@@ -24,10 +26,9 @@ litellm_settings:
 
 then:
 
-```bash
-cp .env.example .env    # LITELLM_BASE_URL, LITELLM_API_KEY, LITELLM_MODEL, RUDDERSTACK_*
-uv run main.py
-```
+See [Setup](../README.md#setup).
+
+`LITELLM_BASE_URL` defaults to `http://127.0.0.1:4000/v1`. `LITELLM_API_KEY` is the proxy key. `LITELLM_MODEL` defaults to the `unavailable-model` group.
 
 ## Test without keys
 
@@ -35,7 +36,7 @@ uv run main.py
 uv run pytest tests/e2e/test_examples_litellm_proxy.py -m e2e -k litellm_proxy
 ```
 
-From the repository root: replays `spec/fixtures/cassettes/examples/node-litellm-proxy.json` (shared with the Node.js SDK's `examples/litellm-proxy`; synthetic, from LiteLLM's documented response headers) through the real OpenAI client and checks every event field against it. A second test answers with a 429 and checks the error event.
+Replays `spec/fixtures/cassettes/examples/node-litellm-proxy.json` through the real OpenAI client. The cassette is synthetic and follows LiteLLM's documented response headers. Checks each event field. Also checks a 429 error.
 
 ## Validate
 
@@ -46,5 +47,3 @@ From the repository root: replays `spec/fixtures/cassettes/examples/node-litellm
 | `ai_response_received` | 429 from the proxy | `response_status: error`, `error_type: rate_limit`; the script exits with code 1 |
 
 No live test.
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

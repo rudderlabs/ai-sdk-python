@@ -1,10 +1,8 @@
 """Google Gen AI (``google-genai``) integration, for the Gemini API and Vertex AI.
 
-Token normalisation (spec v0.4), from ``GenerateContentResponseUsageMetadata``:
-``total_token_count = prompt_token_count + tool_use_prompt_token_count + candidates_token_count +
-thoughts_token_count``, and ``prompt_token_count`` already includes ``cached_content_token_count``.
-Input is prompt + tool-use prompt, output is candidates + thoughts, and thoughts are also reported
-as reasoning tokens, so input + output equals Google's total and nothing is priced twice.
+Input is prompt + tool-use prompt (prompt already includes cached tokens); output is candidates +
+thoughts. Thoughts also appear as reasoning tokens, so input + output matches Google's total
+without pricing anything twice.
 """
 
 from __future__ import annotations
@@ -444,10 +442,8 @@ def _from_request(exc: BaseException | None) -> bool:
 class _GoogleStreamObserver(BaseStreamObserver):
     """Gemini stream usage is a running total for the request: the last value wins, never a sum.
 
-    Automatic function calling streams several requests in a row; a chunk with content after one
-    that carried a finish reason starts the next request, whose usage is added to the earlier ones.
-    Older SDK versions don't stream the requests that called a function; those come from the
-    history on later chunks, their calls counted and their usage unknown.
+    Content after a finish reason starts the next AFC request; add its usage to earlier requests.
+    Older SDKs expose unstreamed function requests in later chunks' history: count them with unknown usage.
     """
 
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
@@ -528,8 +524,8 @@ class _GoogleStreamObserver(BaseStreamObserver):
     def _note_call(self, call: Any, shown: Any = None) -> None:
         """Vertex can stream one call's arguments over several parts (``will_continue``).
 
-        The parts after the first carry no name and continue it; every other part is its own call.
-        ``shown`` is the call as its part's serializers show it; its arguments are assembled separately.
+        Nameless parts continue the open call; other parts start a call.
+        Assemble serializer-visible ``shown`` arguments separately.
         """
         if self._open is not None and not get(call, "name"):
             index = self._open

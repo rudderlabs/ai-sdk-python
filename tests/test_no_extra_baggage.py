@@ -1,7 +1,4 @@
-"""Tracing costs nothing to apps that only send product events: no OpenTelemetry install, import or load.
-
-Each check runs in a fresh interpreter, so modules already imported by other tests can't hide an import.
-"""
+"""Product-event users incur no OpenTelemetry imports or installation requirements."""
 
 import subprocess
 import sys

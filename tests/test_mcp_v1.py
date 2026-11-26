@@ -1,15 +1,8 @@
-"""MCP server events on the ``mcp`` 1.x line: a real ``FastMCP`` (and low-level ``Server``) and 1.x client.
-
-1.x serves the ``initialize`` handshake only. In-process sessions run over the in-memory transport (as
-stdio: no HTTP request); Streamable HTTP runs through uvicorn. The ``FastMCP`` example drives a real stdio
-subprocess (tests/e2e/test_examples_mcp.py). Every event is validated against the v0.4 schema by the
-``local_analytics`` fixture. Runs in the ``mcp1`` dependency group; skipped on ``mcp`` 2.x.
-"""
+"""MCP server events use real FastMCP, low-level servers and clients on the 1.x line."""
 
 from __future__ import annotations
 
 import contextlib
-import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -17,6 +10,13 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+
+from mcp_transport_support import add as _shared_add
+from mcp_transport_support import broken as _shared_broken
+from mcp_transport_support import list_destinations as _shared_list_destinations
+from mcp_transport_support import own_capability as own_capability
+from mcp_transport_support import register_owned_tool as register_owned_tool
+from mock_server import free_port as free_port
 
 pytest.importorskip("mcp.server.fastmcp", reason="needs mcp 1.x (the mcp1 dependency group)")
 
@@ -49,20 +49,11 @@ class Confirm(BaseModel):
 def build_server(name: str = "workspace-mcp") -> FastMCP:
     server = FastMCP(name)
 
-    @server.tool()
-    def add(a: int, b: int) -> int:
-        """Add two numbers."""
-        return a + b
+    server.tool()(_shared_add)
 
-    @server.tool()
-    def broken(reason: str) -> str:
-        """Always fails."""
-        raise ValueError(f"cannot do {reason}")
+    server.tool()(_shared_broken)
 
-    @server.tool()
-    def list_destinations(workspace_id: str) -> dict[str, Any]:
-        """One page of destinations."""
-        return {"items": [workspace_id], "next_cursor": "page-2"}
+    server.tool()(_shared_list_destinations)
 
     @server.tool()
     async def create_audience(ctx: Context) -> str:  # type: ignore[type-arg]
@@ -114,12 +105,6 @@ async def connect(server: Any, **kwargs: Any) -> AsyncIterator[ClientSession]:
 
 def props(recorder: Any, name: str) -> list[dict[str, Any]]:
     return [e["properties"] for e in recorder.named(name)]
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 @contextlib.contextmanager
@@ -259,9 +244,7 @@ async def test_server_defined_request_capability_wins(local_analytics, lowlevel)
         openWorldHint=True,
     )
 
-    def request_capability(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    request_capability = own_capability("request_capability")
 
     if lowlevel:
         server = Server("own-capability")
@@ -447,11 +430,7 @@ async def test_fastmcp_own_request_context_before_listing_and_after_wrapping(loc
     server = build_server()
     seen = []
 
-    def register():
-        @server.tool()
-        def owned(request_context: dict[str, Any]) -> str:
-            seen.append(request_context)
-            return "ok"
+    register = register_owned_tool(server, seen)
 
     if not late:
         register()
@@ -593,10 +572,7 @@ def test_mcp_events_helpers_find_the_1x_middleware(local_analytics):
 async def test_stateless_http_reads_the_protocol_version_header(local_analytics):
     server = FastMCP("stateless-mcp", stateless_http=True)
 
-    @server.tool()
-    def add(a: int, b: int) -> int:
-        """Add two numbers."""
-        return a + b
+    server.tool()(_shared_add)
 
     wrap_mcp_server(server, analytics=local_analytics.client)
     with serve_http(server.streamable_http_app()) as url:
@@ -651,7 +627,7 @@ async def test_unconvertible_results_and_listings_fall_back(local_analytics, mon
     assert await middleware._list(None, "tools/list", "list_tools", "tools") == []
 
 
-# --------------------------------------------------------------------------- containment (SDK-5687)
+# --------------------------------------------------------------------------- containment
 
 
 @pytest.fixture
@@ -741,10 +717,7 @@ async def test_stateless_client_seen_requires_request_metadata(local_analytics, 
 
     server = FastMCP("stateless-gating-mcp", stateless_http=True, json_response=True)
 
-    @server.tool()
-    def add(a: int, b: int) -> int:
-        """Add two numbers."""
-        return a + b
+    server.tool()(_shared_add)
 
     wrap_mcp_server(
         server,
@@ -880,9 +853,7 @@ async def test_server_defined_submit_feedback_wins(local_analytics, lowlevel):
         openWorldHint=True,
     )
 
-    def submit_feedback(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    submit_feedback = own_capability("submit_feedback")
 
     if lowlevel:
         server = Server("own-capability")

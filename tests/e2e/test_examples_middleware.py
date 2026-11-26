@@ -1,8 +1,4 @@
-"""The Django and Flask middleware examples: a real dev server, identity from the browser SDK's cookies.
-
-``-m e2e`` starts each example's server against the mock LLM server and data plane and posts one chat
-request carrying the RudderStack JavaScript SDK (v3) cookies; the events must carry that identity.
-"""
+"""Django and Flask examples forward browser-cookie identity through real dev servers."""
 
 from __future__ import annotations
 
@@ -11,11 +7,11 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import httpx
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import (
     CHAT_ANONYMOUS_ID,
     CHAT_SESSION_ID,
@@ -40,12 +36,6 @@ COOKIES = "; ".join(
     ]
 )
 QUESTION = "Where is my refund for order 7?"
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def post_chat(

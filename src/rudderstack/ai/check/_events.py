@@ -392,14 +392,14 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             action = props.get("action_type")
             if name == "ai_user_action" and isinstance(action, str):
                 actions[iid]["client" if is_client else "server"][action] += 1
-            if not is_client and props.get("surface") and name in TURN_EVENTS:  # not later feedback
-                surfaces[iid] = props["surface"]
-            if is_client and props.get("surface"):
-                client_surfaces.setdefault(iid, props["surface"])
-            if not is_client and props.get("feature") and name in TURN_EVENTS:
-                features[iid] = props["feature"]
-            if is_client and props.get("feature"):
-                client_features.setdefault(iid, props["feature"])
+            for key, server_values, client_values in (
+                ("surface", surfaces, client_surfaces),
+                ("feature", features, client_features),
+            ):
+                if not is_client and props.get(key) and name in TURN_EVENTS:  # not later feedback
+                    server_values[iid] = props[key]
+                if is_client and props.get(key):
+                    client_values.setdefault(iid, props[key])
             if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
 
@@ -410,9 +410,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         for c in by_interaction.values()
     )
 
-    # feedback types with a server endpoint, per (feature, surface): planned
-    # ([[feature:]surface:]action_type), or sent by the server on that feature's turns on that surface;
-    # others are browser-only
+    # Infer server feedback by exact turn scope; planned scopes may use wildcards, others are browser-only.
     def turn_scope(iid: str) -> tuple[str | None, str | None]:
         feature = features.get(iid) or client_features.get(iid)
         surface = surfaces.get(iid) or client_surfaces.get(iid)

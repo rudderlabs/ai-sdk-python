@@ -32,12 +32,9 @@ def active_traceparent() -> str | None:
 def mcp_meta(
     interaction: Interaction | None, existing: Mapping[str, Any] | None = None
 ) -> dict[str, Any] | None:
-    """``_meta`` for a ``tools/call`` made inside ``interaction``.
+    """Join ``tools/call`` to the interaction ID and trace ID; caller-set keys win.
 
-    Its ID; its ``trace_id`` when it has one (set by the app or linked from spans); and the active W3C
-    ``traceparent`` only when a ``link_trace_id`` span processor linked the interaction and the span is in
-    that trace, so the tool call never reports another trace than the answer. Keys the caller already set
-    win.
+    Propagate active ``traceparent`` only within the interaction's linked trace, never another trace.
     """
     if interaction is None:
         return dict(existing) if existing is not None else None

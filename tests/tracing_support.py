@@ -1,8 +1,4 @@
-"""Helpers for the tracing tests: the checks every ``ai_otel_span`` event must pass (the JSON schema
-and a strict OTLP/JSON parse) and a real tracer provider wired to the exporter.
-
-Imports OpenTelemetry: only the tracing tests import it, and they skip without the ``tracing`` extra.
-"""
+"""Real tracer providers, schema checks and strict OTLP/JSON validation for tracing tests."""
 
 from __future__ import annotations
 
@@ -78,11 +74,7 @@ def _hex_to_b64(holder: dict[str, Any], key: str, size: int) -> None:
 
 
 def parse_otlp(otlp: dict[str, Any]) -> ExportTraceServiceRequest:
-    """Parse OTLP/JSON with the official protobuf definitions, rejecting unknown fields.
-
-    OTLP/JSON differs from the plain protobuf JSON mapping only in hex trace/span ids, so convert
-    those (asserting they are hex) and let ``ParseDict`` check everything else.
-    """
+    """Parse OTLP/JSON with the official protobuf definitions, rejecting unknown fields."""
     data = copy.deepcopy(otlp)
     for resource_spans in data["resourceSpans"]:
         for scope_spans in resource_spans["scopeSpans"]:
@@ -130,3 +122,37 @@ class Harness:
     def events(self) -> list[dict[str, Any]]:
         assert self.provider.force_flush()
         return self.server.events
+
+
+def next_detached_span(tracer, b, CHAT):
+    def next_b():
+        tracer.start_span(
+            "B next detached",
+            attributes={
+                **CHAT,
+                "rudderstack.interaction_id": b.id,
+                "gen_ai.completion.0.content": "B_PRIVATE",
+            },
+        ).end()
+
+    return next_b
+
+
+def nested_failure(run, error):
+    def converse(self, **kwargs: Any) -> Any:
+        run.nested()
+        raise error
+
+    return converse
+
+
+def unbuffered_flush(self, timeout_millis: int = 30000) -> bool:
+    return True
+
+
+def span_provider(setup, MODEL):
+    def provider(**kwargs: Any) -> Any:
+        with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
+            return {"response_id": "r1"}
+
+    return provider

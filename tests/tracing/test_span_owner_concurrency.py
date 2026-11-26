@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 import rudderstack.ai as ai
 from rudderstack.ai import _core
 from rudderstack.ai.tracing import create_span_processor
+from tracing_support import next_detached_span as next_detached_span
 
 CHAT = {
     "gen_ai.operation.name": "chat",
@@ -132,15 +133,7 @@ def test_replacement_registry_race(analytics, make_client, processor, emit_spans
     assert not thread.is_alive(), "deadlock"
     assert not failures
 
-    def next_b():
-        tracer.start_span(
-            "B next detached",
-            attributes={
-                **CHAT,
-                "rudderstack.interaction_id": b.id,
-                "gen_ai.completion.0.content": "B_PRIVATE",
-            },
-        ).end()
+    next_b = next_detached_span(tracer, b, CHAT)
 
     if foreign:
         with ai.ai_interaction(interaction_id="foreign", user_id="foreign"):

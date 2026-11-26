@@ -230,7 +230,7 @@ WRAPPER_RUNS = {"off": 0, "on": 1, "messages_only": 1, "tool_calls_only": 0}
 @pytest.mark.parametrize("policy", SIBLING_POLICIES)
 def test_wrapper_span_serializes_only_exported_kinds(analytics, policy):
     """A provider wrapper span's content is message content: a tool-calls-only policy serializes none."""
-    from test_serializer_round2_threads import chat_call
+    from test_serializer_classifier_views import chat_call
 
     runs = []
 

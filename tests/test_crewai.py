@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import rudderstack.ai
+from callback_support import blocking_event_handler as blocking_event_handler
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.crewai import flush, instrument_crewai, uninstrument_crewai
@@ -636,10 +637,7 @@ async def test_kickoff_does_not_wait_for_application_completed_handler(
 ):
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
 
-    def blocked(source, event):
-        entered.set()
-        release.wait()
-        finished.set()
+    blocked = blocking_event_handler(entered, release, finished)
 
     import rudderstack.ai._core as sdk_core
 
@@ -679,10 +677,7 @@ async def test_kickoff_does_not_wait_for_application_completed_handler(
 def test_direct_agent_flush_does_not_wait_for_application_handler(analytics, server, instrumented):
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
 
-    def blocked(source, event):
-        entered.set()
-        release.wait()
-        finished.set()
+    blocked = blocking_event_handler(entered, release, finished)
 
     server.script("messages", {"json": REPLY})
     rudderstack.ai.configure(emit_llm_calls=True)

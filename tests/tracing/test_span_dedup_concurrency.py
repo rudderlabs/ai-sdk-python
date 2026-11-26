@@ -1,4 +1,4 @@
-"""SDK-6799 review: an end racing adoption, collections under the registry lock, two loaded copies."""
+"""Concurrent span adoption, registry collection and package copies preserve deduplication."""
 
 from __future__ import annotations
 
@@ -77,11 +77,7 @@ async def _sdk_call(kind: str, interaction: Any, inside: Any = lambda: None) -> 
 
 
 def _end_during_recording_check(span: Any, window: int) -> list[str]:
-    """End ``span`` on another thread while its ``window``-th ``is_recording()`` answer is in flight.
-
-    The adopting thread is held at the check until the other thread's ``end()``, and every processor's
-    end hook, has returned; it then gets the answer read before the end, as a preempted thread would.
-    """
+    """End ``span`` on another thread while its ``window``-th ``is_recording()`` answer is in flight."""
     original = span.is_recording
     calls, hit = 0, []
 

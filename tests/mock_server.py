@@ -1,21 +1,4 @@
-"""Local stand-in for the OpenAI, Anthropic, Google Gen AI, Bedrock Runtime and RudderStack data plane APIs.
-
-Tests and the example apps point the real SDK clients at this server (``OPENAI_BASE_URL``,
-``ANTHROPIC_BASE_URL``, ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME``, the RudderStack data plane URL), so
-everything above the socket is the real code path. Standard library only, so it runs before any
-dependency is installed.
-
-By default it answers like a tiny model: it calls the first tool offered when no tool result
-is in the conversation yet, otherwise it answers in text. Gemini requests replay
-``spec/fixtures/cassettes/google-genai.json`` in order (``mock-rate-limited`` gets a 429). Tests that
-need exact payloads queue them with :meth:`MockServer.script`.
-Bedrock Converse replays the recorded (or synthetic) cassette
-``spec/fixtures/cassettes/bedrock-converse.json``.
-
-Run it standalone to try the examples without API keys::
-
-    python tests/mock_server.py --port 8787
-"""
+"""Local provider API and RudderStack data plane replies for real SDK clients."""
 
 from __future__ import annotations
 
@@ -26,6 +9,7 @@ import gzip
 import itertools
 import json
 import pathlib
+import socket
 import struct
 import threading
 import zlib
@@ -230,6 +214,12 @@ class _State:
         self.cassette_turns: dict[str, int] = defaultdict(int)
 
 
+def server_url(self) -> str:
+    """Base URL, e.g. ``http://127.0.0.1:52341``."""
+    host, port = self._httpd.server_address[:2]
+    return f"http://{host!s}:{port}"
+
+
 class MockServer:
     """Threaded HTTP server; use as a context manager or call :meth:`start` / :meth:`stop`."""
 
@@ -240,11 +230,7 @@ class MockServer:
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
 
-    @property
-    def url(self) -> str:
-        """Base URL, e.g. ``http://127.0.0.1:52341``."""
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host!s}:{port}"
+    url = property(server_url)
 
     @property
     def openai_base_url(self) -> str:
@@ -857,6 +843,12 @@ def main() -> None:
     print(f"  RUDDERSTACK_DATA_PLANE_URL={server.url}", flush=True)
     with contextlib.suppress(KeyboardInterrupt):
         server._httpd.serve_forever()
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 if __name__ == "__main__":

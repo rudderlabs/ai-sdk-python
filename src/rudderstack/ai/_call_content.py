@@ -1,9 +1,7 @@
-"""Per-call content of ``ai_llm_response_received`` (SDK-6798).
+"""Per-call content of ``ai_llm_response_received``.
 
 Input messages, output text and requested tool calls in the OpenTelemetry GenAI shapes. Opt-in:
 ``emit_llm_calls`` and ``capture_content``.
-
-Mirrors ``src/core/call-content.ts`` and ``genai-messages.ts`` of the Node.js SDK.
 """
 
 from __future__ import annotations
@@ -395,9 +393,8 @@ def _plain_or_none(value: Any) -> Any:
 def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """JSON-compatible copy: typed containers become dicts; unsupported objects are omitted.
 
-    Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
-    value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
-    that is neither a string nor an integer (an integer key becomes its decimal string).
+    Omit native bytes, cycles, nesting beyond :data:`MAX_DEPTH`, and mappings with non-string/non-integer
+    keys via :data:`_DROP`; containers lose omitted entries and integer keys become decimal strings.
     """
     if value is _NULL:
         return None
@@ -743,8 +740,7 @@ def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMe
     return copied
 
 
-# ---------------------------------------------------------------- GenAI message builders
-# Shared by every integration so the same request maps to the same parts. Nothing is masked or capped here.
+# Shared builders keep request parts consistent across integrations; masking and caps happen later.
 
 
 def message(role: str, parts: list[GenAiPart]) -> GenAiMessage:
@@ -763,7 +759,6 @@ def text_part(content: Any) -> list[GenAiPart]:
 
 
 def reasoning_part(content: Any) -> list[GenAiPart]:
-    """A reasoning or thinking part."""
     return [{"type": "reasoning", "content": content}] if isinstance(content, str) and content != "" else []
 
 
@@ -791,7 +786,6 @@ def tool_response_part(call_id: Any, response: Any = None) -> GenAiPart:
 
 
 def uri_part(modality: str, uri: Any, mime_type: Any = None) -> list[GenAiPart]:
-    """A file or image given by URL."""
     if not isinstance(uri, str) or uri == "":
         return []
     if uri[:5].lower() == "data:":  # inline data: the kind only, never the bytes

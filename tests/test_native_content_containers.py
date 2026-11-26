@@ -1,4 +1,4 @@
-"""SDK-6942 native container parity; keep safe fields and remove bytes."""
+"""Native content containers retain safe fields and omit binary values."""
 
 import json
 from dataclasses import make_dataclass

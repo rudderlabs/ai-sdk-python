@@ -1,13 +1,4 @@
-"""SDK-6938 hold design, exercised through wrapped requests.
-1. Failed captured requests await final write or 10 s on their asyncio/Trio loop;
-   cancellation emits E1, then queued E2/E3, without error_message.
-2. Flush drains closed/no-loop holds; shutdown/exit drain all remaining holds;
-   without a loop, only write settlement or registry drain emits.
-3. One idempotent settlement detaches under a short lock; app code runs outside it
-   in the captured request context, preserving order and BaseException propagation.
-4. A cleared holder allows immediate collection even with a suspended task.
-5. Typed ids, per-write settlement, real writes, stream close, and capture-off stay unchanged.
-"""
+"""Held MCP requests settle once with captured context, write ordering and cancellation."""
 
 from __future__ import annotations
 
@@ -26,6 +17,8 @@ import anyio
 import pytest
 
 import rudderstack.ai
+from mcp_transport_support import input_stream as input_stream
+from mcp_transport_support import json_output as json_output
 from rudderstack.ai import mcp as rmcp
 from test_mcp_error_message import REQUESTS, V1, Error, build, connect, types
 
@@ -489,12 +482,7 @@ def test_trio_running_write_flush(analytics, operation, adapter, method, params,
     entered, gate = anyio.Event(), anyio.Event()
     written = []
 
-    class Input:
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            return await input_read.receive()
+    Input = input_stream(input_read)
 
     class Output:
         async def write(self, text):
@@ -1012,20 +1000,9 @@ async def test_handler_flush_respects_result_write(
     input_send, input_read = anyio.create_memory_object_stream(10)
     output_send, output_read = anyio.create_memory_object_stream(10)
 
-    class Input:
-        def __aiter__(self):
-            return self
+    Input = input_stream(input_read)
 
-        async def __anext__(self):
-            return await input_read.receive()
-
-    class Output:
-        async def write(self, text):
-            await output_send.send(json.loads(text))
-            return len(text)
-
-        async def flush(self):
-            pass
+    Output = json_output(output_send)
 
     async with anyio.create_task_group() as group:
         async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:

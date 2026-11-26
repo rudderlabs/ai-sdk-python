@@ -1,4 +1,4 @@
-"""Per-call content (SDK-6798) for the LangChain handler and the OpenAI Agents integration."""
+"""Per-call content for the LangChain handler and the OpenAI Agents integration."""
 
 from __future__ import annotations
 

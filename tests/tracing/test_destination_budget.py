@@ -1,4 +1,4 @@
-"""SDK span delivery budget: admission core and shedding (SDK-6799 part 3, FIXTURE-FORMAT.md)."""
+"""SDK span delivery budget: admission core and shedding."""
 
 from __future__ import annotations
 

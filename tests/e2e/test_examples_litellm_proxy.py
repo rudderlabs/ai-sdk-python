@@ -1,15 +1,9 @@
-"""The LiteLLM proxy example: wrap_openai(provider="litellm") against a replayed proxy response.
-
-``-m e2e`` replays spec/fixtures/cassettes/examples/node-litellm-proxy.json (shared with the Node.js SDK's
-examples/litellm-proxy): one call to a model group the proxy failed over, named by its
-``x-litellm-model-name`` header and priced by its ``x-litellm-response-cost``.
-"""
+"""The LiteLLM proxy example: wrap_openai(provider="litellm") against a replayed proxy response."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import ANONYMOUS_ID, assert_valid
 from test_examples_openai_providers import provider_error, replayed
 
@@ -17,12 +11,6 @@ from assert_events import assert_cassette_events
 from mock_server import RATE_LIMITED, MockServer
 
 ANSWER = ["ai_user_prompt_created", "ai_response_received"]
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def proxy_env(server: MockServer) -> dict[str, str]:

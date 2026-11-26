@@ -16,6 +16,8 @@ from jsonschema import Draft202012Validator
 import rudderstack.ai as ai
 from rudderstack.ai._call_content import strip_binary
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
+from stream_support import blocked_close as blocked_close
+from stream_support import recorded_chunks as recorded_chunks
 
 CASES = json.loads((Path(__file__).parents[1] / "spec/fixtures/emit-spans-v0.1.json").read_text())[
     "scenarios"
@@ -1170,9 +1172,7 @@ async def test_iterator_error_never_invokes_rejecting_or_hanging_cleanup(
         async def __anext__(self) -> Any:
             raise error
 
-        async def close(self) -> None:
-            closed.append(True)
-            await asyncio.Event().wait()
+        close = blocked_close(closed)
 
     with ai.ai_interaction():
         stream = intercepted(lambda **kwargs: AsyncStream() if async_stream else SyncStream())(
@@ -1521,9 +1521,7 @@ async def test_consumer_throw_preserves_error_without_cleanup(
         async def __aiter__(self) -> Any:
             yield {"text": "hello"}
 
-        async def close(self) -> None:
-            closed.append(True)
-            await asyncio.Event().wait()
+        close = blocked_close(closed)
 
     with ai.ai_interaction():
         stream = intercepted(lambda **kwargs: Async() if async_stream else Sync())(model="m", stream=True)
@@ -1867,7 +1865,7 @@ def test_span_docs_match_identity_and_raw_behavior() -> None:
     events = (root / "docs/events.md").read_text()
     assert "`span_id` joins a provider wrapper call" in events
     assert "when `emit_spans=True`" in events
-    assert "with `emit_spans`, the matching `span_id`" in readme
+    assert "[Events](docs/events.md)" in readme
 
 
 @pytest.mark.parametrize("stage", ["setup", "finish", "attributes"])
@@ -1969,9 +1967,7 @@ async def test_cancelled_context_finishes_unread_stream_before_flush(analytics: 
     ready = asyncio.Event()
     reads = []
 
-    async def chunks() -> Any:
-        reads.append(True)
-        yield "chunk"
+    chunks = recorded_chunks(reads)
 
     async def work() -> None:
         with ai.ai_interaction() if explicit else contextlib.nullcontext():

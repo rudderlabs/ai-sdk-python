@@ -1,9 +1,4 @@
-"""In-process fakes for the benchmarks, the load test and the property tests.
-
-An OpenAI endpoint behind httpx's ``MockTransport`` and an MCP server reached by ``mcp.Client``
-in memory: no sockets, so the numbers are the SDK's work and the provider SDK's, not the network's.
-The same fakes exist in the Node.js and Go SDKs.
-"""
+"""In-process fakes for the benchmarks, the load test and the property tests."""
 
 from __future__ import annotations
 
@@ -89,8 +84,7 @@ _TOOL_CALL = json.dumps(
 
 
 def chat_stream_events(chunks: int) -> list[bytes]:
-    """One SSE event per element: a role chunk, ``chunks`` content chunks, the finish and usage
-    chunks, ``[DONE]``."""
+    """Emit SSE role, content, finish and usage chunks followed by ``[DONE]``."""
     base = {"id": "chatcmpl-bench", "object": "chat.completion.chunk", "created": 1760400000, "model": MODEL}
     data = [
         {
@@ -112,9 +106,7 @@ def chat_stream_events(chunks: int) -> list[bytes]:
 def _handler(
     *, stream_chunks: int, long_answer: bool, fail_every: int | None
 ) -> Callable[[httpx.Request], tuple[int, bytes | list[bytes]]]:
-    """What the fake endpoint answers: a tool call while tools are offered and no tool result is in
-    the conversation yet, else text; streamed when the request asks for it; HTTP 429 every
-    ``fail_every``th request."""
+    """Reply with a tool call or text, stream on request, and rate-limit every ``fail_every`` calls."""
     text = _completion(LONG_ANSWER if long_answer else "Your order ships tomorrow.")
     stream = chat_stream_events(stream_chunks)
     requests = 0

@@ -45,7 +45,7 @@ from ._capture import (
 )
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
-from ._errors import OnError, RudderStackAIError, guarded, report, report_sdk, set_handler
+from ._errors import OnError, RudderStackAIError, guard, guarded, report, report_sdk, set_handler
 from ._json_safe import client_safe
 from ._pricing import (
     CreditCall,
@@ -613,11 +613,7 @@ def _task_flush_timeout(seconds: float) -> None:
 
 
 class _Failures:
-    """Errors raised by clients' ``flush()`` while the caller waits.
-
-    One raised after the caller stopped waiting (a flush that outlived the deadline) is reported as
-    ``flush_failed`` from the flush's own thread.
-    """
+    """Collect flush errors; report late failures from the worker after collection closes."""
 
     def __init__(self, where: str) -> None:
         self.where = where
@@ -682,9 +678,7 @@ def _default_wait() -> float:
     return timeout / 1000 + 1
 
 
-# Every client events went through, so one flush() covers clients passed to wrappers and contexts too.
-# By id: a weak reference (or the client, when it can't be weakly referenced), oldest first, capped at
-# limits.max_map_entries. An evicted client is remembered again when the SDK next sends through it.
+# Remember clients for flush, weakly when possible; re-note evicted clients on use.
 _clients: BoundedDict[int, Callable[[], Any]] = BoundedDict("clients")
 _clients_lock = threading.Lock()
 
@@ -1017,11 +1011,7 @@ def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
 def fit_tool_event_properties(
     event: str, properties: dict[str, Any], custom: Iterable[str]
 ) -> dict[str, Any]:
-    """A declared tool event's ``properties`` within :data:`MAX_PROPERTIES_BYTES` (internal).
-
-    When over, the rule's ``properties()`` output (the ``custom`` keys) is dropped and the SDK-owned
-    fields are kept, as when ``properties()`` raises: :func:`fit_properties` has nothing to trim on them.
-    """
+    """Drop rule properties, as on callback failure, when the stamped event exceeds its byte budget."""
     properties = {k: v for k, v in properties.items() if k != "sample_rate"}
     rate = _config.sample_rates.get(event)
     if rate is not None and 0 < rate < 1:
@@ -1039,11 +1029,7 @@ def fit_tool_event_properties(
 
 
 def fit_response_properties(properties: dict[str, Any], custom: Iterable[str]) -> dict[str, Any]:
-    """An ``ai_response_received``'s ``properties`` with the sampling stamp inside the budget (internal).
-
-    After :func:`fit_properties`, an event still over budget loses its app extras (``custom``), never
-    SDK-built fields.
-    """
+    """Trim a sampling-stamped response; over budget, discard only app extras."""
     stamped = {k: v for k, v in properties.items() if k != "sample_rate"}
     rate = _config.sample_rates.get("ai_response_received")
     if rate is not None and 0 < rate < 1:
@@ -1328,7 +1314,7 @@ class _Call:
     pricing_revision: int = 0
     pricing_active: bool = False
     report_sequence: int = -1
-    order: int = 0  # its stamp in the segment's order of model and tool calls (SDK-6017)
+    order: int = 0  # its stamp in the segment's order of model and tool calls
     credits: float | None = None
     credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
     call_purpose: str | None = None
@@ -1595,7 +1581,7 @@ def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str]
 
 
 def _pending_time_ns(record: Mapping[str, Any], edge: str) -> int:
-    """A pending call's start or end: epoch ms, or Go's RFC 3339 and Python's ns from before SDK-6111."""
+    """A pending call's start or end in epoch ms, legacy Go RFC 3339, or legacy Python ns."""
     at = record.get(f"{edge}_at") if f"{edge}_at" in record else record.get(f"{edge}_ns")
     try:
         if isinstance(at, str):
@@ -1626,9 +1612,7 @@ def _restore_pending_record(
     return result
 
 
-# New optional server fields are merged over app extras only when the SDK sets them.
-# SDK-owned property names: custom properties never override them, so they can't bypass the
-# computed values or the content-capture and cost rules (same list as the Node.js SDK).
+# Reserve SDK fields so custom properties cannot bypass content capture or computed costs and metrics.
 _RESERVED_PROPERTIES = frozenset(
     {
         "spec_version",
@@ -1964,13 +1948,6 @@ def _sweep_open(force: bool = False) -> None:
         "interactionTtlMs",
         f"{len(stale)} interaction(s) stayed open past limits.interaction_ttl_ms; ended as incomplete",
     )
-
-
-def _sweep_open_guarded() -> None:
-    try:
-        _sweep_open()
-    except Exception as exc:
-        report("internal", "interaction.end", exc)
 
 
 def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
@@ -2797,8 +2774,6 @@ class Interaction:
         fallback_used: bool | None,
         byok: bool | None,
         credits: float | None,
-        error_type: str | None,
-        call_count: int,
     ) -> None:
         """Enrich and reprice a retained response without replacing its usage. Lock held."""
         details = _call_details.get() or {}
@@ -3040,8 +3015,6 @@ class Interaction:
                                     fallback_used,
                                     byok,
                                     credits,
-                                    error_type,
-                                    call_count,
                                 )
                             break
                     if duplicate is None:
@@ -3139,9 +3112,7 @@ class Interaction:
                     else None
                 ),
             )
-            # The same call reported by a wrapper and by a span without a shared response ID: the other
-            # source's unmatched call of the same provider and a compatible model whose window overlaps
-            # (closest window first).
+            # Match an unmatched counterpart by provider, compatible model, and closest overlapping window.
             cap = _limits().max_calls_per_interaction
             if duplicate is None:
                 twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
@@ -3343,18 +3314,14 @@ class Interaction:
         return True
 
     def _stamp_call(self, call: _Call) -> None:
-        """A model call by an agent settles the wait on that agent's earlier tool calls (SDK-6017)."""
+        """A model call by an agent settles the wait on that agent's earlier tool calls."""
         self._last_agent = call.agent_name or ""
         self._order += 1
         call.order = self._order
         self._agent_calls[self._last_agent] = self._order
 
     def _restamp_call(self, call: _Call) -> None:
-        """Move a call's stamp to the agent a merge named for it (SDK-6017; lock held).
-
-        The call was stamped without an agent: it is that agent's from its own place in the order,
-        with the tools that took its empty key, as if it had been recorded with the agent.
-        """
+        """Re-key an unnamed call and its tools to the merged agent without moving their order (lock held)."""
         agent = call.agent_name
         # A folded call keeps only totals, under the agent it was folded with.
         if not agent or not call.order or not any(c is call for c in self._calls):
@@ -3449,8 +3416,7 @@ class Interaction:
         self._call_seq -= removed
         self._call_count -= len(skipped)
         self._calls = [call for i, call in enumerate(before) if i not in skipped]
-        # A filtered report cannot settle an approval wait. Preserve surviving call orders,
-        # including folded calls, so genuine later model calls still settle their tools.
+        # Preserve surviving and folded call orders so filtered reports cannot settle approval waits.
         self._agent_calls.clear()
         self._last_agent = ""
         latest_order = 0
@@ -3831,8 +3797,7 @@ class Interaction:
                 )
                 cap = _limits().max_calls_per_interaction
                 if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
-                    # One that may wait on an approval is still stored, as many again at most, so that
-                    # a pause can carry it instead of counting it twice (SDK-6017).
+                    # Keep approval tools up to twice the cap so pause can carry them without double counting.
                     may_wait = provider_id is not None and not span and not candidate
                     if not (may_wait and len(self._tool_calls) < 2 * cap):
                         self._fold_tool(call, cap)
@@ -3858,11 +3823,7 @@ class Interaction:
         return call.structured_candidate is True and not call.result_seen and not call.tool_event_emitted
 
     def _awaited(self, call: _ToolCall) -> bool:
-        """Whether the pause waits on this tool call (SDK-6017; lock held).
-
-        Requested by the model and not run yet (awaiting an approval), and its agent made no later
-        call: the segment that runs it counts it.
-        """
+        """Carry an unrun approval tool until its agent calls again; count it when run (lock held)."""
         # A snapshot written before agent_key keys a restored tool by its own agent.
         key = call.agent_key if call.agent_key is not None else call.agent_name or ""
         return (
@@ -4174,10 +4135,7 @@ class Interaction:
 
     @property
     def captures_call_content(self) -> bool:
-        """Whether integrations should hand over each call's input and output (internal).
-
-        True when ``emit_llm_calls`` and content capture are both on.
-        """
+        """Acquire per-call input/output while tracked, active, and enabled by publication and capture."""
         return not (self._ended or self._untracked) and _config.emit_llm_calls and self.capture.llm_calls
 
     def _note_prompt(self, text: str | None) -> None:
@@ -4407,8 +4365,7 @@ class Interaction:
             )
             return None
         if paused:
-            # A tool settled since the pause has its result only here: its rules freeze into the snapshot.
-            # One still without an outcome keeps them for its result.
+            # Freeze newly settled rules into the snapshot; unresolved tools retain theirs for their results.
             return self._frozen_snapshot()
         return self._complete_pause(open_streams, reason, response_text, extra_properties)
 
@@ -4438,17 +4395,11 @@ class Interaction:
         return snapshot
 
     def _prepare_pending_tool_rules(self, *, settled_only: bool = False) -> dict[str, Any]:
-        """Freeze rules for unfired tools accepted during delivery, then snapshot.
-
-        The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
-        A tool the pause waits on now, whenever it was recorded, is left out: its rules run when it
-        settles.
-        """
+        """Freeze unfired, non-awaited tool rules; snapshot under the final pending-check lock."""
         visited: set[int] = set()
         while True:
             with self._lock:
-                # Delivery can record calls and tools: order them as a JSON restore does, which
-                # also decides the tools that still wait.
+                # Rebuild JSON-restorable order after delivery to decide which tools still wait.
                 self._restart_order()
                 pending = [
                     tool
@@ -4626,10 +4577,10 @@ class Interaction:
             restored["ended_ns"] = _pending_time_ns(p, "ended")
             # Older snapshots have no matching window and must not match an unrelated span.
             if "matched" not in p:
-                twin_matched = p.get("twin_matched")  # Go's key before SDK-6111
+                twin_matched = p.get("twin_matched")  # legacy Go key
                 restored["matched"] = twin_matched if isinstance(twin_matched, bool) else True
             if "usage_known" not in p:
-                usage_unknown = p.get("usage_unknown")  # Go's key before SDK-6111
+                usage_unknown = p.get("usage_unknown")  # legacy Go key
                 restored["usage_known"] = not usage_unknown if isinstance(usage_unknown, bool) else True
             elif restored["usage_known"] is None:
                 restored["usage_known"] = True
@@ -4663,7 +4614,7 @@ class Interaction:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
-            if p.get("uncredited") is True:  # Go's flag for partial credits before SDK-6111
+            if p.get("uncredited") is True:  # legacy Go partial-credits flag
                 call.credits = None
             # Neither marker: a folded group's unsent call event, not the last call's outcome.
             if (
@@ -4954,7 +4905,8 @@ class Interaction:
             self._ending = self._ended = True
             self._unregister()
             return None
-        _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
+        with guard("interaction.end"):  # the TTL check also runs on ends (at most once a second)
+            _sweep_open()
         return props
 
     def _end(
@@ -5006,8 +4958,7 @@ class Interaction:
         if should_pause:
             self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
             return self._paused_properties
-        # Close out streams still open (e.g. an async stream abandoned with `break`) before
-        # `_ended` is set, so their calls are still recorded.
+        # Finalize open streams before marking ended so their calls are still recorded.
         for stream in open_streams:
             try:
                 stream.finish_cancelled()
@@ -6503,7 +6454,7 @@ def track_classification(
     try:
         ctx = _ctx_var.get() or AIContext()
         conversation_id = conversation_id or ctx.conversation_id
-        if not _non_empty_str(interaction_id) or not _non_empty_str(conversation_id):
+        if not _text_or_none(interaction_id) or not _text_or_none(conversation_id):
             _classify.warn_once(
                 "track_classification.ids",
                 "ai_interaction_classified dropped: interaction_id and conversation_id required",
@@ -6576,10 +6527,6 @@ def track_classification(
         )
     except Exception as exc:
         report("internal", "track_classification", exc)
-
-
-def _non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value)
 
 
 def _non_negative_number(value: Any) -> bool:

@@ -4,20 +4,8 @@ import json
 
 import pytest
 
+from conftest import report as report
 from rudderstack.ai import ai_interaction, configure, register_price, start_interaction
-
-
-def report(interaction, *, span=False, **fields):
-    return interaction._record(
-        **{
-            "provider": "openai",
-            "model": "gpt-4.1",
-            "from_span": span,
-            "started_ns": 100_000_000,
-            "ended_ns": 110_000_000,
-            **fields,
-        }
-    )
 
 
 @pytest.mark.parametrize("response_id", [None, "same-response"])

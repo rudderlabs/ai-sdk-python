@@ -1,8 +1,4 @@
-"""A data plane for the load test that only counts events by name.
-
-The mock server in tests/mock_server.py keeps every event, which would grow this process's memory
-and hide the SDK's own growth.
-"""
+"""A data plane for the load test that only counts events by name."""
 
 from __future__ import annotations
 

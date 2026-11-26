@@ -1,5 +1,4 @@
-"""Shared pieces of the property tests: the Hypothesis profiles, a recording client, wire checks and
-the recorded streams in spec/fixtures/cassettes. The Node.js twin is test/property/support.ts."""
+"""Property-test profiles, recording clients and wire checks use recorded provider streams."""
 
 from __future__ import annotations
 
@@ -10,10 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 
-from conftest import conformance_errors
+from conftest import conformance_errors, reset
 
 # A fixed derandomized run in CI, so a red run reproduces; fresh examples locally, with the failing
 # one printed. HYPOTHESIS_PROFILE picks a profile; HYPOTHESIS_MAX_EXAMPLES raises the count.
@@ -95,9 +95,7 @@ def pieces(body: bytes, cuts: list[int]) -> list[bytes]:
 
 
 def streaming(body: bytes, cuts: list[int], http: Any = httpx) -> Any:
-    """A transport answering every request with ``body`` as an event stream delivered in pieces.
-
-    ``http`` is the HTTP package the provider SDK uses: ``httpx``, or ``httpx2`` for Anthropic."""
+    """A transport answering every request with ``body`` as an event stream delivered in pieces."""
 
     def handle(_request: Any) -> Any:
         return http.Response(
@@ -157,8 +155,7 @@ def non_negative_int(value: Any) -> bool:
 
 
 def chunks(stream: Iterator[Any]) -> dict[str, Any]:
-    """Every chunk of a provider SDK stream the app got, as plain data, and the error that ended the
-    stream early, if any."""
+    """Return plain stream chunks and any error that ended the stream."""
     out: list[Any] = []
     try:
         for c in stream:
@@ -166,3 +163,9 @@ def chunks(stream: Iterator[Any]) -> dict[str, Any]:
     except Exception as exc:
         return {"chunks": out, "error": f"{type(exc).__name__}: {exc}"}
     return {"chunks": out}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore() -> Iterator[None]:
+    yield
+    reset()

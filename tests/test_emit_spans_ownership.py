@@ -1,4 +1,4 @@
-"""Maintainer decisions D25-D32: invocation lifetime and compatibility."""
+"""Span invocation lifetime, cancellation and duplicate wrapping preserve ownership."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import pytest
 import rudderstack.ai as ai
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor
 from rudderstack.ai._version import __version__
+from stream_support import blocked_raw_stream as blocked_raw_stream
 from test_emit_spans import attrs, intercepted
 
 
@@ -277,14 +278,7 @@ async def test_close_aborts_provider_while_next_is_blocked(analytics: Any) -> No
     ai.configure(emit_spans=True)
     blocked, aborted = asyncio.Event(), asyncio.Event()
 
-    class Raw:
-        async def __aiter__(self) -> Any:
-            blocked.set()
-            await asyncio.Event().wait()
-            yield None
-
-        async def close(self) -> None:
-            aborted.set()
+    Raw = blocked_raw_stream(blocked, aborted)
 
     stream = intercepted(lambda **kwargs: Raw())(model="m", stream=True)
     task = asyncio.create_task(anext(stream))
@@ -467,14 +461,7 @@ async def test_cancelling_blocked_reader_closes_provider(analytics: Any) -> None
     ai.configure(emit_spans=True)
     blocked, aborted = asyncio.Event(), asyncio.Event()
 
-    class Raw:
-        async def __aiter__(self) -> Any:
-            blocked.set()
-            await asyncio.Event().wait()
-            yield None
-
-        async def close(self) -> None:
-            aborted.set()
+    Raw = blocked_raw_stream(blocked, aborted)
 
     stream = intercepted(lambda **kwargs: Raw())(model="m", stream=True)
     task = asyncio.create_task(anext(stream))

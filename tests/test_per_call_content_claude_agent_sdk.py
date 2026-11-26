@@ -1,4 +1,4 @@
-"""SDK-6798: per-call input and output of ``ai_llm_response_received`` for the Claude Agent SDK."""
+"""Per-call input and output of ``ai_llm_response_received`` for the Claude Agent SDK."""
 
 import json
 

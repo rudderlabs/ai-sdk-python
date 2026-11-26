@@ -1,23 +1,13 @@
-"""Review-thread regressions for the serializer capture series (round 2)."""
+"""Classifiers and paused tools consume the captured serializer view."""
 
 import json
 
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from serializer_support import Hiding as Hiding
 
 HIDDEN, VISIBLE = "HIDDEN_CANARY", "visible"
-
-
-class Hiding:
-    """An object whose app serializer shows VISIBLE where its native fields hold HIDDEN."""
-
-    def __init__(self, shown, **native):
-        self.__dict__.update(native)
-        self._shown = shown
-
-    def model_dump(self, **kwargs):
-        return self._shown
 
 
 def chat_call(interaction, messages):

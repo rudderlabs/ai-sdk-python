@@ -2,17 +2,15 @@
 
 `wrap_openai` on the Responses API with a reasoning model (default `gpt-5-mini`):
 
-1. One answer: a streamed `lookup_order` function call, then its output sent back with `previous_response_id` and streamed.
-2. A follow-up chained to that answer with `max_output_tokens: 16`: a reasoning model can spend it all on reasoning, so the response ends `incomplete`.
+1. One answer: a streamed `lookup_order` function call, then its output sent back with `previous_response_id` and streamed. 2. A follow-up chained to that answer with `max_output_tokens: 16`: a reasoning model can spend it all on reasoning, so the response ends `incomplete`.
 
 The price for the model is in `prices.py`.
 
 ## Run
 
-```bash
-cp .env.example .env    # OPENAI_API_KEY; optionally OPENAI_MODEL, OPENAI_BASE_URL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `OPENAI_API_KEY`. `OPENAI_MODEL` optionally overrides the model. `OPENAI_BASE_URL` optionally overrides the endpoint.
 
 ## Test without keys
 
@@ -20,7 +18,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples_openai_providers.py -m e2e -k openai_responses
 ```
 
-From the repository root: replays `spec/fixtures/cassettes/examples/node-openai-responses.json` (shared with the Node.js SDK) through the real OpenAI client and checks every event field, the cost and the `previous_response_id` chaining against it. A second test answers with a 429 `insufficient_quota` and checks the error event.
+Replays `spec/fixtures/cassettes/examples/node-openai-responses.json` through the real OpenAI client. Checks each event field, cost and `previous_response_id` chaining. Also checks a 429 `insufficient_quota` error.
 
 ## Validate
 
@@ -31,10 +29,8 @@ From the repository root: replays `spec/fixtures/cassettes/examples/node-openai-
 | `ai_response_received` | Follow-up | `llm_call_count: 1`, `finish_reason: length` (response `incomplete`), `total_reasoning_tokens` |
 | `ai_response_received` | 429 from the API | `response_status: error`, `error_type: rate_limit`; the script exits with code 1 |
 
-Against the real API, through the recording proxy, with the events checked against that recording (skipped without `OPENAI_API_KEY`):
+Live test against the real API. Requires `OPENAI_API_KEY`:
 
 ```bash
 uv run pytest tests/e2e/test_examples_openai_providers.py -m live -k openai_responses
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

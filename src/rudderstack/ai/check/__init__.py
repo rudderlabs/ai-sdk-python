@@ -92,11 +92,17 @@ def _check_parser() -> argparse.ArgumentParser:
     p.add_argument("--client-schema")
     for flag in ("--capture-content", "--no-ai-events", "--expect-session", "--expect-joins"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--expect-legacy", "--absent", "--feature", "--surface", "--failed-interaction"):
+    for flag in (
+        "--expect-legacy",
+        "--absent",
+        "--feature",
+        "--surface",
+        "--failed-interaction",
+        "--client-surface",
+        "--mcp-server",
+        "--mcp-intent",
+    ):
         p.add_argument(flag, action="append", default=[])
-    p.add_argument("--client-surface", action="append", default=[])
-    p.add_argument("--mcp-server", action="append", default=[])
-    p.add_argument("--mcp-intent", action="append", default=[])
     p.add_argument("--client-opt-out", action="append", default=[], choices=OPT_OUTS)
     p.add_argument("--feedback-endpoint", action="append", default=[])
     p.add_argument("--user-id")

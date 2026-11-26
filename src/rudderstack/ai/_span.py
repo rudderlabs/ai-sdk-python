@@ -424,7 +424,6 @@ def begin_wrapper(
         **({"gen_ai.request.model": model} if model else {}),
     }
     # The first SDK call takes the enclosing model-call span's IDs; the app's span is never touched.
-    # Spans off: no lookup and no OpenTelemetry import, as on main.
     destination: dict[str, Any] = {}
     owner = (
         safe_call(
@@ -755,10 +754,9 @@ def _finish_wrapper(
 
 
 def _captured(handle: SpanHandle) -> dict[str, Any]:
-    """The attributes the export keeps, captured in one pass: a dropped value never reaches a serializer.
+    """Capture admitted attributes once; dropped values never reach serializers.
 
-    Tool-span markers are captured first, so admission classifies the span by their serialized values,
-    as the export does.
+    Serialize tool markers first so admission and export classify by the same values.
     """
     attributes = handle.attributes or {}
     capture = _Pass()
