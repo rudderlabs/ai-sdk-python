@@ -12,6 +12,8 @@ import rudderstack.ai
 from rudderstack.ai import ai_interaction, start_interaction, track_action
 from rudderstack.ai._core import redact_text
 from rudderstack.ai._redact import (
+    _FOLD,
+    _FOLD_CACHE_MAX,
     FORMAT_CHARACTERS,
     RULES,
     _engine,
@@ -217,3 +219,12 @@ def test_nothing_is_sent_without_content_capture(analytics):
 def test_invalid_redact_is_rejected():
     with pytest.raises(TypeError):
         rudderstack.ai.configure(redact="yes")  # type: ignore[arg-type]
+
+
+def test_fold_cache_stays_bounded():
+    # Many distinct non-ASCII code points, each followed by a format character so the folded view is built.
+    text = "".join(chr(cp) + "\u200b" for cp in range(0x4E00, 0x4E00 + _FOLD_CACHE_MAX + 500))
+    for start in range(0, len(text), 30_000):
+        mask_builtin(text[start : start + 30_000])
+    assert len(_FOLD) <= _FOLD_CACHE_MAX
+    assert mask_builtin("\u9fa5\u200b4111 1111 1111 1111") == "\u9fa5\u200b[card]"

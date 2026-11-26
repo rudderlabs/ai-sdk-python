@@ -213,12 +213,17 @@ _FORMAT_RANGES = _format_ranges()
 _FORMAT_RE = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in _FORMAT_RANGES) + "]")
 
 
+_FOLD_CACHE_MAX = 8192
+"""Code points the fold table remembers; later ones are recomputed on each lookup, so memory stays bounded."""
+
+
 class _Fold(dict[int, str]):
     """`str.translate` table: format characters vanish, every other code point becomes its own NFKC form."""
 
     def __missing__(self, cp: int) -> str:
         out = "" if _FORMAT_RE.match(chr(cp)) else unicodedata.normalize("NFKC", chr(cp))
-        self[cp] = out
+        if len(self) < _FOLD_CACHE_MAX:
+            self[cp] = out
         return out
 
 
