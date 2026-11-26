@@ -144,6 +144,18 @@ def test_tracing_exporter_reports_each_refused_event_and_no_accepted_one(
     assert all(str(error) == FULL for error, info in error_records if info["kind"] == "limit_reached")
 
 
+@pytest.mark.parametrize("path", ["interaction", "span", "tracing"])
+def test_refusal_keeps_the_exit_flush_armed(clean: Any, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    # After a flush that timed out, a still-full queue must not be skipped at exit.
+    from rudderstack.ai import _core
+
+    client = FullQueueClient(0)
+    configure(analytics=client)
+    monkeypatch.setattr(_core, "_unflushed", False)
+    drive(path, client)
+    assert _core._unflushed is True
+
+
 @pytest.mark.parametrize("returned", [(True, None), (True, {}), None, "queued", ()])
 def test_accepted_returns_are_never_reported(clean: Any, error_records: Any, returned: Any) -> None:
     # (True, None) is a before_enqueue drop; only (False, msg) means a full queue.
