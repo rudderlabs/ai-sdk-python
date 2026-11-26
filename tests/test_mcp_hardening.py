@@ -585,6 +585,22 @@ async def test_state_keyed_by_session_ids_identical_in_their_first_300_chars(wra
     assert all(len(p["mcp_session_id"]) == rmcp.ID_MAX_CHARS for p in calls)
 
 
+async def test_state_keyed_by_rejected_headers_identical_in_their_first_300_chars(wrapped):
+    _, mw, analytics, _ = wrapped
+    for suffix in ("a", "b"):
+        await mw(context(session="not an id " * 30 + suffix), error_result)
+    calls = analytics.properties("mcp_tool_called")
+    assert [p["call_index"] for p in calls] == [0, 0]
+    assert all("mcp_session_id" not in p for p in calls)
+
+
+async def test_issued_session_id_wins_over_a_differing_header(wrapped):
+    _, mw, analytics, _ = wrapped
+    issued = "7a1d3c52-9e0b-4f6a-8d24-5b6c7e8f9012"
+    await mw(context(issued=issued, session="6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"), error_result)
+    assert analytics.properties("mcp_tool_called")[0]["mcp_session_id"] == issued
+
+
 async def test_session_header_is_trimmed_when_it_is_an_id(wrapped):
     _, mw, analytics, _ = wrapped
     await mw(context(session="  6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6\t"), error_result)
