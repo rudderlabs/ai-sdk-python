@@ -54,6 +54,8 @@ _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too de
 MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
+MAX_SOURCE_NODES = MAX_NODES * MAX_DEPTH
+"""Values the provider responses a captured value's projections read may hold together."""
 _BYTES = (bytes, bytearray, memoryview)
 # Runtime machinery, not data: left out like a function, never walked (a module reaches sys.modules).
 _OPAQUE = (
@@ -70,8 +72,8 @@ _OPAQUE = (
 class _Budget:
     """What one captured value may still keep: the root counts itself, then each value a walk reaches."""
 
-    def __init__(self) -> None:
-        self.left = MAX_NODES - 1
+    def __init__(self, values: int = MAX_NODES) -> None:
+        self.left = values - 1
         self.buffers: dict[int, bool] = {}
 
     def is_bytes(self, v: Any) -> bool:
@@ -151,6 +153,7 @@ class _Pass:
         self.path: set[int] = set()
         self.serialized: set[int] = set()
         self.budget = _Budget()
+        self.sources = _Budget(MAX_SOURCE_NODES)
         self.nesting = 0
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
@@ -164,6 +167,7 @@ class _Pass:
     def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
             self.budget = _Budget()  # each root the report captures has its own
+            self.sources = _Budget(MAX_SOURCE_NODES)
             self.cut.clear()
         self.nesting += 1
         try:
@@ -184,10 +188,9 @@ class _Pass:
         if id(value) in self.memo:
             return self.memo[id(value)][1]
         if isinstance(value, Projection):
-            budget, self.budget = (
-                self.budget,
-                _Budget(),
-            )  # the source has its own; the root's pays for the projection
+            # The provider response a projection reads has its own, larger budget, shared by the root's
+            # projections; only what it projects counts against the root's.
+            budget, self.budget = self.budget, self.sources
             try:
                 resolved = self.resolve(value.value, depth)
             finally:

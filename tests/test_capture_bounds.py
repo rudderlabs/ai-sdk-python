@@ -234,6 +234,26 @@ def test_a_module_with_model_dump_is_left_out() -> None:
     assert strip_binary({"keep": 1, "module": module}) == {"keep": 1}
 
 
+def test_a_projection_reads_past_a_large_field_of_its_source() -> None:
+    source = {"unused": [0] * MAX_NODES, "text": "tail"}
+    assert capture_value(Projection(source, lambda r: r.get("text"))) == "tail"  # as base
+
+
+def test_sibling_projections_share_one_source_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 1_000)
+    reads = []
+    source = {"rows": list(range(5_000))}  # over the source budget, so never memoised
+
+    def project(r: Any) -> Any:
+        reads.append(len(r["rows"]))
+        return len(r["rows"])
+
+    capture_value([Projection(source, project) for _ in range(5)])
+    assert reads[0] == 998 and sum(reads) == 998  # one source walk between the siblings, not five
+
+
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
     value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
     assert len(_product_plain_or_none(value)) == MAX_NODES - 1
