@@ -74,13 +74,15 @@ class _Budget:
 
     def __init__(self, values: int = MAX_NODES) -> None:
         self.left = values - 1
-        self.buffers: dict[int, bool] = {}
+        self.buffers: dict[int, bool] | None = None
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
         data = v.get("data") if isinstance(v, dict) and v.get("type") == "Buffer" else None
         if not isinstance(data, list):
             return _is_bytes(v)
+        if self.buffers is None:
+            self.buffers = {}
         if id(data) not in self.buffers:
             self.buffers[id(data)] = all(_is_byte(n) for n in data)
         return self.buffers[id(data)]
@@ -153,7 +155,7 @@ class _Pass:
         self.path: set[int] = set()
         self.serialized: set[int] = set()
         self.budget = _Budget()
-        self.sources = _Budget(MAX_SOURCE_NODES)
+        self.sources: _Budget | None = None  # made when a root first projects
         self.nesting = 0
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
@@ -167,7 +169,7 @@ class _Pass:
     def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
             self.budget = _Budget()  # each root the report captures has its own
-            self.sources = _Budget(MAX_SOURCE_NODES)
+            self.sources = None
             self.cut.clear()
         self.nesting += 1
         try:
@@ -190,6 +192,8 @@ class _Pass:
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
+            if self.sources is None:
+                self.sources = _Budget(MAX_SOURCE_NODES)
             budget, self.budget = self.budget, self.sources
             try:
                 resolved = self.resolve(value.value, depth)
