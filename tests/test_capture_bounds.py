@@ -21,7 +21,9 @@ import rudderstack.ai as ai
 from rudderstack.ai._call_content import (
     MAX_NODES,
     _json_size,
+    _plain_or_none,
     _product_plain_or_none,
+    _tool_calls_of,
     capture_attributes,
     capture_properties,
     null_values,
@@ -138,6 +140,10 @@ WALKS: dict[str, Callable[[], Any]] = {
     "odd_keys": lambda: strip_binary(OddKeys()),
     "result_size": lambda: capture_properties({}, shared_tuples(), True)[0],
     "shared_buffers": lambda: strip_binary([{"type": "Buffer", "data": [0] * 25_000}] * 70_000),
+    "tool_calls": lambda: _tool_calls_of([{"name": "t", "arguments": ["v"] * 90_000}] * 50, _plain_or_none),
+    "product_tool_calls": lambda: _tool_calls_of(
+        [{"name": "t", "arguments": ["v"] * 90_000}] * 50, _product_plain_or_none
+    ),
 }
 
 

@@ -82,11 +82,12 @@ class _Budget:
             self.buffers[id(v)] = _is_bytes(v)
         return self.buffers[id(v)]
 
-    def take(self) -> bool:
-        """Count one more value; ``False`` once spent, so the walk stops and leaves the rest out."""
-        if self.left <= 0:
+    def take(self, values: int = 1) -> bool:
+        """Count more values; ``False`` once they don't fit, so the walk stops and leaves the rest out."""
+        if self.left < values:
+            self.left = 0
             return False
-        self.left -= 1
+        self.left -= values
         return True
 
 
@@ -502,8 +503,8 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
     return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
-def _plain_or_none(value: Any) -> Any:
-    plain = _plain(value, _Budget())
+def _plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
+    plain = _plain(value, budget or _Budget())
     return None if plain is _DROP else plain
 
 
@@ -550,8 +551,8 @@ def _product_plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset
     return _DROP
 
 
-def _product_plain_or_none(value: Any) -> Any:
-    plain = _product_plain(value, _Budget())
+def _product_plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
+    plain = _product_plain(value, budget or _Budget())
     return None if plain is _DROP else plain
 
 
@@ -711,20 +712,22 @@ def _well_formed(messages: Any) -> list[GenAiMessage]:
     return out
 
 
-def _tool_calls_of(
-    output_tool_calls: Any, plain: Callable[[Any], Any] = _plain_or_none
-) -> list[GenAiToolCall]:
+def _tool_calls_of(output_tool_calls: Any, plain: Callable[..., Any] = _plain_or_none) -> list[GenAiToolCall]:
     calls: list[GenAiToolCall] = []
     if not isinstance(output_tool_calls, list | tuple):
         return calls
+    budget = _Budget()  # one for the field, so calls sharing a large argument can't multiply it
     for t in output_tool_calls:
+        if not budget.take(3):  # the call, its name and its arguments
+            break
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
-        arguments = plain(t.get("arguments"))
+        arguments = plain(t.get("arguments"), budget)
         if arguments is None:
             calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})
         else:
-            parsed = plain(parse_tool_value(arguments))  # parsed JSON is capped too
+            # Parsed JSON is capped too; a copied value is already plain, so it isn't walked twice.
+            parsed = plain(parse_tool_value(arguments), budget) if isinstance(arguments, str) else arguments
             calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
     return calls
 
