@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import re
+import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
@@ -51,7 +52,49 @@ def _bytes(value: Any) -> int:
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
 MAX_DEPTH = 64
+MAX_NODES = 100_000
+"""Values one captured value keeps, counted depth-first per place: shared references count each time."""
+MAX_SOURCE_NODES = MAX_NODES * MAX_DEPTH
+"""Values the provider responses a captured value's projections read may hold together."""
 _BYTES = (bytes, bytearray, memoryview)
+# Runtime machinery, not data: left out like a function, never walked (a module reaches sys.modules).
+_OPAQUE = (
+    types.ModuleType,
+    types.FrameType,
+    types.CodeType,
+    types.TracebackType,
+    types.GeneratorType,
+    types.CoroutineType,
+    types.AsyncGeneratorType,
+)
+
+
+class _Budget:
+    """What one captured value may still keep: the root counts itself, then each value a walk reaches."""
+
+    def __init__(self, values: int = MAX_NODES) -> None:
+        self.left = values - 1
+        self.cut = False  # set once a value didn't fit
+        self.buffers: dict[int, bool] | None = None
+
+    def is_bytes(self, v: Any) -> bool:
+        """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
+        data = v.get("data") if isinstance(v, dict) and v.get("type") == "Buffer" else None
+        if not isinstance(data, list):
+            return _is_bytes(v)
+        if self.buffers is None:
+            self.buffers = {}
+        if id(data) not in self.buffers:
+            self.buffers[id(data)] = all(_is_byte(n) for n in data)
+        return self.buffers[id(data)]
+
+    def take(self, values: int = 1) -> bool:
+        """Count more values; ``False`` once they don't fit, so the walk stops and leaves the rest out."""
+        if self.left < values:
+            self.left, self.cut = 0, True
+            return False
+        self.left -= values
+        return True
 
 
 def _key(value: Any) -> str | None:
@@ -112,13 +155,25 @@ class _Pass:
         self.memo: dict[int, tuple[Any, Any]] = {}
         self.path: set[int] = set()
         self.serialized: set[int] = set()
+        self.budget = _Budget()
+        self.sources: _Budget | None = None  # made when a root first projects
+        self.nesting = 0
+        self.whole = False  # see :func:`_uncut`
+        self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
+        self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
         self.memo.clear()
         self.serialized.clear()
+        self.dumped.clear()
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
+        if not self.nesting:
+            self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
+            self.sources = None
+            self.cut.clear()
+        self.nesting += 1
         try:
             return self._resolve(value, depth)
         except BaseException as exc:
@@ -128,6 +183,8 @@ class _Pass:
             self.serialized.add(id(value))
             self.memo[id(value)] = (value, _NULL)
             return _NULL
+        finally:
+            self.nesting -= 1
 
     def _resolve(self, value: Any, depth: int = 0) -> Any:
         if value is _NULL:
@@ -135,7 +192,15 @@ class _Pass:
         if id(value) in self.memo:
             return self.memo[id(value)][1]
         if isinstance(value, Projection):
-            resolved = self.resolve(value.value, depth)
+            # The provider response a projection reads has its own, larger budget, shared by the root's
+            # projections; only what it projects counts against the root's.
+            if self.sources is None:
+                self.sources = _Budget(MAX_SOURCE_NODES)
+            budget, self.budget = self.budget, self.sources
+            try:
+                resolved = self.resolve(value.value, depth)
+            finally:
+                self.budget = budget
             projected = (
                 value.fallback
                 if value.fallback is not _DROP and id(value.value) not in self.serialized
@@ -153,6 +218,8 @@ class _Pass:
             return _DROP
         if key in self.memo:
             return self.memo[key][1]
+        if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
+            return _DROP
         self.path.add(key)
         try:
             dump = getattr(value, "model_dump", None)
@@ -163,7 +230,9 @@ class _Pass:
                 token = _running.set((*_running.get(), marker))
                 try:
                     options: dict[str, Any] = {"by_alias": True, "exclude_none": True} if self.aliases else {}
-                    if callable(dump):
+                    if key in self.dumped:
+                        state = self.dumped[key][1]
+                    elif callable(dump):
                         options.update(mode="python", warnings=False)
                         try:
                             parameters: Mapping[str, inspect.Parameter] = inspect.signature(dump).parameters
@@ -177,6 +246,8 @@ class _Pass:
                     else:
                         state = value.dict(**options)
                     resolved = self.resolve(state, depth)
+                    if key in self.cut:
+                        self.dumped[key] = (value, state)
                     if resolved is _DROP or resolved is None:
                         resolved = _NULL
                 except BaseException:
@@ -187,6 +258,9 @@ class _Pass:
             elif isinstance(value, Mapping):
                 resolved = {}
                 for k, v in value.items():
+                    if not self.budget.take():
+                        self.cut.update(self.path)
+                        break
                     if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
                         return _DROP
                     key_text = _key(k) if self.portable else str(k)
@@ -195,9 +269,14 @@ class _Pass:
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
+                if key in self.cut and _is_media(value):
+                    resolved = _without_payload(resolved)
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:
+                    if not self.budget.take():
+                        self.cut.update(self.path)
+                        break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved.append(item)
@@ -211,10 +290,39 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
-            self.memo[key] = (value, resolved)
+            if key not in self.cut:
+                self.memo[key] = (value, resolved)
             return resolved
         finally:
             self.path.remove(key)
+
+
+def _uncut(capture: _Pass, value: Any) -> Any:
+    """``value`` resolved as main resolved it, for a field that isn't captured content (:func:`whole_budget`).
+
+    The pass's memo and kept serializer outputs are reused, so this is a lookup when nothing was cut and
+    no app serializer runs twice.
+    """
+    capture.whole = True
+    try:
+        return capture.resolve(value)
+    finally:
+        capture.whole = False
+
+
+def _whole_result(capture: _Pass, source: Any, result: Any) -> Any:
+    """The result as main resolved it, for its size, with the projection seed for ``result`` set aside."""
+    seeded = capture.memo.pop(id(result), None)
+    try:
+        return _uncut(capture, source)
+    finally:
+        if seeded is not None:
+            capture.memo[id(result)] = seeded
+
+
+def whole_budget() -> _Budget:
+    """The budget of a field that isn't captured content: it is main's value wherever main's work fits."""
+    return _Budget(MAX_SOURCE_NODES)
 
 
 def release_call_capture(details: dict[str, Any]) -> None:
@@ -225,7 +333,11 @@ def release_call_capture(details: dict[str, Any]) -> None:
 
 
 def capture_value(
-    value: Any, project: Callable[[Any], Any] | None = None, *, capture: _Pass | None = None
+    value: Any,
+    project: Callable[[Any], Any] | None = None,
+    *,
+    capture: _Pass | None = None,
+    budget: _Budget | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     resolved = (capture or _Pass()).resolve(value)
@@ -233,7 +345,7 @@ def capture_value(
         return None
     if project is not None:
         resolved = project(resolved)
-    return byte_free(resolved)
+    return byte_free(resolved, budget)
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -277,6 +389,7 @@ def capture_properties(
     if stored_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, stored_result[0])
     resolved = capture.resolve(source) if has_result else None
+    cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
@@ -289,17 +402,19 @@ def capture_properties(
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
-    if unchanged and stored_result is _DROP and id(result) not in capture.serialized:
+    raw = unchanged and stored_result is _DROP and id(result) not in capture.serialized
+    if raw:
         resolved = result  # Preserve base sizing for values without app serializers.
     size = None
     if has_result:
         try:
-            text = (
-                resolved
-                if isinstance(resolved, str)
-                else json.dumps(null_values(resolved), ensure_ascii=False, separators=(",", ":"))
+            measured = resolved if raw or not cut else _whole_result(capture, source, result)
+            # Stops past MAX_SOURCE_NODES, so an endless iterable can't keep it running: no size then.
+            size = (
+                len(measured.encode("utf-8"))
+                if isinstance(measured, str)
+                else _json_size(measured, limit=MAX_SOURCE_NODES)
             )
-            size = len(text.encode("utf-8"))
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
@@ -308,20 +423,90 @@ def capture_properties(
     return detached if isinstance(detached, Mapping) else {}, size
 
 
-def null_values(value: Any) -> Any:
+def null_values(value: Any, budget: _Budget | None = None) -> Any:
     """Replace internal null markers without changing JSON-mode bytes and dates."""
+    budget = budget or _Budget()
     if value is _NULL:
         return None
     if isinstance(value, dict):
-        return {k: null_values(v) for k, v in value.items()}
+        out: dict[Any, Any] = {}
+        for k, v in value.items():
+            if not budget.take():
+                break
+            out[k] = null_values(v, budget)
+        return out
     if isinstance(value, list):
-        return [null_values(v) for v in value]
+        out_list = []
+        for v in value:
+            if not budget.take():
+                break
+            out_list.append(null_values(v, budget))
+        return out_list
     return value
+
+
+class TooLarge(ValueError):
+    """A whole-value measure stopped at its limit."""
+
+
+def _json_size(value: Any, default: Callable[[Any], Any] | None = None, limit: int | None = None) -> int:
+    """UTF-8 bytes of ``value`` as compact JSON, :data:`_NULL` as ``null``; raises as ``json.dumps`` would.
+
+    Each object's size is computed once and added at every place it appears, so the total equals the
+    serialized length while shared references cost what they hold, not what they expand to.
+    """
+    sizes: dict[int, tuple[Any, int]] = {}  # holds each object, so its id can't be reused meanwhile
+    path: set[int] = set()
+
+    visits = [0]
+
+    def size(v: Any) -> int:
+        visits[0] += 1
+        if limit is not None and visits[0] > limit:
+            raise TooLarge("too large to measure")
+        key = id(v)
+        if key in sizes:
+            return sizes[key][1]
+        if v is _NULL:
+            return 4
+        if not isinstance(v, dict | list | tuple):
+            n = len(json.dumps(v, ensure_ascii=False, default=default).encode())
+            if isinstance(v, str):
+                sizes[key] = (v, n)
+            return n
+        if key in path:
+            raise ValueError("Circular reference detected")
+        path.add(key)
+        n = 1  # "{" or "[" here; each entry adds its separator, and the last one stands for the closer
+        if isinstance(v, dict):
+            for k, item in v.items():
+                n += len(json.dumps(_json_key(k), ensure_ascii=False).encode()) + 2 + size(item)
+        else:
+            for item in v:
+                n += 1 + size(item)
+        path.discard(key)
+        sizes[key] = (v, n if n > 1 else 2)
+        return sizes[key][1]
+
+    return size(value)
+
+
+def _json_key(k: Any) -> str:
+    """A mapping key as ``json.dumps`` spells it."""
+    if isinstance(k, str):
+        return k
+    if isinstance(k, float):
+        return json.dumps(k)
+    if k is True or k is False or k is None:
+        return json.dumps(k)
+    if isinstance(k, int):
+        return int.__repr__(k)
+    raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
 
 
 def _object_state(value: Any) -> Any:
     """Respect Pydantic's public representation; read native fields of other objects."""
-    if callable(value):
+    if callable(value) or isinstance(value, _OPAQUE):
         return _DROP
     if any(
         cls.__name__ in ("SecretStr", "SecretBytes") and cls.__module__.startswith("pydantic.")
@@ -346,7 +531,7 @@ def _object_state(value: Any) -> Any:
     return state if state or hasattr(value, "__dict__") or slots else _DROP
 
 
-def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
         return None
@@ -360,38 +545,42 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
         return _DROP
     inner = path | {id(value)}
     if isinstance(value, Mapping):
-        if _is_bytes(value):
+        if budget.is_bytes(value):
             return _DROP
         out: dict[str, Any] = {}
         for k, v in value.items():
+            if not budget.take():
+                return _without_payload(out) if _is_media(value) else out
             key = _key(k)
             if key is None:
                 continue
-            plain = _plain(v, inner, depth + 1)
+            plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
         for item in value:
-            if _is_bytes(item) or id(item) in inner:
+            if not budget.take():
+                break
+            if budget.is_bytes(item) or id(item) in inner:
                 continue
-            plain = _plain(item, inner, depth + 1)
+            plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
         return out_list
     state = _object_state(value)
-    return _plain(state, inner, depth) if state is not _DROP else _DROP
+    return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
-def _plain_or_none(value: Any) -> Any:
-    plain = _plain(value)
+def _plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
+    plain = _plain(value, budget or _Budget())
     return None if plain is _DROP else plain
 
 
-def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+def _product_plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """JSON-compatible copy: typed containers become dicts; unsupported objects are omitted.
 
     Omit native bytes, cycles, nesting beyond :data:`MAX_DEPTH`, and mappings with non-string/non-integer
@@ -409,24 +598,33 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
+            if not budget.take():
+                return _without_payload(out) if _is_media(value) else out
             if isinstance(k, bool) or not isinstance(k, str | int):
                 return _DROP
-            plain = _product_plain(v, inner, depth + 1)
+            plain = _product_plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[str(k)] = plain
         return out
     if isinstance(value, Sequence | set | frozenset):
-        return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+        out_list = []
+        for item in value:
+            if not budget.take():
+                break
+            plain = _product_plain(item, budget, inner, depth + 1)
+            if plain is not _DROP:
+                out_list.append(plain)
+        return out_list
     state = _object_state(value)
     if state is not _DROP:
-        return _product_plain(state, inner, depth)
+        return _product_plain(state, budget, inner, depth)
     if isinstance(value, datetime | date | time | Decimal):
         return str(value)
     return _DROP
 
 
-def _product_plain_or_none(value: Any) -> Any:
-    plain = _product_plain(value)
+def _product_plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
+    plain = _product_plain(value, budget or _Budget())
     return None if plain is _DROP else plain
 
 
@@ -528,6 +726,19 @@ def _is_byte(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
 
 
+def _is_media(v: Mapping[Any, Any]) -> bool:
+    """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
+    kind = v.get("type")
+    return any(k in v for k in _MEDIA_KEYS) or (
+        isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
+    )
+
+
+def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
+    """A media mapping the budget cut: its marker may be among what was left out, so its payload goes too."""
+    return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
+
+
 def _is_bytes(v: Any) -> bool:
     """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
     if isinstance(v, bytes | bytearray | memoryview):
@@ -539,7 +750,7 @@ def _is_bytes(v: Any) -> bool:
     return False
 
 
-def byte_free(value: Any) -> Any:
+def byte_free(value: Any, budget: _Budget | None = None) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any) -> Any:
@@ -559,7 +770,7 @@ def byte_free(value: Any) -> Any:
             }
         return v
 
-    return walk(_plain_or_none(value))
+    return walk(_plain_or_none(value, budget))
 
 
 def strip_binary(value: Any) -> Any:
@@ -586,20 +797,24 @@ def _well_formed(messages: Any) -> list[GenAiMessage]:
     return out
 
 
-def _tool_calls_of(
-    output_tool_calls: Any, plain: Callable[[Any], Any] = _plain_or_none
-) -> list[GenAiToolCall]:
+def _tool_calls_of(output_tool_calls: Any, plain: Callable[..., Any] = _plain_or_none) -> list[GenAiToolCall]:
     calls: list[GenAiToolCall] = []
     if not isinstance(output_tool_calls, list | tuple):
         return calls
+    budget = _Budget()  # one for the field, so calls sharing a large argument can't multiply it
     for t in output_tool_calls:
+        if not budget.take():
+            break
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
-        arguments = plain(t.get("arguments"))
+        if not budget.take(1 if t.get("arguments") is None else 2):  # its name and any arguments
+            break
+        arguments = plain(t.get("arguments"), budget)
         if arguments is None:
             calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})
         else:
-            parsed = plain(parse_tool_value(arguments))  # parsed JSON is capped too
+            # Parsed JSON is capped too; a copied value is already plain, so it isn't walked twice.
+            parsed = plain(parse_tool_value(arguments), budget) if isinstance(arguments, str) else arguments
             calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
     return calls
 
@@ -611,6 +826,7 @@ def capture_call_content(
     mask: Callable[[str], str | None],
     *,
     resolved_content: Callable[[Any, Any], None] | None = None,
+    whole_inputs: bool = False,
     store: bool = True,
 ) -> CallContent | None:
     """The call's content as it will be sent.
@@ -623,18 +839,31 @@ def capture_call_content(
     capture: _Pass = (_call_details.get() or {}).get("content_capture") or _Pass(portable=_config.emit_spans)
     capture.portable = _config.emit_spans
 
-    def resolve(value: Any) -> Any:
+    cuts: list[bool] = []
+
+    def resolve(value: Any, whole: bool = False) -> Any:
         try:
-            return capture.resolve(value)
+            out = _uncut(capture, value) if whole else capture.resolve(value)
+            cuts.append(bool(capture.cut))
+            return out
         except Exception:
             logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
+            cuts.append(False)
             return None
 
+    raw = (input_messages, output_text)
     input_messages, output_text, output_tool_calls = map(
         resolve, (input_messages, output_text, output_tool_calls)
     )
     if resolved_content is not None:
-        resolved_content(input_messages, output_text)
+        # A classifier's or evaluator's input isn't captured content: with one configured, a field the
+        # budget cut is handed over as main resolved it.
+        resolved_content(
+            *(
+                resolve(value, True) if whole_inputs and cut else kept
+                for value, kept, cut in zip(raw, (input_messages, output_text), cuts, strict=False)
+            )
+        )
     if not store:
         return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none

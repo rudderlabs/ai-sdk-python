@@ -3275,6 +3275,7 @@ class Interaction:
                 output_tool_calls,
                 redact_text,
                 resolved_content=resolved_content,
+                whole_inputs=self._wants_text,
                 store=store,
             )
             if store or self._wants_text or self.capture.answer_text
@@ -4013,11 +4014,16 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import capture_value
+        from ._call_content import _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
-        captured_args = capture_value([{"value": arg} for arg in capture_args]) if _config.tool_rules else []
+        capture = _Pass()  # one report: each call's arguments are their own captured value
+        captured_args = (
+            [capture_value({"value": arg}, capture=capture) for arg in capture_args]
+            if _config.tool_rules
+            else []
+        )
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
@@ -4292,11 +4298,26 @@ class Interaction:
 
     def _retain_result_capture(self, call: _ToolCall, projection: Any) -> None:
         """The report's detached result and its size, kept on the call for a rule that runs later."""
-        from ._call_content import capture_properties, capture_value
+        from ._call_content import (
+            _Budget,
+            _Pass,
+            _uncut,
+            byte_free,
+            capture_properties,
+            capture_value,
+            whole_budget,
+        )
 
         with self._sdk_scope():
-            detached = capture_value(projection)
-            _, size = capture_properties({}, detached, True)
+            capture, copied = _Pass(), _Budget()
+            detached = capture_value(projection, capture=capture, budget=copied)
+            # The size isn't captured content, so it is main's copy's, made without the budget once cut.
+            whole = (
+                byte_free(_uncut(capture, projection), whole_budget())
+                if capture.cut or copied.cut
+                else detached
+            )
+            _, size = capture_properties({}, whole, True)
         call.captured_result = (detached, size)
 
     @sdk_callback

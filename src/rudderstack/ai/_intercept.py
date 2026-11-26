@@ -554,7 +554,7 @@ def request_input(
         details = {}
     if "input_messages" in details:
         return cast(list[dict[str, Any]] | None, details["input_messages"])
-    from ._call_content import _Pass, capture_value
+    from ._call_content import _Budget, _Pass, _uncut, byte_free, capture_value, whole_budget
 
     capture = details.setdefault("content_capture", _Pass())
 
@@ -564,8 +564,17 @@ def request_input(
         for k, v in kwargs.items()
         if k in {"messages", "input", "instructions", "system", "contents", "message"}
     }
+
+    def whole() -> Any:
+        return byte_free(build(_uncut(capture, content)), whole_budget())
+
     with interaction._sdk_scope():
-        return cast(list[dict[str, Any]] | None, safe_call(capture_value, content, build, capture=capture))
+        copied = _Budget()
+        built = safe_call(capture_value, content, build, capture=capture, budget=copied)
+        if (capture.cut or copied.cut) and interaction._wants_text:
+            # A classifier's or evaluator's input isn't captured content: it gets the request main built.
+            built = safe_call(whole)
+        return cast(list[dict[str, Any]] | None, built)
 
 
 def record_error(
@@ -946,12 +955,15 @@ class BaseStreamObserver(StreamObserver):
         interaction = self.interaction
         if holder is None or not (interaction.captures_wrapper_content or interaction._wants_text):
             return holder
-        from ._call_content import _DROP, _Pass, null_values
+        from ._call_content import _DROP, _Pass, _uncut, null_values, whole_budget
 
         with interaction._sdk_scope():
             capture = _Pass()
-            resolved = capture.resolve(holder)
-        return null_values(resolved) if capture.serialized and resolved is not _DROP else holder
+            # The text and arguments are read from this view, so it is read whole, as main read it.
+            resolved = _uncut(capture, holder)
+        return (
+            null_values(resolved, whole_budget()) if capture.serialized and resolved is not _DROP else holder
+        )
 
     def capture_args(self) -> list[Any]:
         """Each tool call's arguments for captured content: the serializer's view where it has one."""

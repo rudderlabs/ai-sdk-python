@@ -859,7 +859,8 @@ class _Recorder:
         draft = self.drafts.get(message_id) if message_id else None
         if draft is not None:
             with interaction._sdk_scope():
-                resolved = capture_value([_block_projection(b) for b in message.content], capture=capture)
+                # Each block is its own captured value, so a large tool input can't cut a later text block.
+                resolved = [capture_value(_block_projection(b), capture=capture) for b in message.content]
                 _draft_blocks(draft, resolved)
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)

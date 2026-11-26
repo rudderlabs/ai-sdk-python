@@ -1380,6 +1380,21 @@ async def test_resource_names_normalized_once(local_analytics, mode, list_first)
 # --------------------------------------------------------------------------- resources and prompts
 
 
+async def test_a_resource_read_past_the_measure_limit_keeps_its_event(local_analytics, monkeypatch):
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 3)  # the same stop, reached sooner
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        await c.read_resource("config://app")
+        await c.get_prompt("audit_tracking_plan", {"plan": "p"})
+    [read] = props(local_analytics, "mcp_resource_read")
+    [used] = props(local_analytics, "mcp_prompt_used")
+    assert read["tool_status"] == used["tool_status"] == "success"
+    assert "result_size_bytes" not in read and "result_size_bytes" not in used
+
+
 @pytest.mark.parametrize("mode", ERAS)
 async def test_resource_read_and_prompt_used(local_analytics, mode):
     server = build_server()
@@ -2543,6 +2558,95 @@ async def test_tool_error_result_http_status_parity(local_analytics, field, stat
     event = local_analytics.one("mcp_tool_called")["properties"]
     assert event["error_type"] == expected and event["is_error_result"] is True
     assert "private error text" not in str(event)
+
+
+async def test_tool_result_signals_after_an_over_budget_meta(local_analytics):
+    result = {
+        "_meta": {"rows": list(range(100_005))},
+        "content": [{"type": "text", "text": "x"}],
+        "structuredContent": {"nextCursor": "page-2"},
+        "isError": True,  # an error result skips the client's structured-output schema check
+    }
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(result)
+
+    server = Server("budget-mcp", on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("page", {})
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["result_content_types"] == ["text", "structured"] and event["result_paginated"] is True
+
+
+@pytest.mark.parametrize("version", ["2026-07-28", "legacy"])
+async def test_an_over_budget_result_keeps_its_size_and_rule_input(local_analytics, version):
+    # Only captured content is budgeted: the size and a rule's view of the result are the whole result's.
+    block = {"type": "text", "text": "x"}  # 3 values at each of 40,000 places; the budget keeps 100,000
+    seen = []
+
+    def when(args, result):
+        seen.append(len(result["rows"]))
+        return True
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[types.Tool(name="page", input_schema={"type": "object"})])
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(
+            {"content": [], "structuredContent": {"rows": [block] * 40_000}}
+        )
+
+    server = Server("budget-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        event_rules={"tools": {"page": {"event": "page_read", "when": when}}},
+    )
+    async with client(server, version) as c:
+        await c.call_tool("page", {})
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["result_size_bytes"] > 40_000 * 26  # every row, not the budgeted copy's 33,333
+    assert seen == [40_000]
+
+
+async def test_an_mcp_result_past_the_measure_limit_has_no_size(local_analytics, monkeypatch):
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 50)  # the same stop, reached sooner
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[types.Tool(name="page", input_schema={"type": "object"})])
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate({"content": [{"type": "text", "text": "x"}] * 40})
+
+    server = Server("budget-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("page", {})
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert "result_size_bytes" not in event and event["result_content_types"] == ["text"]
+
+
+async def test_tool_error_result_after_an_over_budget_meta(local_analytics):
+    # The status is read from the whole result, even when the captured copy is cut before isError.
+    result = {
+        "_meta": {"rows": list(range(100_005))},
+        "content": [{"type": "text", "text": "x"}],
+        "isError": True,
+    }
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(result)
+
+    server = Server("budget-mcp", on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        returned = await c.call_tool("fail", {})
+    assert returned.is_error
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["tool_status"] == "error" and event["is_error_result"] is True
 
 
 @pytest.mark.parametrize(

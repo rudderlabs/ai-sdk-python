@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from ._call_content import _DATA_URI, whole_budget
 from ._call_content import byte_free as strip_binary
 
 if TYPE_CHECKING:
@@ -113,9 +114,45 @@ def _string_list(value: object) -> list[str] | None:
     return None
 
 
+_SUMMARY_KEYS = (
+    "gen_ai.response.finish_reasons",
+    "gen_ai.response.finish_reason",
+    "gen_ai.provider.name",
+    "gen_ai.system",
+    "gen_ai.operation.name",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.prompt_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.completion_tokens",
+    "gen_ai.conversation.id",
+)
+
+
+def _read(span: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    """Just these attributes, stripped as main's copy of the whole map has them; the rest are never copied."""
+    attributes = span.attributes or {}
+    out: dict[str, Any] = {}
+    for k in keys:
+        if k not in attributes:
+            continue
+        value = attributes[k]
+        if isinstance(value, str):
+            uri = _DATA_URI.match(value)
+            out[k] = f"data:{uri[1] or ''}" if uri else value
+        elif value is None or isinstance(value, bool | int | float):
+            out[k] = value
+        else:  # main's copy of the map, for this key alone: a value it dropped leaves the key out
+            one = strip_binary({k: value}, whole_budget())
+            if k in one:
+                out[k] = one[k]
+    return out
+
+
 def gen_ai_summary(span: Any) -> JsonDict:
     """``properties.gen_ai`` from OpenTelemetry GenAI semantic-convention attributes."""
-    a = strip_binary(span.attributes or {})
+    a = _read(span, _SUMMARY_KEYS)
     finish_reasons = _string_list(a.get("gen_ai.response.finish_reasons"))
     if "gen_ai.response.finish_reasons" not in a:
         singular = as_string(a.get("gen_ai.response.finish_reason"))
@@ -166,7 +203,7 @@ def summary_properties(span: Any) -> JsonDict:
     session_id = span_or_resource_string(span, "session.id")
     if session_id:
         props["session_id"] = session_id
-    attributes = strip_binary(span.attributes or {})
+    attributes = _read(span, (INTERACTION_ID_ATTRIBUTE, CONVERSATION_ID_ATTRIBUTE))
     interaction_id = as_string(attributes.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id:
         props["interaction_id"] = interaction_id
