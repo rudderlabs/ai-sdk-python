@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from ._call_content import _DATA_URI, whole_budget
 from ._call_content import byte_free as strip_binary
-from ._call_content import whole_budget
 
 if TYPE_CHECKING:
     from .tracing._types import Identity
@@ -133,7 +133,19 @@ _SUMMARY_KEYS = (
 def _read(span: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     """Just these attributes, stripped as main's copy of the whole map has them; the rest are never copied."""
     attributes = span.attributes or {}
-    return {k: strip_binary(attributes[k], whole_budget()) for k in keys if k in attributes}
+    return {k: _stripped(attributes[k]) for k in keys if k in attributes}
+
+
+def _stripped(value: Any) -> Any:
+    """One attribute as :func:`strip_binary` leaves it; a scalar skips the walk."""
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    return (
+        value
+        if value is None or isinstance(value, bool | int | float)
+        else strip_binary(value, whole_budget())
+    )
 
 
 def gen_ai_summary(span: Any) -> JsonDict:
