@@ -1214,7 +1214,7 @@ class _RawResponseManager:
         return self.call
 
     def _finish(self, call: _Call, raw: Any) -> Any:
-        if self.make_observer is not None:
+        if (make_observer := self.make_observer) is not None:
             # Agents consumes parse()'s typed SSE stream. Observe only that stream; never read
             # a raw body ourselves, and keep ordinary raw HTTP calls span-only.
             def intercept(parse: Callable[..., Any]) -> Callable[..., Any]:
@@ -1223,10 +1223,10 @@ class _RawResponseManager:
                     if inspect.isawaitable(result):
 
                         async def observed() -> Any:
-                            return _handle(await result, call, True, None, self.make_observer)
+                            return _handle(await result, call, True, None, make_observer)
 
                         return observed()
-                    return _handle(result, call, True, None, self.make_observer)
+                    return _handle(result, call, True, None, make_observer)
 
                 return wrapped
 

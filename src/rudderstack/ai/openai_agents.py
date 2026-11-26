@@ -594,7 +594,7 @@ def _model_call() -> _ModelCall | None:
         span = get_current_span()
         key = (
             (span.trace_id, span.span_id)
-            if get(get(span, "span_data"), "type") in ("generation", "response")
+            if span is not None and get(get(span, "span_data"), "type") in ("generation", "response")
             else None
         )
         # Independent hook work follows the ambient scope. Keep only the wrapper/span
@@ -1140,7 +1140,12 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         if trace_id not in self._traces:
             _put_bounded(self._traces, trace_id, BoundedSet("openai-agents.traceSpans"))
         self._traces[trace_id].add(span.span_id)
-        if kind in ("generation", "response") and run is not interaction and self._top_level(span):
+        if (
+            interaction is not None
+            and kind in ("generation", "response")
+            and run is not interaction
+            and self._top_level(span)
+        ):
             # The run's own model call, made under an interaction activated inside the run: its hooks
             # report the call there, under that interaction's policy.
             state = _run_state(run)
