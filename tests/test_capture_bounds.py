@@ -9,6 +9,7 @@ import json
 import sys
 import time
 import tracemalloc
+import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -220,6 +221,17 @@ class FreshRows(list[Any]):
 
 def test_json_size_of_values_built_while_read() -> None:
     assert _json_size(FreshRows()) == compact(list(FreshRows()))
+
+
+def test_a_buffer_the_budget_cut_before_its_type_loses_its_bytes() -> None:
+    out = strip_binary({"content": {"data": [65] * MAX_NODES, "type": "Buffer"}})
+    assert out == {"content": {}}
+
+
+def test_a_module_with_model_dump_is_left_out() -> None:
+    module = types.ModuleType("exported")
+    module.model_dump = lambda: {"secret": "value"}  # type: ignore[attr-defined]
+    assert strip_binary({"keep": 1, "module": module}) == {"keep": 1}
 
 
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:

@@ -209,6 +209,8 @@ class _Pass:
             return _DROP
         if key in self.memo:
             return self.memo[key][1]
+        if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
+            return _DROP
         self.path.add(key)
         try:
             dump = getattr(value, "model_dump", None)
@@ -670,9 +672,11 @@ def _is_byte(n: Any) -> bool:
 
 
 def _is_media(v: Mapping[Any, Any]) -> bool:
-    """A mapping whose keys mark it as media, as :func:`byte_free` reads them."""
+    """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
     kind = v.get("type")
-    return any(k in v for k in _MEDIA_KEYS) or (isinstance(kind, str) and kind in _MEDIA_TYPES)
+    return any(k in v for k in _MEDIA_KEYS) or (
+        isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
+    )
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
