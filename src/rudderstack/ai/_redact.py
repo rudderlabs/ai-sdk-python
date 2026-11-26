@@ -278,9 +278,8 @@ _SCANNERS = [
     for rule in RULES
 ]
 
-_Origin = Callable[[], "tuple[Callable[[int], int] | None, bool]"]
-"""Lazily gives a view's map from its character index to the source character index (None: identity) and
-whether one source character can expand to several view characters."""
+_Origin = Callable[[], Callable[[int], int] | None]
+"""Lazily gives a view's map from its character index to the source character index (None: identity)."""
 
 
 _Token = tuple[int, int, int, int, int, str]
@@ -298,72 +297,35 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
     """Runs the rules over a view like the string engine and returns its final replacements as source spans.
 
     A replacement is a token ``(cur start, cur end, base chars replaced, source start, source end, text)`` in
-    the current string; characters outside tokens are base characters, one source character each (a group of
-    them for one NFKC expansion, which a replacement never splits, nor an earlier token).
+    the current string; characters outside tokens are base characters, one source character each. A match
+    replaces exactly its own range, so a later rule can cut a token (the pieces keep its source span).
     """
     toks: list[_Token] = []
     src: Callable[[int], int] | None = None
-    groups = resolved = False
+    resolved = False
     for pattern, check, token, keep, needs in _SCANNERS:
         if needs and not any(n in cur for n in needs):
             continue
         cuts: list[tuple[int, int, str]] = []
-        starts: list[int] = []
-        shifts: list[int] = []
-        ready = False
-
         for m in pattern.finditer(cur):
             kept = len(m[1]) if keep else 0
-            if check is not None and not check(m[0][kept:]):
-                continue
-            if not ready:
-                ready = True
-                if origin is not None and not resolved:
-                    resolved = True
-                    src, groups = origin()
-                starts = [t[0] for t in toks]
-                shifts = list(accumulate(t[1] - t[0] - t[2] for t in toks))
-            a, b = m.start() + kept, m.end()
-            if toks or groups:  # never split a token or one source character's expansion
-                ia, ka = _locate(starts, toks, shifts, a)
-                if ia >= 0:
-                    a = toks[ia][0]
-                else:
-                    while (
-                        groups
-                        and src
-                        and a > 0
-                        and _locate(starts, toks, shifts, a - 1)[0] < 0
-                        and src(ka - 1) == src(ka)
-                    ):
-                        ka -= 1
-                        a -= 1
-                ib, kb = _locate(starts, toks, shifts, b - 1)
-                if ib >= 0:
-                    b = toks[ib][1]
-                else:
-                    while (
-                        groups
-                        and src
-                        and b < len(cur)
-                        and _locate(starts, toks, shifts, b)[0] < 0
-                        and src(kb + 1) == src(kb)
-                    ):
-                        kb += 1
-                        b += 1
-            if cuts and a < cuts[-1][1]:  # widened into the previous replacement: one replacement
-                cuts[-1] = (cuts[-1][0], max(b, cuts[-1][1]), token)
-                continue
-            cuts.append((a, b, token))
+            if check is None or check(m[0][kept:]):
+                cuts.append((m.start() + kept, m.end(), token))
         if not cuts:
             continue
+        if origin is not None and not resolved:
+            resolved = True
+            src = origin()
+        starts = [t[0] for t in toks]
+        shifts = list(accumulate(t[1] - t[0] - t[2] for t in toks))
         # Apply the cuts: new current string and token list.
+        work = list(toks)
         pieces: list[str] = []
         out: list[_Token] = []
         pos = ti = delta = 0
         for a, b, text in cuts:
-            while ti < len(toks) and toks[ti][1] <= a:
-                t = toks[ti]
+            while ti < len(work) and work[ti][1] <= a:
+                t = work[ti]
                 out.append((t[0] + delta, t[1] + delta, *t[2:]))
                 ti += 1
             ia, ka = _locate(starts, toks, shifts, a)
@@ -371,16 +333,24 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
             s = toks[ia][3] if ia >= 0 else (src(ka) if src else ka)
             e = toks[ib][4] if ib >= 0 else (src(kb) if src else kb) + 1
             bl = b - a
-            while ti < len(toks) and toks[ti][0] < b:
-                t = toks[ti]
-                bl += t[2] - (t[1] - t[0])
+            while ti < len(work) and work[ti][0] < b:
+                t = work[ti]
+                bl -= min(t[1], b) - max(t[0], a)
+                kept_bl = t[2]
+                if t[0] < a:
+                    out.append((t[0] + delta, a + delta, kept_bl, *t[3:]))
+                    kept_bl = 0
+                if t[1] > b:
+                    work[ti] = (b, t[1], kept_bl, *t[3:])
+                    break
+                bl += kept_bl
                 ti += 1
             pieces.append(cur[pos:a])
             pieces.append(text)
             out.append((a + delta, a + delta + len(text), bl, s, e, text))
             delta += len(text) - (b - a)
             pos = b
-        for t in toks[ti:]:
+        for t in work[ti:]:
             out.append((t[0] + delta, t[1] + delta, *t[2:]))
         pieces.append(cur[pos:])
         cur = "".join(pieces)
@@ -394,16 +364,16 @@ def _engine(text: str) -> str:
     return text
 
 
-def _origin(text: str, folded: str) -> tuple[Callable[[int], int] | None, bool]:
+def _origin(text: str, folded: str) -> Callable[[int], int] | None:
     """Folded index -> source index, from the cheapest description the text allows."""
     removed = [m.start() for m in _FORMAT_RE.finditer(text)]
     if len(folded) == len(text) - len(removed):  # nothing expands
         if not removed:
-            return None, False
+            return None
         before = [r - i for i, r in enumerate(removed)]
-        return (lambda k: k + bisect_right(before, k)), False
+        return lambda k: k + bisect_right(before, k)
     offsets = list(accumulate(map(len, map(_FOLD.__getitem__, map(ord, text))), initial=0))
-    return (lambda k: bisect_right(offsets, k) - 1), True
+    return lambda k: bisect_right(offsets, k) - 1
 
 
 def _union(text: str) -> list[tuple[int, int, str]] | None:
