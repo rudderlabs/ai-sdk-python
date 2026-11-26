@@ -812,6 +812,7 @@ def capture_call_content(
     mask: Callable[[str], str | None],
     *,
     resolved_content: Callable[[Any, Any], None] | None = None,
+    whole_inputs: bool = False,
     store: bool = True,
 ) -> CallContent | None:
     """The call's content as it will be sent.
@@ -824,18 +825,31 @@ def capture_call_content(
     capture: _Pass = (_call_details.get() or {}).get("content_capture") or _Pass(portable=_config.emit_spans)
     capture.portable = _config.emit_spans
 
-    def resolve(value: Any) -> Any:
+    cuts: list[bool] = []
+
+    def resolve(value: Any, whole: bool = False) -> Any:
         try:
-            return capture.resolve(value)
+            out = _uncut(capture, value) if whole else capture.resolve(value)
+            cuts.append(bool(capture.cut))
+            return out
         except Exception:
             logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
+            cuts.append(False)
             return None
 
+    raw = (input_messages, output_text)
     input_messages, output_text, output_tool_calls = map(
         resolve, (input_messages, output_text, output_tool_calls)
     )
     if resolved_content is not None:
-        resolved_content(input_messages, output_text)
+        # A classifier's or evaluator's input isn't captured content: with one configured, a field the
+        # budget cut is handed over as main resolved it.
+        resolved_content(
+            *(
+                resolve(value, True) if whole_inputs and cut else kept
+                for value, kept, cut in zip(raw, (input_messages, output_text), cuts, strict=False)
+            )
+        )
     if not store:
         return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none

@@ -466,3 +466,16 @@ def test_a_span_summary_never_copies_an_attribute_it_does_not_read() -> None:
 
     span = SimpleNamespace(attributes={"app.deep": shared_dicts(), "gen_ai.usage.input_tokens": 7})
     assert bounded(lambda: gen_ai_summary(span), mib=4)["input_tokens"] == 7
+
+
+def test_a_classifier_sees_the_newest_messages_past_the_budget(analytics: Any) -> None:
+    # A classifier's input isn't captured content, so it gets every message, as without the budget.
+    from callback_support import recording_classifier
+
+    seen: list[Any] = []
+    ai.configure(classifier={"classify": recording_classifier(seen)}, capture_content=True)
+    messages = [{"role": "user", "parts": [{"type": "text", "content": f"m{i}"}]} for i in range(40_000)]
+    with ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_messages=messages, output_text="done")
+    assert ai.flush(5)
+    assert [m["content"] for m in seen[0].history[-2:]] == ["m39997", "m39998"]  # m39999 is the prompt

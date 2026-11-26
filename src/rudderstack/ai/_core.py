@@ -3275,6 +3275,7 @@ class Interaction:
                 output_tool_calls,
                 redact_text,
                 resolved_content=resolved_content,
+                whole_inputs=self._wants_text,
                 store=store,
             )
             if store or self._wants_text or self.capture.answer_text
