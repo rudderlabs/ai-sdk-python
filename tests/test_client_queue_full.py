@@ -58,7 +58,8 @@ def run_span() -> None:
         pass
 
 
-def run_tracing(client: Any, export_all_spans: bool = True) -> None:
+def run_tracing(client: Any, export_all_spans: bool = True) -> list[Any]:
+    """Export one span and return the exporter's results, which ``SimpleSpanProcessor`` discards."""
     pytest.importorskip("opentelemetry.sdk")
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -66,6 +67,14 @@ def run_tracing(client: Any, export_all_spans: bool = True) -> None:
     from rudderstack.ai.tracing import RudderStackSpanExporter
 
     exporter = RudderStackSpanExporter(client, export_all_spans=export_all_spans)
+    results: list[Any] = []
+    export = exporter.export
+
+    def recorded(spans: Any) -> Any:
+        results.append(export(spans))
+        return results[-1]
+
+    exporter.export = recorded  # type: ignore[method-assign]
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     try:
@@ -73,6 +82,7 @@ def run_tracing(client: Any, export_all_spans: bool = True) -> None:
             pass
     finally:
         provider.shutdown()
+    return results
 
 
 def drive(path: str, client: FullQueueClient) -> None:
@@ -120,14 +130,35 @@ def test_span_reports_each_refused_event_and_no_accepted_one(clean: Any, error_r
 def test_tracing_exporter_reports_each_refused_event_and_no_accepted_one(
     clean: Any, error_records: Any
 ) -> None:
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
     client = FullQueueClient(1)
-    run_tracing(client)
+    assert run_tracing(client) == [SpanExportResult.SUCCESS]
     assert limit_reached(error_records) == []
-    run_tracing(client)
-    run_tracing(client)
+    # A refused span still exports as SUCCESS: the report is the signal, not the export result.
+    assert run_tracing(client) == [SpanExportResult.SUCCESS]
+    assert run_tracing(client) == [SpanExportResult.SUCCESS]
     assert client.delivered == ["ai_otel_span"]
     assert [info["where"] for info in limit_reached(error_records)] == ["track", "track"]
     assert all(str(error) == FULL for error, info in error_records if info["kind"] == "limit_reached")
+
+
+@pytest.mark.parametrize("returned", [(True, None), (True, {}), None, "queued", ()])
+def test_accepted_returns_are_never_reported(clean: Any, error_records: Any, returned: Any) -> None:
+    # (True, None) is a before_enqueue drop; only (False, msg) means a full queue.
+    class Client:
+        def track(self, **kwargs: Any) -> Any:
+            return returned
+
+        def flush(self) -> None:
+            pass
+
+    configure(analytics=Client())
+    run_interaction()
+    run_span()
+    run_tracing(Client())
+    assert limit_reached(error_records) == []
 
 
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])

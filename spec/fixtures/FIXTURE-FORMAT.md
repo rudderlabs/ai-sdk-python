@@ -336,9 +336,9 @@ Inspect only a plain object with top-level boolean `successful: false`, or a str
 
 The driver sets a fake client as the global client. It accepts `capacity` events and never drains during the case. Past that, the Node.js and Python fakes refuse each event the way their real clients do: rudder-sdk-python's `track` returns `(False, msg)`, and rudder-sdk-node drops it when `queue.length >= maxInternalQueueSize`. The Go fake blocks in `Enqueue` until the driver makes room, as analytics-go does on a full queue, so Go never refuses.
 
-`path` selects what the case sends, with the default identity `u`:
+`path` selects what the case sends:
 
-* `interaction`: one manual interaction with prompt `hello`, ended with answer `answer`. It sends `ai_user_prompt_created`, then `ai_response_received`.
+* `interaction`: one manual interaction for user `u` with prompt `hello`, ended with answer `answer`. It sends `ai_user_prompt_created`, then `ai_response_received`.
 * `span`: with `emit_spans` on and no interaction, one manual span named `step` with operation `execute_tool`. It sends one `ai_otel_span`.
 * `tracing`: the tracing exporter, with `export_all_spans` on, exports one ended OTel span named `step`. It sends one `ai_otel_span`.
 
