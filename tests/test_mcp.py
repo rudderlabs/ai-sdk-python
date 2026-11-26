@@ -2545,6 +2545,26 @@ async def test_tool_error_result_http_status_parity(local_analytics, field, stat
     assert "private error text" not in str(event)
 
 
+async def test_tool_error_result_after_an_over_budget_meta(local_analytics):
+    # The status is read from the whole result, even when the captured copy is cut before isError.
+    result = {
+        "_meta": {"rows": list(range(100_005))},
+        "content": [{"type": "text", "text": "x"}],
+        "isError": True,
+    }
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(result)
+
+    server = Server("budget-mcp", on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        returned = await c.call_tool("fail", {})
+    assert returned.is_error
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["tool_status"] == "error" and event["is_error_result"] is True
+
+
 @pytest.mark.parametrize(
     ("classification", "expected"),
     [
