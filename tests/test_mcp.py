@@ -2595,6 +2595,25 @@ async def test_an_over_budget_result_keeps_its_size_and_rule_input(local_analyti
     assert seen == [40_000]
 
 
+async def test_an_mcp_result_past_the_measure_limit_has_no_size(local_analytics, monkeypatch):
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 50)  # the same stop, reached sooner
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[types.Tool(name="page", input_schema={"type": "object"})])
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate({"content": [{"type": "text", "text": "x"}] * 40})
+
+    server = Server("budget-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("page", {})
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert "result_size_bytes" not in event and event["result_content_types"] == ["text"]
+
+
 async def test_tool_error_result_after_an_over_budget_meta(local_analytics):
     # The status is read from the whole result, even when the captured copy is cut before isError.
     result = {

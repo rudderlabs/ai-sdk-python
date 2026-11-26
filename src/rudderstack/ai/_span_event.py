@@ -133,19 +133,21 @@ _SUMMARY_KEYS = (
 def _read(span: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     """Just these attributes, stripped as main's copy of the whole map has them; the rest are never copied."""
     attributes = span.attributes or {}
-    return {k: _stripped(attributes[k]) for k in keys if k in attributes}
-
-
-def _stripped(value: Any) -> Any:
-    """One attribute as :func:`strip_binary` leaves it; a scalar skips the walk."""
-    if isinstance(value, str):
-        uri = _DATA_URI.match(value)
-        return f"data:{uri[1] or ''}" if uri else value
-    return (
-        value
-        if value is None or isinstance(value, bool | int | float)
-        else strip_binary(value, whole_budget())
-    )
+    out: dict[str, Any] = {}
+    for k in keys:
+        if k not in attributes:
+            continue
+        value = attributes[k]
+        if isinstance(value, str):
+            uri = _DATA_URI.match(value)
+            out[k] = f"data:{uri[1] or ''}" if uri else value
+        elif value is None or isinstance(value, bool | int | float):
+            out[k] = value
+        else:  # main's copy of the map, for this key alone: a value it dropped leaves the key out
+            one = strip_binary({k: value}, whole_budget())
+            if k in one:
+                out[k] = one[k]
+    return out
 
 
 def gen_ai_summary(span: Any) -> JsonDict:

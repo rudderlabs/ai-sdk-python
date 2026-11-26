@@ -123,6 +123,7 @@ ATTRIBUTES: dict[str, dict[str, Any]] = {
     "large_neighbour": {"app.rows": tuple(range(200_000)), "gen_ai.usage.output_tokens": 3},
     "shared_neighbour": {"app.deep": shared(12), "gen_ai.response.finish_reasons": ("stop", "length")},
     "data_uri": {"gen_ai.request.model": "data:text/plain;base64,QUJD", "gen_ai.system": "openai"},
+    "dropped_plural": {"gen_ai.response.finish_reasons": b"x", "gen_ai.response.finish_reason": "STOP"},
 }
 
 

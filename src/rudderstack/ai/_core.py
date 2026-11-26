@@ -4014,11 +4014,16 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import capture_value
+        from ._call_content import _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
-        captured_args = capture_value([{"value": arg} for arg in capture_args]) if _config.tool_rules else []
+        capture = _Pass()  # one report: each call's arguments are their own captured value
+        captured_args = (
+            [capture_value({"value": arg}, capture=capture) for arg in capture_args]
+            if _config.tool_rules
+            else []
+        )
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.

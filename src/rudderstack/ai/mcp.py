@@ -965,9 +965,9 @@ def _is_mcp_server(server: Any) -> bool:
 
 def _result_size(result: Mapping[str, Any]) -> int:
     """Compact JSON bytes without ``_meta``; each object is sized once, however often it appears."""
-    from ._call_content import _json_size
+    from ._call_content import MAX_SOURCE_NODES, _json_size
 
-    return _json_size({k: v for k, v in result.items() if k != "_meta"}, str)
+    return _json_size({k: v for k, v in result.items() if k != "_meta"}, str, limit=MAX_SOURCE_NODES)
 
 
 def _signal_view(resolved: Any) -> dict[str, Any]:
@@ -2565,7 +2565,7 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import _Budget, _Pass, _uncut, byte_free, whole_budget
+        from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
@@ -2595,11 +2595,15 @@ class _Middleware:
         props["is_error_result"] = is_error
         if capture_result:
             # Measure before stripping; ordinary values retain base's exact sizing.
-            size = _result_size(
-                _mapping(whole) if capture.serialized else original if shown is None else shown
-            )
-            props["result_size_bytes"] = size
-            props["result_tokens_estimate"] = size // 4
+            try:
+                size: int | None = _result_size(
+                    _mapping(whole) if capture.serialized else original if shown is None else shown
+                )
+            except TooLarge:  # past MAX_SOURCE_NODES: no size rather than no event
+                size = None
+            if size is not None:
+                props["result_size_bytes"] = size
+                props["result_tokens_estimate"] = size // 4
             _put(props, "result_content_types", _content_types(view))
             props["result_paginated"] = _paginated(view)
         stamp = self._stamp(completed)

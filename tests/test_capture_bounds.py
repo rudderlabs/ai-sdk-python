@@ -507,3 +507,23 @@ def test_an_endless_raw_result_is_not_sized(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 10_000)  # the same stop, reached sooner
     assert bounded(lambda: capture_properties({}, EndlessList([1]), True)[1], mib=48) is None
+
+
+def test_each_tool_call_s_arguments_are_their_own_captured_value(analytics: Any) -> None:
+    from rudderstack.ai import ToolRule
+
+    ai.configure(
+        capture_content=True,
+        emit_llm_calls=True,
+        redact=False,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda a, r: {"input": a})}},
+    )
+    interaction = ai.start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(
+        tool_call_ids=["big", "small"],
+        tool_names=["fill", "lookup"],
+        tool_args=[[0] * 100_005, {"q": "tail"}],
+    )
+    interaction.record_tool_result("small", result="ok", error=False)
+    interaction.end()
+    assert analytics.one("looked_up")["properties"]["input"] == {"q": "tail"}

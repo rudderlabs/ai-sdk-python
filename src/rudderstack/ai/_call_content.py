@@ -445,6 +445,10 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
     return value
 
 
+class TooLarge(ValueError):
+    """A whole-value measure stopped at its limit."""
+
+
 def _json_size(value: Any, default: Callable[[Any], Any] | None = None, limit: int | None = None) -> int:
     """UTF-8 bytes of ``value`` as compact JSON, :data:`_NULL` as ``null``; raises as ``json.dumps`` would.
 
@@ -459,7 +463,7 @@ def _json_size(value: Any, default: Callable[[Any], Any] | None = None, limit: i
     def size(v: Any) -> int:
         visits[0] += 1
         if limit is not None and visits[0] > limit:
-            raise ValueError("too large to measure")
+            raise TooLarge("too large to measure")
         key = id(v)
         if key in sizes:
             return sizes[key][1]
