@@ -134,8 +134,7 @@ def _plain_attribute(value: Any) -> Any:
     if isinstance(value, str):
         uri = _DATA_URI.match(value)
         return f"data:{uri[1] or ''}" if uri else value
-    if isinstance(value, list | tuple):
-        return [_plain_attribute(v) for v in value]
+    # A sequence or object is one captured value, walked within the budget and depth cap.
     return value if value is None or isinstance(value, bool | int | float) else byte_free(value)
 
 

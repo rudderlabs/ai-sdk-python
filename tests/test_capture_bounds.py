@@ -268,6 +268,21 @@ def test_a_large_span_attribute_leaves_the_usage_summary_whole() -> None:
     assert summary["input_tokens"] == 7 and summary["request_model"] == "m"
 
 
+def test_a_shared_sequence_span_attribute_is_bounded() -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai._span_event import gen_ai_summary
+
+    reasons: Any = ("stop",)
+    for _ in range(40):
+        reasons = (reasons, reasons)  # 2**40 paths
+    summary = bounded(
+        lambda: gen_ai_summary(SimpleNamespace(attributes={"gen_ai.response.finish_reasons": reasons})),
+        mib=48,
+    )
+    assert "finish_reasons" not in summary
+
+
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
     value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
     assert len(_product_plain_or_none(value)) == MAX_NODES - 1
