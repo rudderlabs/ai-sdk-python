@@ -11,11 +11,9 @@ An event with neither `userId` nor `anonymousId` is sent with `anonymousId: "ai_
 
 ## Run
 
-```bash
-cd examples/cookieless-bot
-cp .env.example .env    # ANTHROPIC_API_KEY, RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL; optionally ANTHROPIC_MODEL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `ANTHROPIC_API_KEY`. `ANTHROPIC_MODEL` optionally overrides the model.
 
 ## Test without keys
 
@@ -23,7 +21,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples_runtime.py -m e2e -k cookieless_bot
 ```
 
-From the repository root: replays `spec/fixtures/cassettes/examples/python-cookieless-bot.json`, a real recording, and checks each answer's tokens, model and cost (the registered 1/5 USD per 1M tokens) against it, and its identity and conversation against the handler inputs in `sample.py`.
+Replays the real recording `spec/fixtures/cassettes/examples/python-cookieless-bot.json`. Checks tokens, model and cost at the registered 1/5 USD per million token rates. Checks identity and conversation against `sample.py`.
 
 ## Validate
 
@@ -35,10 +33,8 @@ From the repository root: replays `spec/fixtures/cassettes/examples/python-cooki
 
 No event carries `anonymousId: ai_system`.
 
-Against the real API, through the recording proxy, with the events checked against that recording (skipped without `ANTHROPIC_API_KEY`):
+Live test against the real API. Requires `ANTHROPIC_API_KEY`:
 
 ```bash
 uv run pytest tests/e2e/test_examples_runtime.py -m live -k cookieless_bot
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

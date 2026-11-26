@@ -1,15 +1,16 @@
 # LangChain agent
 
-A LangChain `create_agent` agent named `support` with a `lookup_order` tool, on Anthropic (`ChatAnthropic`) or OpenAI (`ChatOpenAI`), tracked by `RudderStackCallbackHandler`. The app wraps the run in `ai_interaction` to attach the prompt and answer text; without one, the handler opens an interaction per run from the run's `metadata`. The same handler works for LangGraph graphs and Deep Agents.
+Tracks a LangChain `create_agent` agent named `support` with `RudderStackCallbackHandler`. Its `lookup_order` tool works with Anthropic `ChatAnthropic` or OpenAI `ChatOpenAI`.
+
+`ai_interaction` attaches the prompt and answer text. Without it, the handler opens an interaction per run using the run's `metadata`. The handler also works with LangGraph and Deep Agents.
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, ANTHROPIC_API_KEY or OPENAI_API_KEY; optionally LLM_PROVIDER, ANTHROPIC_MODEL, OPENAI_MODEL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
 
-`LLM_PROVIDER=anthropic|openai` picks the provider; it defaults to Anthropic when `ANTHROPIC_API_KEY` is set.
+Set the API key for your chosen provider. `ANTHROPIC_MODEL` and `OPENAI_MODEL` optionally override its model.
+
+`LLM_PROVIDER` selects `anthropic` or `openai`. It defaults to Anthropic when `ANTHROPIC_API_KEY` is set. Set `OPENAI_API_KEY` for OpenAI.
 
 ## Test without keys
 
@@ -17,7 +18,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples.py -m e2e -k langchain-agent
 ```
 
-From the repository root: runs the example on both providers against the local mock server, replays `spec/fixtures/cassettes/examples/python-langchain-agent-openai.json` (OpenAI) and checks every event field against it, and checks that a provider 429 still delivers the error event before the script exits with code 1.
+Runs both providers and replays `spec/fixtures/cassettes/examples/python-langchain-agent-openai.json` for OpenAI. Checks each event field. Also checks delivery of a 429 error before exit code 1.
 
 ## Validate
 
@@ -34,5 +35,3 @@ Against the real APIs (Anthropic run skipped without `ANTHROPIC_API_KEY`; OpenAI
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k langchain-agent
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

@@ -1,13 +1,14 @@
 # Bedrock Converse: tools and streaming
 
-Wraps a boto3 `bedrock-runtime` client with `wrap_bedrock`. One answer, one interaction: `converse` returns a `get_weather` tool call, the example runs the tool, then `converse_stream` streams the final answer after the tool result. The system prompt ends with a cache point, so the second call reads what the first one wrote to the prompt cache.
+Wraps a boto3 `bedrock-runtime` client with `wrap_bedrock`. Tool use and the streamed answer form one interaction.
+
+`converse` returns a `get_weather` call. The example runs the tool and passes its result to `converse_stream` for the final answer. The system prompt ends with a cache point. The second call reads the prompt cache written by the first.
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, AWS_REGION, BEDROCK_MODEL_ID
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `AWS_REGION` and `BEDROCK_MODEL_ID` for your deployment.
 
 AWS credentials come from boto3's standard chain (environment, profile, SSO, role). The model needs Converse and tool use; the default is the `us.anthropic.claude-sonnet-4-5-20250929-v1:0` inference profile. The registered `claude-sonnet-4-5` price covers that model ID.
 
@@ -17,7 +18,7 @@ AWS credentials come from boto3's standard chain (environment, profile, SSO, rol
 uv run pytest tests/e2e/test_examples.py -m e2e -k bedrock
 ```
 
-From the repository root: the local mock server replays `spec/fixtures/cassettes/bedrock-converse.json` through the real boto3 client (`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`), and the test checks the answer's tokens, cache reads and cost against it. A second test checks that a provider 429 still delivers the error event before the script exits with code 1.
+Replays `spec/fixtures/cassettes/bedrock-converse.json` through boto3 with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`. Checks tokens, cache reads and cost. Also checks delivery of a 429 error before exit code 1.
 
 ## Validate
 
@@ -34,5 +35,3 @@ Against the real API (skipped without `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KE
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k bedrock
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

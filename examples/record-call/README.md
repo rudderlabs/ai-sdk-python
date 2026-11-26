@@ -1,15 +1,16 @@
 # Manual instrumentation with record_call
 
-For a provider no wrapper covers: the app calls [Cohere's Chat API (v2)](https://docs.cohere.com/reference/chat) over plain HTTP with `httpx` inside `ai_interaction(...)` and reports the call itself with `interaction.record_call(provider="cohere", model=..., input_tokens=..., output_tokens=..., finish_reason=...)`. The tokens are Cohere's `usage.billed_units`; `register_price` (in `prices.py`) turns them into `total_cost_usd`. A failed request is recorded with `error_type` and `usage_known=False`, so it stays unpriced.
+Calls Cohere's [Chat API v2](https://docs.cohere.com/reference/chat) over HTTP with `httpx`. It reports the call manually inside `ai_interaction`.
+
+Use `interaction.record_call(provider="cohere", model=..., input_tokens=..., output_tokens=..., finish_reason=...)`. Token counts come from Cohere's `usage.billed_units`. `register_price` in `prices.py` supplies `total_cost_usd`. Failed requests use `error_type` and `usage_known=False`, so they stay unpriced.
 
 Events carry `context.wrapperLibrary.integration: manual`; pass `integration=` to `record_call` to name your own adapter.
 
 ## Run
 
-```bash
-cp .env.example .env    # COHERE_API_KEY, RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL
-uv run main.py
-```
+See [Setup](../README.md#setup).
+
+Set `COHERE_API_KEY`. `COHERE_BASE_URL` optionally overrides the endpoint.
 
 ## Test without keys
 
@@ -17,7 +18,7 @@ uv run main.py
 uv run pytest tests/e2e/test_examples_record_call.py -m e2e -k record_call
 ```
 
-From the repository root: points the example at a local stand-in for `POST /v2/chat` (Cohere's documented response shape) and the mock data plane, and checks the request, the reported tokens and the cost at the registered price. A second test answers with a 429 and checks the unpriced error event.
+Checks the request to a local `POST /v2/chat` stand-in using Cohere's documented response shape. Checks reported tokens and cost at the registered price. Also checks an unpriced 429 error.
 
 ## Validate
 
@@ -28,5 +29,3 @@ From the repository root: points the example at a local stand-in for `POST /v2/c
 | `ai_response_received` | 429 from Cohere | `response_status: error`, `error_type: rate_limit`, no `total_cost_usd`; the script exits with code 1 |
 
 No live test.
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

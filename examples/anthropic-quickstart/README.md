@@ -1,13 +1,14 @@
 # Anthropic quickstart
 
-Wraps an `anthropic.Anthropic` client with `wrap_anthropic`. The first answer runs a `lookup_order` tool loop (two model calls), which still produces one `ai_response_received`; the second uses the `messages.stream()` helper. The example registers a price for `claude-haiku-4-5` (replace it with your rates); for another `ANTHROPIC_MODEL`, register its price too.
+Wraps `anthropic.Anthropic` with `wrap_anthropic` for a tool-loop answer and a streamed answer. The `lookup_order` loop makes two model calls but sends one `ai_response_received`.
+
+The streamed answer uses `messages.stream()`. Replace the registered `claude-haiku-4-5` price with your rates. Register a price for any `ANTHROPIC_MODEL` override.
 
 ## Run
 
-```bash
-cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, ANTHROPIC_API_KEY; optionally ANTHROPIC_MODEL, ANTHROPIC_BASE_URL
-uv run python main.py
-```
+See [Setup](../README.md#setup).
+
+Set `ANTHROPIC_API_KEY`. `ANTHROPIC_BASE_URL` optionally overrides the endpoint.
 
 ## Test without keys
 
@@ -15,7 +16,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples.py -m e2e -k anthropic-quickstart
 ```
 
-From the repository root: runs the example against the local mock server, replays `spec/fixtures/cassettes/examples/python-anthropic-quickstart.json` and checks every event field and the cost against it, and checks that a provider 429 still delivers the error event before the script exits with code 1.
+Replays `spec/fixtures/cassettes/examples/python-anthropic-quickstart.json` and checks each event field and cost. Also checks delivery of a 429 error before exit code 1.
 
 ## Validate
 
@@ -28,10 +29,8 @@ From the repository root: runs the example against the local mock server, replay
 
 Anthropic cache reads and writes are folded into `total_input_tokens`; cache reads also appear in `total_cached_input_tokens`. Every event has `userId: user_42`, the forwarded `anonymousId`, and `context.wrapperLibrary.integration: anthropic`.
 
-Against the real API, through the recording proxy, with the events checked against that recording (skipped without `ANTHROPIC_API_KEY`):
+Live test against the real API. Requires `ANTHROPIC_API_KEY`:
 
 ```bash
 uv run pytest tests/e2e/test_examples.py -m live -k anthropic-quickstart
 ```
-
-Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.

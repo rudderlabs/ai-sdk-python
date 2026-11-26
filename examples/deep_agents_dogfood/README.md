@@ -1,15 +1,14 @@
 # Deep Agents dogfood
 
-A fast check of the multi-agent fields. By default it records two agents' calls and two tool calls by hand (`record_call`, `record_tool_call`, `record_tool_result`) against an in-memory analytics client, asserts agent rows, cache writes, MCP name splitting, `parent_tool` nesting, safe tool error types and measured durations, validates every event against `spec/ai-events-v0.4.schema.json`, and prints the `ai_response_received` properties. With `DOGFOOD_LIVE=1` it drives the same checks through a real Deep Agents graph (`support` delegating to a `researcher` subagent with `lookup_order`) on Claude.
+Checks multi-agent fields with an in-memory analytics client. `DOGFOOD_LIVE=1` runs the same checks through a real Deep Agents graph on Claude.
+
+The default path records two agents' calls and two tool calls by hand with `record_call`, `record_tool_call` and `record_tool_result`. It asserts agent rows, cache writes, MCP name splitting and `parent_tool` nesting. It also checks safe tool error types and measured durations. It validates events against `spec/ai-events-v0.4.schema.json` and prints the `ai_response_received` properties. The live graph has `support` delegate to a `researcher` subagent with `lookup_order`.
 
 ## Run
 
-No network or keys for the default path; nothing is sent to RudderStack (events stay in memory).
+See [Setup](../README.md#setup).
 
-```bash
-cd examples/deep_agents_dogfood
-uv run python main.py
-```
+No network or keys for the default path; nothing is sent to RudderStack (events stay in memory).
 
 Live Deep Agents run (reads `ANTHROPIC_API_KEY` and optionally `ANTHROPIC_MODEL` from the environment; there is no `.env` file). Without the key it prints `SKIP: ...` and exits 0:
 

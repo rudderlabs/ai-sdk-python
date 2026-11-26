@@ -22,7 +22,7 @@ For spans joined to product events through `ai_context` / `ai_interaction` inste
 uv run pytest tests/e2e/test_tracing_examples.py -m e2e -k fastapi
 ```
 
-From the repository root: starts the app under uvicorn against the mock LLM server (`tests/mock_server.py`, reply `Mock answer: ...`) and the mock data plane, posts one message as `user-1` / `session-1`, then stops it with SIGINT so the lifespan flushes. The event must match `spec/ai-otel-span-v0.1.schema.json`, carry valid OTLP/JSON and contain no prompt text. Needs `uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai`.
+From the repository root: starts the app under uvicorn against the mock LLM server (`tests/mock_server.py`, reply `Mock answer: ...`) and the mock data plane, posts one message as `user-1` / `session-1`, then stops it with SIGINT so the lifespan flushes. The event must match `spec/ai-otel-span-v0.1.schema.json`, carry valid OTLP/JSON and contain no prompt text. Needs `uv sync --all-packages --all-extras`.
 
 ## Validate
 

@@ -15,7 +15,7 @@ uv run python main.py
 uv run pytest tests/e2e/test_tracing_examples.py -m e2e -k openai
 ```
 
-From the repository root: runs the script against the mock LLM server (`tests/mock_server.py`, which answers `Mock answer: ...`) and the mock data plane. Each event must match `spec/ai-otel-span-v0.1.schema.json`, carry valid OTLP/JSON and contain no prompt text; with `OTLP_RECEIVER_URL` set, each `otlp` payload is also posted to that OpenTelemetry Collector. Needs `uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai`.
+From the repository root: runs the script against the mock LLM server (`tests/mock_server.py`, which answers `Mock answer: ...`) and the mock data plane. Each event must match `spec/ai-otel-span-v0.1.schema.json`, carry valid OTLP/JSON and contain no prompt text; with `OTLP_RECEIVER_URL` set, each `otlp` payload is also posted to that OpenTelemetry Collector. Needs `uv sync --all-packages --all-extras`.
 
 ## Validate
 
