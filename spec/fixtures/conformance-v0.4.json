@@ -52004,7 +52004,7 @@
     },
     {
       "name": "event_size_emoji_answer_cjk_history",
-      "description": "RudderStack event size: a 6,000-emoji answer (24,000 bytes) after a long CJK history exceeds the 30,000-byte properties budget, so the answer stays whole and the input loses its oldest messages (input_truncated true). The largest event is ai_llm_response_received at 29,421 bytes as the client sends it (compact UTF-8 JSON), under 32,768; ai_user_prompt_created is 534 bytes and ai_response_received 1,012.",
+      "description": "RudderStack event size: a 6,000-emoji answer (24,000 bytes) after a long CJK history exceeds the 30,000-byte properties budget, so the answer stays whole and the input loses its oldest messages (input_truncated true). The largest event is ai_llm_response_received at 29,421 bytes as compact UTF-8 JSON (the Node.js and Go clients' measure), under 32,768; ai_user_prompt_created is 534 bytes and ai_response_received 1,012.",
       "config": {
         "emit_llm_calls": true,
         "capture_content": true
@@ -52172,7 +52172,7 @@
     },
     {
       "name": "event_size_cjk_answer",
-      "description": "RudderStack event size: a CJK answer of 11,000 characters (33,000 bytes) exceeds the 30,000-byte properties budget on its own, so output_text goes before the input is touched (input_truncated absent). The largest event is ai_llm_response_received at 854 bytes as the client sends it (compact UTF-8 JSON), under 32,768; ai_user_prompt_created is 520 bytes and ai_response_received 998.",
+      "description": "RudderStack event size: a CJK answer of 11,000 characters (33,000 bytes) exceeds the 30,000-byte properties budget on its own, so output_text goes before the input is touched (input_truncated absent). The largest event is ai_llm_response_received at 854 bytes as compact UTF-8 JSON (the Node.js and Go clients' measure), under 32,768; ai_user_prompt_created is 520 bytes and ai_response_received 998.",
       "config": {
         "emit_llm_calls": true,
         "capture_content": true
