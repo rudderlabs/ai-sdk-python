@@ -2145,3 +2145,33 @@ async def test_hook_spawned_provider_task_follows_explicit_scope(
     counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
     assert counts == [1, 1]
     assert "child-private-request" not in str(analytics.events + other.events)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_tracked_run_keeps_the_models_retry_advice_and_run_end_cleanup(
+    analytics: Recorder, streamed: bool
+) -> None:
+    retry = pytest.importorskip("agents.retry")
+    from agents import ModelSettings
+
+    class Advised(ScriptedModel):
+        advised = cleaned = 0
+
+        def get_retry_advice(self, request: Any) -> Any:
+            self.advised += 1
+            return retry.ModelRetryAdvice(suggested=True, replay_safety="safe", reason="provider says retry")
+
+        async def _cleanup_on_run_end(self, owner: object) -> None:
+            self.cleaned += 1
+
+    model = Advised(RuntimeError("transient"), message("r1"))
+    policy = retry.ModelRetrySettings(max_retries=2, policy=retry.retry_policies.provider_suggested())
+    agent = Agent(name="worker", model=model, model_settings=ModelSettings(retry=policy))
+    if streamed:
+        result: Any = tracked_run_streamed(agent, "hello", tracking=TRACKING)
+        async for _ in result.stream_events():
+            pass
+    else:
+        result = await tracked_run(agent, "hello", tracking=TRACKING)
+    assert result.final_output == "done"
+    assert (model.advised, model.cleaned) == (1, 1)
