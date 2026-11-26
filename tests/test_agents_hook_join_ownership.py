@@ -194,3 +194,75 @@ async def test_wrapped_provider_call_in_a_tool_or_guardrail_belongs_to_the_join(
     assert counts == expected
     assert "direct-private-request" in str(other.events)
     assert "direct-private-request" not in str(analytics.events)
+
+
+@pytest.mark.parametrize("where", ["tool", "guardrail"])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_direct_provider_call_in_a_tool_or_guardrail_is_counted_and_traced_in_the_join(
+    analytics, make_client, server, where, wrapped, emit_spans
+):
+    """Its call and its Agents span go to the join, never through the run's capture-on client."""
+    from agents import GuardrailFunctionOutput, InputGuardrail, ModelSettings, function_tool
+    from agents.models.interface import ModelTracing
+
+    from test_openai_agents import call
+
+    ai.configure(emit_llm_calls=True, emit_spans=emit_spans)
+    owner = ai.start_interaction(user_id="owner", capture_content=True)
+    other = make_client()
+    target = ai.start_interaction(user_id="joined", capture_content=False, analytics=other.client)
+    client, provider = _provider_model(server, wrapped=wrapped, use_responses=True)
+
+    async def direct_call() -> None:
+        kwargs = {
+            "system_instructions": None,
+            "input": "direct-private-request",
+            "model_settings": ModelSettings(),
+            "tools": [],
+            "output_schema": None,
+            "handoffs": [],
+            "tracing": ModelTracing.ENABLED,
+        }
+        with ai.join_interaction(target.id):
+            await provider.get_response(**kwargs)
+
+    @function_tool
+    async def lookup() -> str:
+        """Look something up."""
+        await direct_call()
+        return "ok"
+
+    async def guard(context, agent, value):
+        await direct_call()
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    if where == "tool":
+        agent = Agent(
+            name="outer", model=ScriptedModel(call("r1", "lookup", "c1"), message("r2")), tools=[lookup]
+        )
+    else:
+        agent = Agent(
+            name="outer",
+            model=ScriptedModel(message("r1")),
+            input_guardrails=[InputGuardrail(guardrail_function=guard, run_in_parallel=False)],
+        )
+    try:
+        await tracked_run(agent, "hello", tracking={"interaction": owner})
+    finally:
+        await client.close()
+    owner.end()
+    target.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
+    assert counts == ([2, 1] if where == "tool" else [1, 1])
+    assert "direct-private-request" not in str(analytics.events + other.events)
+
+    def chat_spans(recorder):
+        return [
+            e
+            for e in recorder.named("ai_otel_span")
+            if (e["properties"].get("gen_ai") or {}).get("operation_name") == "chat"
+        ]
+
+    # The outer agent's scripted model opens no model span: the one chat span is the direct call's.
+    assert [len(chat_spans(r)) for r in (analytics, other)] == ([0, 1] if emit_spans else [0, 0])

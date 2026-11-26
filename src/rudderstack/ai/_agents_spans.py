@@ -91,10 +91,13 @@ class AgentsIntegrationSpans:
         # scope or task) owns them instead, as it does inside a trace another interaction owns. One
         # activated inside a tracked run owns the work started in it, with or without a join, and never
         # moves the trace's owner either.
-        from .openai_agents import _hook_execution, _run_state, work_owner
+        from .openai_agents import _hook_execution, _processor, _run_state, work_owner
 
         run_owner, run_interaction = work_owner()
-        if get(sdk.span_data, "type") in ("generation", "response") and _hook_execution.get():
+        # A hook's, tool's or guardrail's own provider call is not the run's: a join there wins.
+        if get(sdk.span_data, "type") in ("generation", "response") and (
+            _hook_execution.get() or (_processor is not None and _processor._in_tool_work(sdk))
+        ):
             run_owner = run_interaction = None
         if run_interaction is not None and run_owner is None:
             return  # activated inside the run but ended: nowhere to count it, never in the run

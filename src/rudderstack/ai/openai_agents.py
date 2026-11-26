@@ -1253,7 +1253,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             parent = self._spans.get(parent_id)
             if parent is None:
                 break
-            nested = nested or parent.kind == "function"
+            nested = nested or parent.kind in ("function", "guardrail")
             agent_name = agent_name or parent.agent_name
             parent_id = parent.parent_id
         if not nested and not node.hook:
