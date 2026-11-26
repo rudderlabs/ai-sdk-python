@@ -274,8 +274,9 @@ def _destination(interaction: Any) -> Any:
             else scope.anonymous_id or cookie.anonymous_id,
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        # An interaction's spans carry its session like its other events.
         track_context=_capture_context(
-            interaction, interaction._track_context if interaction else scope.context
+            interaction, interaction._message_context if interaction else scope.context
         ),
     )
 
@@ -458,9 +459,13 @@ def begin_wrapper(
 
 
 def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:
-    """The most recently started of the active SDK spans (ambient, framework or ``extra``)."""
+    """The most recently started of the active SDK spans (ambient, framework or ``extra``).
+
+    Nested spans start later. Start time first, as a framework span can be resolved lazily; start
+    order breaks ties.
+    """
     found = [h for h in (active_parent(interaction), integration_parent(interaction), extra) if h is not None]
-    return max(found, key=lambda h: h.seq) if found else None
+    return max(found, key=lambda h: (h.started_ns, h.seq)) if found else None
 
 
 def _is_integration_chat(handle: SpanHandle) -> bool:
@@ -1033,20 +1038,34 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
             return complete(interaction, **call)
 
     def complete(interaction: Any, **call: Any) -> Any:
-        from ._core import _call_details, _text_or_none, call_details
+        from ._core import _call_details, _text_or_none, call_details, safe_call
         from ._providers import routed_model, router_vendor
 
         details = dict(_call_details.get() or {})
+        wrapper = "wrapper_span" in details  # a wrapper reporting its own call
         handle = details.pop("wrapper_span", None)
         if handle is not None and handle.ended:
             handle = None
         token = _completing.set(handle)
         try:
+            framework = details.get("framework_call") if wrapper else None
+            if framework is not None and call.get("agent_name") is None:
+                # The framework's agent making the call: named and priced for it from the first report.
+                call["agent_name"] = safe_call(framework.agent_name)
             with call_details(details):
-                return fn(interaction, **call)
+                recorded = fn(interaction, **call)
+            if framework is not None:
+                # A framework records this model call too: it counts it here, where the wrapper did, once.
+                safe_call(
+                    framework.recorded,
+                    interaction,
+                    call.get("provider"),
+                    call.get("model"),
+                    call.get("response_id"),
+                )
+            return recorded
         finally:
             _completing.reset(token)
-            from ._core import safe_call
 
             def finish() -> None:
                 model = _text_or_none(call.get("model"))

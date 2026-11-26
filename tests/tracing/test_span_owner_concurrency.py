@@ -242,7 +242,7 @@ def test_pinned_span_callbacks_release_both_locks(analytics, processor, callback
             "gen_ai.completion.0.content": "secret",
         },
     )
-    assert list(p._owners.values()) == [owner]
+    assert [pin.resolve() for pin in p._owners.values()] == [owner]
     pending.end()
     owner.end()
     assert provider.force_flush()

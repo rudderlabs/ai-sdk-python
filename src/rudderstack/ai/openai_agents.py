@@ -16,16 +16,18 @@ Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver``
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import inspect
 import logging
 import re
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
-from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
+from agents import Agent, Model, Runner, RunResult, RunResultStreaming, add_trace_processor
 from agents.exceptions import (
     InputGuardrailTripwireTriggered,
     ModelBehaviorError,
@@ -33,8 +35,19 @@ from agents.exceptions import (
     ToolInputGuardrailTripwireTriggered,
     ToolOutputGuardrailTripwireTriggered,
 )
-from agents.lifecycle import RunHooksBase
+from agents.lifecycle import AgentHooksBase, RunHooksBase
 from agents.tracing import TracingProcessor, get_current_span
+from agents.tracing.spans import NoOpSpan
+
+try:
+    # Newer Agents releases expose a model-only context that also follows spawned tasks.
+    from agents.models._run_context import get_model_run_owner as _native_model_owner
+
+except ImportError:  # older supported releases use the observed resolved-model boundary
+
+    def _native_model_owner() -> object | None:
+        return None
+
 
 from . import _core
 from ._agents_spans import AgentsIntegrationSpans
@@ -169,12 +182,16 @@ def _is_truncated(response: Any) -> bool:
     return get(response, "status") == "incomplete" and _finish_reason("incomplete", reason) == "length"
 
 
+# The placeholder the Agents SDK gives a streamed Chat Completions response: not an ID, shared by every call.
+_FAKE_RESPONSE_ID = "__fake_id__"
+
+
 def _response_id(response: Any) -> str | None:
     """The Responses ID, or the Chat Completions ID the SDK keeps on its output items."""
-    if value := _text(get(response, "response_id")):
+    if (value := _text(get(response, "response_id"))) and value != _FAKE_RESPONSE_ID:
         return value
     for item in get(response, "output") or []:
-        if value := _text(get(get(item, "provider_data"), "response_id")):
+        if (value := _text(get(get(item, "provider_data"), "response_id"))) and value != _FAKE_RESPONSE_ID:
             return value
     return None
 
@@ -381,16 +398,379 @@ def _chat_output(output: Any) -> dict[str, Any]:
 class _Run:
     provider: str
     hooks: RudderStackRunHooks | None = None
+    in_flight: dict[tuple[int, int], Any] = field(default_factory=dict)
+    tool_starts: dict[str, int] = field(default_factory=dict)
+    finished: bool = False
+    inherited_model_owner: object | None = field(default_factory=_native_model_owner)
 
 
 # Strong keys: a _Run's hooks hold its interaction, so weak keys never let go. Bounded (oldest go), and
 # runs whose interaction ended (also by the TTL sweep) are forgotten when a new run starts.
 _runs: BoundedDict[Interaction, _Run] = BoundedDict("openai-agents.runs")
+# The interaction of the tracked run executing in this context: its work counts there, even inside a join.
+_running: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_agents_run", default=None
+)
+
+# Concurrent tracked runs can share one interaction; their hooks must stay task-local.
+_running_state: contextvars.ContextVar[_Run | None] = contextvars.ContextVar(
+    "rudderstack_ai_agents_state", default=None
+)
+
+
+def _run_state(interaction: Interaction | None) -> _Run | None:
+    state = _running_state.get()
+    if state is not None and interaction is _running.get():
+        return None if state.finished else state
+    return _runs.get(interaction) if interaction is not None else None
+
+
+def running_interaction() -> Interaction | None:
+    """The tracked run's interaction while that run is executing here and has not finished."""
+    interaction = _running.get()
+    return (
+        interaction
+        if interaction is not None and _run_state(interaction) is not None and not interaction.ended
+        else None
+    )
+
+
+def work_owner(starting: Any = None) -> tuple[Interaction | None, Interaction | None]:
+    """``(owner, run)`` of Agents work starting here: who it counts for, and the tracked run it is in.
+
+    The run's own interaction, even inside ``join_interaction``, unless the app activated another one
+    inside the run (``ai_interaction``, ``ai_task``, ``activate()``, with or without a join): that one
+    owns it, under its own capture policy, and no owner once it ended (never the run's). A plain
+    ``Runner`` run started in a tool or guardrail counts in the interaction active when it started (a
+    join included), as the run counts in its own. ``starting`` is the Agents span starting, not yet
+    current. ``(None, None)`` outside a tracked run.
+    """
+    run = running_interaction()
+    if run is None:
+        return None, None
+    base, base_activated = (_processor._sub_run(starting) if _processor is not None else None) or (run, run)
+    # The run activated its own interaction on entry, and a sub-run found one activated at its start:
+    # another one here was activated inside it. A plain Runner a hook started belongs to the ambient
+    # scope, a join included, like the hook's own work.
+    activated = _core._activated_var.get()
+    nested = _nested_hook_owner.get()
+    if nested is None and (activated is None or activated is base_activated):
+        return (None if base is None or base.ended else base), run
+    current = nested if nested is not None else current_interaction()
+    return (None if current is None or current.ended else current), run
+
+
+@dataclass
+class _Wrapped:
+    """A model call a wrapped client recorded: where, and under which key, so it is counted there once."""
+
+    interaction: weakref.ref[Interaction]
+    provider: str | None
+    model: str | None
+    response_id: str | None
+
+    def defer(self, agent_name: str | None) -> None:
+        """Count it nowhere else; the wrapper's report, if it has an ID, gets the agent that made it."""
+        interaction = self.interaction()
+        if interaction is not None and self.response_id is not None:
+            interaction._add_agent(self.provider, self.model, self.response_id, agent_name)
+
+
+class _ModelCall:
+    """A provider call starting inside a model call of a tracked run (``_core.FrameworkCall``).
+
+    The wrapper saw the scopes active at the provider call: what it records is noted on the run's hooks,
+    by response ID and by the Agents model span the call ran in, and the hooks and the trace processor
+    defer to it. One call, one report, under its owner's client and policy.
+    """
+
+    __slots__ = ("hooks", "owner", "span", "top_level")
+
+    def __init__(
+        self, owner: Interaction | None, span: tuple[str, str] | None, hooks: RudderStackRunHooks
+    ) -> None:
+        self.owner = owner
+        self.span = span
+        self.hooks = hooks
+        self.top_level = False
+
+    def agent_name(self) -> str | None:
+        # The run's own call in flight; the trace processor names a nested run's calls when they end.
+        key = self.hooks._in_flight_key() if self.top_level else None
+        return _text(get(self.hooks._in_flight.get(key), "name")) if key is not None else None
+
+    def requested_model(self, model: str | None) -> None:
+        model = _text(model)
+        if self.top_level and (key := self.hooks._in_flight_key()) is not None and model is not None:
+            _put_bounded(self.hooks._models, key, model)
+
+    def recorded(
+        self, interaction: Interaction, provider: str | None, model: str | None, response_id: str | None
+    ) -> None:
+        note = _Wrapped(weakref.ref(interaction), _text(provider), _text(model), _text(response_id))
+        if note.response_id is not None:
+            _put_bounded(self.hooks._wrapped_ids, note.response_id, note)
+        elif self.top_level:
+            self.hooks._note_wrapped(note)  # no ID to match it by (nor a span with tracing off): in flight
+        if self.span is not None:
+            _put_bounded(self.hooks._wrapped_spans, self.span, note)
+
+
+# Lifecycle callbacks create tasks before returning. Their context must identify independent
+# provider work even after the callback's frame is gone.
+_hook_execution: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "rudderstack_ai_agents_hook_execution", default=False
+)
+
+
+# The ambient interaction when a plain Runner a hook started reached its model: its calls belong there
+# (a join around the Runner included; one entered later, inside its model, does not take them).
+_nested_hook_owner: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_agents_nested_hook_owner", default=None
+)
+
+_model_from_hook: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "rudderstack_ai_agents_model_from_hook", default=False
+)
+
+
+async def _call_hook(callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    token = _hook_execution.set(True)
+    try:
+        result = callback(*args, **kwargs)
+        return await result if inspect.isawaitable(result) else result
+    finally:
+        _hook_execution.reset(token)
+
+
+def _hook_dispatch(original: Callable[..., Any], methods: frozenset[str]) -> Callable[..., Any]:
+    def dispatch(hooks: Any, name: str) -> Any:
+        callback = original(hooks, name)
+        if name not in methods or not callable(callback) or isinstance(hooks, RudderStackRunHooks):
+            return callback
+
+        @functools.wraps(callback)
+        async def invoke(*args: Any, **kwargs: Any) -> Any:
+            return await _call_hook(callback, *args, **kwargs)
+
+        return invoke
+
+    return dispatch
+
+
+def _observe_hook_dispatch() -> None:
+    # The SDK calls lifecycle methods directly, including hooks on handoff/tool agents and
+    # nested plain Runner runs. Observe lookup on the two SDK bases without replacing caller
+    # hook instances, agents, or subclass methods. Newly defined/overridden hooks work too.
+    for base in (RunHooksBase, AgentHooksBase):
+        original = base.__getattribute__
+        if getattr(original, "_rudderstack_observed", False):
+            continue
+        methods = frozenset(name for name in dir(base) if name.startswith("on_"))
+        dispatch = _hook_dispatch(original, methods)
+        dispatch._rudderstack_observed = True  # type: ignore[attr-defined]
+        base.__getattribute__ = dispatch  # type: ignore[method-assign]
+
+
+def _executing_model(state: _Run) -> bool:
+    """Recognize actual model execution from task-local model contexts.
+
+    Start hooks run concurrently with agent hooks, before the model is invoked. A pending start
+    alone cannot distinguish callbacks from model execution. The resolved-model observation follows
+    spawned tasks; a nested run must also exclude its parent's inherited native model context.
+    """
+    if _hook_execution.get():
+        return False
+    native = _native_model_owner()
+    return _legacy_model_owner.get() is state or (
+        native is not None and native is not state.inherited_model_owner
+    )
+
+
+def _model_call() -> _ModelCall | None:
+    """The tracked run's model call a provider call starting here belongs to, if any.
+
+    One made in an Agents model span of the run (its own call or a nested run's), or, with no model span,
+    during actual model execution: in the agent's span, or anywhere with tracing off.
+    It counts where the run's work does (:func:`work_owner`), so a join entered there never takes it; under
+    an interaction activated inside the run's own call, the run's hooks count that call there too.
+    Calls in tools, guardrails or hooks are not model calls of the run: a join there still wins.
+    """
+    owner, run = work_owner()
+    state = _run_state(run)
+    hooks = state.hooks if state is not None else None
+    if hooks is None or state is None:
+        return None
+    if _hook_execution.get():
+        span = get_current_span()
+        key = (
+            (span.trace_id, span.span_id)
+            if span is not None and get(get(span, "span_data"), "type") in ("generation", "response")
+            else None
+        )
+        # Independent hook work follows the ambient scope. Keep only the wrapper/span
+        # deduplication link; never claim or suppress the run's pending model call.
+        return _ModelCall(current_interaction(), key, hooks)
+    # An interaction activated inside the run that already ended: the late-call path, never the run.
+    owner = owner if owner is not None else _core._activated_var.get()
+    span = get_current_span()
+    if isinstance(span, NoOpSpan):  # tracing off: no span tells where the call runs
+        span = None
+    kind = get(get(span, "span_data"), "type") if span is not None else None
+    if span is not None and kind in ("generation", "response"):
+        if _processor is not None and _processor._in_tool_work(span):
+            owner = current_interaction()  # a tool's or guardrail's own provider call: a join there wins
+        call = _ModelCall(owner, (span.trace_id, span.span_id), hooks)
+        own = _processor is not None and _processor._top_level(span)
+    elif (
+        (len(hooks._in_flight) > 0 or _model_from_hook.get())
+        and (span is None or kind in _RUN_SPANS)
+        and _executing_model(state)
+    ):
+        call, own = _ModelCall(owner, None, hooks), not _model_from_hook.get()
+    else:
+        return None
+    call.top_level = own
+    if own and owner is not None and owner is not run:
+        hooks._claim(owner)  # the run's own call, under an interaction activated in its model: counted there
+    return call
+
+
+_core.framework_call = _model_call
+
+
+def _model_stream() -> bool:
+    """Recognize a provider model consuming a parsed HTTP stream, including in user hooks."""
+    frame = inspect.currentframe()
+    try:
+        while frame is not None:
+            if isinstance(frame.f_locals.get("self"), Model):
+                return True
+            frame = frame.f_back
+        return False
+    finally:
+        del frame
+
+
+_core.framework_stream = _model_stream
+
+
+_legacy_model_owner: contextvars.ContextVar[_Run | None] = contextvars.ContextVar(
+    "rudderstack.ai.agents.legacy_model_owner", default=None
+)
+
+
+class _ObservedModel(Model):
+    """A runner's resolved model: its calls belong to its run, including runs started in hooks."""
+
+    def __init__(self, delegate: Model) -> None:
+        self.delegate = delegate
+        # A plain Runner started in a hook shares the tracked interaction, but must never
+        # claim/suppress its parent's pending call. Tracked runners clear the mark on entry. The same
+        # holds for one started under another interaction (joined or activated in a tool or guardrail):
+        # with no Agents span to place them, its calls count there, never as the run's call in flight.
+        run = running_interaction()
+        elsewhere = run is not None and _core._interaction_var.get() is not run
+        self.from_hook = _hook_execution.get() or elsewhere
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.delegate, name)
+
+    # Model's defaults would shadow ``__getattr__``: retry advice and run-end cleanup are the model's.
+    def get_retry_advice(self, request: Any) -> Any:
+        return self.delegate.get_retry_advice(request)
+
+    async def _cleanup_on_run_end(self, owner: object) -> None:
+        await self.delegate._cleanup_on_run_end(owner)
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        token = _legacy_model_owner.set(_run_state(running_interaction()))
+        hook_token = _hook_execution.set(False)
+        model_token = _model_from_hook.set(self.from_hook)
+        owner_token = _nested_hook_owner.set(current_interaction() if self.from_hook else None)
+        try:
+            return await self.delegate.get_response(*args, **kwargs)
+        finally:
+            _nested_hook_owner.reset(owner_token)
+            _model_from_hook.reset(model_token)
+            _hook_execution.reset(hook_token)
+            _legacy_model_owner.reset(token)
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        iterator = self.delegate.stream_response(*args, **kwargs)
+        try:
+            while True:
+                token = _legacy_model_owner.set(_run_state(running_interaction()))
+                hook_token = _hook_execution.set(False)
+                model_token = _model_from_hook.set(self.from_hook)
+                owner_token = _nested_hook_owner.set(current_interaction() if self.from_hook else None)
+                try:
+                    event = await anext(iterator)
+                    if get(event, "type") == "response.completed" and _processor is not None:
+                        node = _processor._spans.get(get(get_current_span(), "span_id"))
+                        if node is not None:
+                            # Older Chat models fill their span only after yielding the terminal;
+                            # Runner may close them there. Keep the observed result before yielding.
+                            node.terminal = get(event, "response")
+                except StopAsyncIteration:
+                    return
+                finally:
+                    _nested_hook_owner.reset(owner_token)
+                    _model_from_hook.reset(model_token)
+                    _hook_execution.reset(hook_token)
+                    _legacy_model_owner.reset(token)
+                yield event
+        finally:
+            close = getattr(iterator, "aclose", None)
+            if close is not None:
+                await close()
+
+
+def _observe_models() -> None:
+    try:
+        from agents.run_internal import run_loop
+    except ImportError:
+        return  # unsupported layouts still use Agents model spans
+    original = run_loop.get_model
+    if getattr(original, "_rudderstack_observed", False):
+        return
+
+    @functools.wraps(original)
+    def resolve(*args: Any, **kwargs: Any) -> Model:
+        model = original(*args, **kwargs)
+        if running_interaction() is None or isinstance(model, _ObservedModel):
+            return model
+        return _ObservedModel(model)
+
+    resolve._rudderstack_observed = True  # type: ignore[attr-defined]
+    run_loop.get_model = resolve
 
 
 def _forget_ended_runs() -> None:
     for interaction in [i for i in _runs if i.ended]:
         _runs.pop(interaction, None)
+
+
+class _Sent:
+    """What a model call was sent, built when it is captured: by the run, or by the call's own owner."""
+
+    __slots__ = ("_built", "_items", "_system_prompt")
+
+    def __init__(self, system_prompt: Any, items: Any, build: bool) -> None:
+        self._system_prompt = system_prompt
+        self._items = list(items) if isinstance(items, list) else items
+        self._built = None
+        if build:
+            self._built = self._capture()
+            self._system_prompt = self._items = None  # the app's objects are not kept once captured
+
+    def _capture(self) -> Any:
+        return capture_value([self._system_prompt, self._items], lambda v: _response_input(*v))
+
+    def messages(self) -> Any:
+        if self._built is None:
+            self._built = self._capture()
+        return self._built
 
 
 class RudderStackRunHooks(RunHooksBase[Any, Any]):
@@ -410,27 +790,35 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
         self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
-        self._llm_inputs: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.llmInputs")
+        self._llm_inputs: BoundedDict[tuple[int, int], _Sent] = BoundedDict("openai-agents.llmInputs")
+        # A model call made under an interaction the app activated inside the run (in a custom model)
+        # counts there, under its policy: claimed by what ran inside the call (its model span's start, a
+        # wrapped client, an instrumented span).
+        self._models: BoundedDict[tuple[int, int], str] = BoundedDict("openai-agents.llmModels")
+        self._owners: BoundedDict[tuple[int, int], Interaction] = BoundedDict("openai-agents.llmOwners")
+        # A wrapped client's reports of the run's model calls (its own and nested runs'), by response ID
+        # and Agents model span; and of the call in flight, seen in its model span (a call with no ID).
+        self._wrapped_ids: BoundedDict[str, _Wrapped] = BoundedDict("openai-agents.wrappedCalls")
+        self._wrapped_spans: BoundedDict[tuple[str, str], _Wrapped] = BoundedDict(
+            "openai-agents.wrappedSpans"
+        )
+        self._wrapped: BoundedDict[tuple[int, int], _Wrapped] = BoundedDict("openai-agents.llmWrapped")
         self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
         callback = get(self.hooks, name)
         if callback is not None:
-            await callback(*args)
+            await _call_hook(callback, *args)
 
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
-            if self.interaction.captures_call_content:
-                # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
-                with self.interaction._sdk_scope():
-                    _put_bounded(
-                        self._llm_inputs,
-                        (id(context), id(agent)),
-                        capture_value([system_prompt, input_items], lambda v: _response_input(*v)),
-                    )
+            # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
+            with self.interaction._sdk_scope():
+                sent = _Sent(system_prompt, input_items, self.interaction.captures_call_content)
+            _put_bounded(self._llm_inputs, (id(context), id(agent)), sent)
             self.interaction.resume()
             self.interaction.flush_prompt()
         try:
@@ -439,45 +827,83 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
             self._llm_starts.pop((id(context), id(agent)), None)
             self._llm_inputs.pop((id(context), id(agent)), None)
+            self._owners.pop((id(context), id(agent)), None)
+            self._wrapped.pop((id(context), id(agent)), None)
+            self._models.pop((id(context), id(agent)), None)
             raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""
         with guard("openai_agents.on_llm_end"):
-            self._in_flight.pop((id(context), id(agent)), None)
+            key = (id(context), id(agent))
+            self._in_flight.pop(key, None)
             self._record_response(
                 agent,
                 response,
-                self._llm_starts.pop((id(context), id(agent)), None),
-                self._llm_inputs.pop((id(context), id(agent)), None),
+                self._llm_starts.pop(key, None),
+                self._llm_inputs.pop(key, None),
+                self._owners.pop(key, None),
+                self._wrapped.pop(key, None),
+                self._models.pop(key, None),
             )
         await self._forward("on_llm_end", context, agent, response)
 
+    def _in_flight_key(self) -> tuple[int, int] | None:
+        """The run's own model call in flight: its calls never overlap, so otherwise it is unknown which."""
+        return next(iter(self._in_flight)) if len(self._in_flight) == 1 else None
+
+    def _claim(self, owner: Interaction) -> None:
+        """The model call in flight runs under ``owner``, activated inside the run: it counts there."""
+        if (key := self._in_flight_key()) is not None:
+            _put_bounded(self._owners, key, owner)
+
+    def _note_wrapped(self, note: _Wrapped) -> None:
+        """A wrapped client reported the model call in flight: it is not counted again."""
+        if (key := self._in_flight_key()) is not None:
+            _put_bounded(self._wrapped, key, note)
+
     def _record_response(
-        self, agent: Any, response: Any, started_ns: int | None = None, input_messages: Any = None
+        self,
+        agent: Any,
+        response: Any,
+        started_ns: int | None = None,
+        sent: _Sent | None = None,
+        owner: Interaction | None = None,
+        wrapped: _Wrapped | None = None,
+        provider_model: str | None = None,
     ) -> None:
         agent_name = _text(get(agent, "name"))
-        finish_reason = _finish_reason(_response_status(response))
-        error_type = _call_error(finish_reason)
-        self.interaction.record_call(
-            provider=self.provider,
-            started_ns=started_ns,
-            model=_model_name(agent),
-            **_usage_fields(get(response, "usage")),
-            response_id=_response_id(response),
-            finish_reason=None if error_type else finish_reason,
-            error_type=error_type,
-            # No output: a failed or incomplete response the SDK (before 0.22) returned without its status.
-            usage_known=get(response, "usage") is not None and bool(get(response, "output")),
-            agent_name=agent_name,
-            integration=INTEGRATION,
-            server_tool_calls=server_tool_calls(get(response, "output")),
-            **(
-                {"input_messages": input_messages, **projected_fields(response, _call_output)}
-                if self.interaction.captures_call_content
-                else {}
-            ),
-        )
+        response_id = _response_id(response)
+        wrapped = (self._wrapped_ids.pop(response_id, None) if response_id else None) or wrapped
+        target = self._owner(owner)
+        if wrapped is not None:
+            wrapped.defer(agent_name)  # a wrapped client already reported it, where it ran
+        elif target is not None:
+            finish_reason = _finish_reason(_response_status(response))
+            error_type = _call_error(finish_reason)
+            target.record_call(
+                provider=self.provider,
+                started_ns=started_ns,
+                model=_model_name(agent) or provider_model,
+                **_usage_fields(get(response, "usage")),
+                response_id=response_id,
+                finish_reason=None if error_type else finish_reason,
+                error_type=error_type,
+                # No output: a failed or incomplete response the SDK (before 0.22) returned without status.
+                usage_known=get(response, "usage") is not None and bool(get(response, "output")),
+                agent_name=agent_name,
+                integration=INTEGRATION,
+                server_tool_calls=server_tool_calls(get(response, "output")),
+                **(
+                    {
+                        "input_messages": sent.messages() if sent else None,
+                        **projected_fields(response, _call_output),
+                    }
+                    if target.captures_call_content
+                    else {}
+                ),
+            )
+        # The run executes the tools the model asked for: they are the run's.
         tools = _tool_calls(get(response, "output"))
         if tools:
             self.interaction.record_tool_call(
@@ -538,12 +964,19 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 )
         await self._forward("on_tool_end", context, agent, tool, result)
 
-    def _content(self, input_messages: Any, response: Any = None) -> dict[str, Any]:
+    def _owner(self, claimed: Interaction | None) -> Interaction | None:
+        """Where a model call of the run counts: its claimed owner (never the run once that ended)."""
+        if claimed is None:
+            return self.interaction
+        return None if claimed.ended else claimed
+
+    @staticmethod
+    def _content(owner: Interaction, sent: _Sent | None, response: Any = None) -> dict[str, Any]:
         """Per-call content of a call that failed: what it sent, and what its terminal response held."""
-        if not self.interaction.captures_call_content:
+        if not owner.captures_call_content:
             return {}
         return {
-            "input_messages": input_messages,
+            "input_messages": sent.messages() if sent is not None else None,
             **(projected_fields(response, _call_output) if response is not None else {}),
         }
 
@@ -554,41 +987,60 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         call is recorded as a billed one with ``finish_reason: length``.
         """
         keys = list(self._in_flight)
+        for key in keys:
+            self._models.pop(key, None)
         calls = [(agent, self._llm_starts.pop(key, None)) for key, agent in self._in_flight.items()]
         inputs = [self._llm_inputs.pop(key, None) for key in keys]
+        owners = [self._owners.pop(key, None) for key in keys]
+        notes = [self._wrapped.pop(key, None) for key in keys]
         self._in_flight.clear()
         agents = [agent for agent, _ in calls]
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
             return False
         terminal = _terminal_response(error) if len(agents) == 1 else None
+        terminal_id = _text(get(terminal, "id"))
+        # A wrapped client reported the terminal response where the call ran: counted there only.
+        wrapped = (self._wrapped_ids.pop(terminal_id, None) if terminal_id else None) or (
+            notes[0] if len(notes) == 1 else None
+        )
         if terminal is not None and _is_truncated(terminal):
-            self.interaction.record_call(
-                provider=self.provider,
-                model=_model_name(agents[0]),
-                started_ns=calls[0][1],
-                **_usage_fields(get(terminal, "usage")),
-                response_id=_text(get(terminal, "id")),
-                finish_reason="length",
-                agent_name=_text(get(agents[0], "name")),
-                integration=INTEGRATION,
-                service_tier=_text(get(terminal, "service_tier")),
-                server_tool_calls=server_tool_calls(get(terminal, "output")),
-                **self._content(inputs[0], terminal),
-            )
+            owner = self._owner(owners[0])
+            if wrapped is not None:
+                wrapped.defer(_text(get(agents[0], "name")))
+            elif owner is not None:
+                owner.record_call(
+                    provider=self.provider,
+                    model=_model_name(agents[0]),
+                    started_ns=calls[0][1],
+                    **_usage_fields(get(terminal, "usage")),
+                    response_id=terminal_id,
+                    finish_reason="length",
+                    agent_name=_text(get(agents[0], "name")),
+                    integration=INTEGRATION,
+                    service_tier=_text(get(terminal, "service_tier")),
+                    server_tool_calls=server_tool_calls(get(terminal, "output")),
+                    **self._content(owner, inputs[0], terminal),
+                )
             return True
-        for (agent, started_ns), input_messages in zip(calls, inputs, strict=True):
+        for (agent, started_ns), sent, claimed in zip(calls, inputs, owners, strict=True):
+            owner = self._owner(claimed)
+            if wrapped is not None:
+                wrapped.defer(_text(get(agent, "name")))
+                continue
+            if owner is None:
+                continue
             # A failed or incomplete response keeps the usage it reported; its ID matches a wrapper's report.
-            self.interaction.record_call(
+            owner.record_call(
                 provider=self.provider,
                 model=_model_name(agent),
                 started_ns=started_ns,
                 **_usage_fields(get(terminal, "usage")),
-                response_id=_text(get(terminal, "id")),
+                response_id=terminal_id,
                 error_type=error_type_for_exception(error),
                 usage_known=False,
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
-                **self._content(input_messages, terminal),
+                **self._content(owner, sent, terminal),
             )
         if agents:
             mark_recorded(error)  # a model call failed with it: the answer keeps that call's error_type
@@ -611,27 +1063,44 @@ def _put_bounded[K, V](store: BoundedDict[K, V], key: K, value: V) -> None:
     store[key] = value
 
 
+# Spans the Agents SDK opens around a run's own model calls (newer releases add task and turn).
+_RUN_SPANS = frozenset({"agent", "task", "turn"})
+
+
 @dataclass
 class _SpanNode:
     parent_id: str | None
     kind: str
     agent_name: str | None
     interaction: Interaction | None
+    run: Interaction | None = None
+    state: _Run | None = None
+    hook: bool = False
+    nested_hook_run: bool = False
+    sub_run: tuple[Interaction | None, Interaction | None] | None = None
+    """On a plain run's first span in a tool or guardrail: the interactions current and activated then."""
+    terminal: Any = None
+    finished: bool = False
+    trace_id: str | None = None
+    """The tracked run it executes in, when another interaction activated inside that run owns it."""
 
 
 class RudderStackAgentsTraceProcessor(TracingProcessor):
     """Records the model calls of nested runs (agents used as tools) from their trace spans.
 
     A nested run's calls never reach the parent's run hooks: every model span below a ``function`` span
-    is recorded into the interaction that was active when it started, attributed to the nearest agent
-    span. Top-level spans are left to the hooks, so nothing counts twice. Registered process-wide by
-    the run helpers; needs Agents SDK tracing enabled (the default).
+    is recorded into the interaction active when its run started in the tool or guardrail (the tracked
+    run's, or one joined or activated there, under its capture policy), attributed to the nearest agent
+    span. Top-level spans are left to the hooks, so nothing counts twice. Registered process-wide by the
+    run helpers; needs Agents SDK tracing enabled (the default).
     """
 
     def __init__(self) -> None:
         self._integration_spans: AgentsIntegrationSpans | None = None
         self._spans: BoundedDict[str, _SpanNode] = BoundedDict("openai-agents.spans")
         self._traces: BoundedDict[str, BoundedSet[str]] = BoundedDict("openai-agents.traces")
+        # Traces that ended while a hook's model span was still open: that span is recorded when it ends.
+        self._ended_traces: BoundedSet[str] = BoundedSet("openai-agents.endedTraces")
 
     def on_trace_start(self, trace: Any) -> None:
         """Nothing to do: spans are tracked as they start."""
@@ -641,8 +1110,16 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         """Forget the trace's spans."""
         if _core._config.emit_spans and self._integration_spans:
             safe_call(self._integration_spans.close, get(trace, "trace_id"))
-        for span_id in self._traces.pop(get(trace, "trace_id"), None) or ():
-            self._spans.pop(span_id, None)
+        trace_id = get(trace, "trace_id")
+        late = False
+        for span_id in self._traces.pop(trace_id, None) or ():
+            node = self._spans.get(span_id)
+            if node is not None and node.hook and not node.finished:
+                late = True  # a hook's model call still running: its end records it
+            else:
+                self._spans.pop(span_id, None)
+        if late:
+            self._ended_traces.add(trace_id)
 
     def on_span_start(self, span: Any) -> None:
         """Remember a span of a tracked run, for its children's attribution."""
@@ -656,11 +1133,19 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._integration_spans.start(span)
 
     def _start(self, span: Any) -> None:
-        interaction = current_interaction()
-        if interaction is None or interaction not in _runs:
+        # Work of a tracked run counts for that run, even inside join_interaction; an interaction the app
+        # activated inside the run owns the work started in it instead, and a plain run started in a tool
+        # or guardrail counts where it started.
+        interaction, run = work_owner(span)
+        if run is None:
+            interaction = run = current_interaction()
+        if interaction is None or run is None or _run_state(run) is None:
             return  # only spans of tracked runs are ever recorded or walked
         data = get(span, "span_data")
         kind = str(get(data, "type") or "")
+        hook = kind in ("generation", "response") and _hook_execution.get()
+        if hook or (kind in ("generation", "response") and self._in_tool_work(span)):
+            interaction = current_interaction()
         _put_bounded(
             self._spans,
             span.span_id,
@@ -669,18 +1154,91 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
                 kind=kind,
                 agent_name=_text(get(data, "name")) if kind == "agent" else None,
                 interaction=interaction,
+                run=run if run is not interaction else None,
+                state=_run_state(run),
+                hook=hook,
+                nested_hook_run=kind in ("generation", "response") and _model_from_hook.get(),
+                sub_run=self._sub_run(span) if self._opens_sub_run(span) else None,
+                trace_id=get(span, "trace_id"),
             ),
         )
         trace_id = get(span, "trace_id")
         if trace_id not in self._traces:
             _put_bounded(self._traces, trace_id, BoundedSet("openai-agents.traceSpans"))
         self._traces[trace_id].add(span.span_id)
+        if (
+            interaction is not None
+            and kind in ("generation", "response")
+            and run is not interaction
+            and self._top_level(span)
+        ):
+            # The run's own model call, made under an interaction activated inside the run: its hooks
+            # report the call there, under that interaction's policy.
+            state = _run_state(run)
+            if state is not None and state.hooks is not None:
+                state.hooks._claim(interaction)
+
+    def _in_tool_work(self, span: Any) -> bool:
+        """A model span a tool or guardrail opened itself: its nearest such span comes before any agent's."""
+        parent_id = get(span, "parent_id")
+        while parent_id:
+            parent = self._spans.get(parent_id)
+            if parent is None or parent.kind == "agent":
+                return False
+            if parent.kind in ("function", "guardrail"):
+                return True
+            parent_id = parent.parent_id
+        return False
+
+    def _opens_sub_run(self, span: Any) -> bool:
+        """A plain run's first span in a tool or guardrail: a run span with that work above any agent."""
+        return get(get(span, "span_data"), "type") in _RUN_SPANS and self._in_tool_work(span)
+
+    def _sub_run(self, starting: Any = None) -> tuple[Interaction | None, Interaction | None] | None:
+        """The interactions current and activated when work starting here began its plain run.
+
+        Only for a run started in a tool or guardrail; ``None`` outside one.
+        """
+        if starting is not None and self._opens_sub_run(starting):
+            return current_interaction(), _core._activated_var.get()
+        span_id = get(starting, "parent_id") if starting is not None else get(get_current_span(), "span_id")
+        while span_id:
+            node = self._spans.get(span_id)
+            if node is None:
+                return None
+            if node.sub_run is not None:
+                return node.sub_run
+            span_id = node.parent_id
+        return None
+
+    def _top_level(self, span: Any) -> bool:
+        """A model span of the run's own call: only its agent, turn and task spans above it.
+
+        Not one of a tool's or a guardrail's sub-run.
+        """
+        node = self._spans.get(get(span, "span_id"))
+        if node is not None and (node.hook or node.nested_hook_run):
+            return False
+        parent_id = get(span, "parent_id")
+        if not parent_id:
+            return False
+        while parent_id:
+            parent = self._spans.get(parent_id)
+            if parent is None or parent.kind not in _RUN_SPANS:
+                return False
+            parent_id = parent.parent_id
+        return True
 
     def on_span_end(self, span: Any) -> None:
         """Record a nested run's model call from its span."""
         if _core._config.emit_spans and self._integration_spans:
             safe_call(self._integration_spans.end, span)
         safe_call(self._record, span)
+        node = self._spans.get(span.span_id)
+        if node is not None:
+            node.finished = True
+            if node.trace_id in self._ended_traces:
+                self._spans.pop(span.span_id, None)  # its trace ended while it ran
 
     def shutdown(self) -> None:
         """Forget every span."""
@@ -695,30 +1253,56 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     def _record(self, span: Any) -> None:
         data = get(span, "span_data")
         kind = get(data, "type")
+        if kind not in ("generation", "response"):
+            return
         node = self._spans.get(span.span_id)
         interaction = node.interaction if node else None
-        run = _runs.get(interaction) if interaction is not None else None
-        if kind not in ("generation", "response") or node is None or interaction is None or run is None:
+        # Counted while the run it executes in is tracked; its provider labels the call.
+        key = (node.run or interaction) if node else None
+        run = node.state or _run_state(key) if node is not None else None
+        if (
+            node is None
+            or interaction is None
+            or run is None
+            or (run.finished and not node.hook)
+            or run.hooks is None
+        ):
             return
+        hooks = run.hooks
+        response = get(data, "response")
+        model = _text(get(response, "model")) or _text(get(data, "model"))
+        if self._top_level(span) and model and (flight := hooks._in_flight_key()) is not None:
+            _put_bounded(hooks._models, flight, model)
+        # A wrapped client's report of the call made in this span: the call is counted there only.
+        wrapped = hooks._wrapped_spans.pop((get(span, "trace_id"), span.span_id), None)
+        if wrapped is not None and self._top_level(span):
+            hooks._note_wrapped(wrapped)  # the run's own call: its hooks must not count it again
         if interaction.ended:
             return
-        nested = False
+        nested = node.nested_hook_run
         agent_name: str | None = None
         parent_id = node.parent_id
         while parent_id:
             parent = self._spans.get(parent_id)
             if parent is None:
                 break
-            nested = nested or parent.kind == "function"
+            nested = nested or parent.kind in ("function", "guardrail")
             agent_name = agent_name or parent.agent_name
             parent_id = parent.parent_id
-        if not nested:
+        if not nested and not node.hook:
             return
         error = get(span, "error")
-        # Response spans carry the response only while sensitive trace data is on (the default).
-        response = get(data, "response")
-        usage = get(response, "usage") or get(data, "usage")
-        if not error and not usage:
+        # Response spans carry the response only while sensitive trace data is on (the default); a
+        # streamed call's observed terminal still names its model and ID.
+        response = get(data, "response") or node.terminal
+        response_id = _text(get(response, "id"))
+        by_id = hooks._wrapped_ids.pop(response_id, None) if response_id else None
+        wrapped = wrapped or by_id
+        if wrapped is not None:
+            wrapped.defer(agent_name)
+            return
+        usage = get(response, "usage") or get(data, "usage") or get(node.terminal, "usage")
+        if not error and not usage and node.terminal is None:
             return
         model = _text(get(data, "model")) if kind == "generation" else _text(get(response, "model"))
         finish_reason = _finish_reason(
@@ -736,8 +1320,8 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             content = {
                 "input_messages": sent or None,
                 **(
-                    projected_fields(response, _call_output)
-                    if kind == "response"
+                    projected_fields(response or node.terminal, _call_output)
+                    if kind == "response" or node.terminal is not None
                     else projected_fields(get(data, "output"), _chat_output)
                 ),
             }
@@ -763,6 +1347,8 @@ _processor: RudderStackAgentsTraceProcessor | None = None
 def register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor:
     """Register and return the process-wide RudderStack trace processor. Idempotent."""
     global _processor
+    _observe_hook_dispatch()
+    _observe_models()
     if _processor is None:
         _processor = RudderStackAgentsTraceProcessor()
         add_trace_processor(_processor)
@@ -814,8 +1400,12 @@ class _Tracking:
         self.hooks = RudderStackRunHooks(interaction, provider=provider, hooks=run_kwargs.get("hooks"))
         run_kwargs["hooks"] = self.hooks
         _forget_ended_runs()
-        _runs[interaction] = _Run(provider=provider, hooks=self.hooks)
+        self.state = _Run(provider=provider, hooks=self.hooks)
+        _runs[interaction] = self.state
         self._activation: Any = interaction.activate()
+        self._running: contextvars.Token[Interaction | None] | None = None
+        self._state_token: contextvars.Token[_Run | None] | None = None
+        self._hook_token: contextvars.Token[bool] | None = None
         self._active = False
         self._finished = False
 
@@ -823,12 +1413,33 @@ class _Tracking:
     def enter(self) -> None:
         if not self._active:
             self._activation.__enter__()
+            self._hook_token = _hook_execution.set(False)
+            self._running = _running.set(self.interaction)
+            self._state_token = _running_state.set(self.state)
             self._active = True
 
     @guarded("openai_agents.run.exit")
     def exit(self) -> None:
         if self._active:
             self._active = False
+            if self._state_token is not None:
+                try:
+                    _running_state.reset(self._state_token)
+                except ValueError:
+                    _running_state.set(None)
+                self._state_token = None
+            if self._running is not None:
+                try:
+                    _running.reset(self._running)
+                except ValueError:  # exited in another context than it entered
+                    _running.set(None)
+                self._running = None
+            if self._hook_token is not None:
+                try:
+                    _hook_execution.reset(self._hook_token)
+                except ValueError:
+                    _hook_execution.set(False)
+                self._hook_token = None
             self._activation.__exit__(None, None, None)
 
     @guarded("openai_agents.run.cancel")
@@ -837,7 +1448,9 @@ class _Tracking:
         if self._finished:
             return
         self._finished = True
-        _runs.pop(self.interaction, None)
+        self.state.finished = True
+        if _runs.get(self.interaction) is self.state:
+            _runs.pop(self.interaction, None)
         safe_call(self.interaction.note_outcome, "cancelled", "cancelled")
         if self.owned:
             safe_call(self.interaction.end, status="cancelled", error_type="cancelled")
@@ -847,7 +1460,9 @@ class _Tracking:
         if self._finished:
             return
         self._finished = True
-        _runs.pop(self.interaction, None)
+        self.state.finished = True
+        if _runs.get(self.interaction) is self.state:
+            _runs.pop(self.interaction, None)
         if error is not None:
             # A run that raised because its last response hit the token limit is incomplete, not an error.
             truncated = safe_call(self.hooks.fail_in_flight, error)
@@ -1002,7 +1617,7 @@ def rudderstack_mcp_tool_meta(
         if inspect.isawaitable(existing):
             existing = await existing
         interaction = current_interaction()
-        tracked = interaction is not None and interaction in _runs and not interaction.ended
+        tracked = interaction is not None and _run_state(interaction) is not None and not interaction.ended
         meta = safe_call(mcp_meta, interaction if tracked else None, existing)
         return meta if meta is not None else existing
 

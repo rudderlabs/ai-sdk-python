@@ -20,11 +20,12 @@ from .._cookies import CookieIdentity
 from .._core import (
     AIContext,
     Interaction,
+    SpanPin,
     _config,
     _cookie_identity,
     _default_wait,
+    call_owner,
     current_context,
-    current_interaction,
     open_interaction,
     product_span_owner,
     tracking_suppressed,
@@ -126,7 +127,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Ownership cannot be evicted or collected before end: a reused ID could name another tenant.
         # None pins an unresolved start-time ID; absence permits a genuinely late ID.
-        self._owners: dict[tuple[int, int], Interaction | None] = {}
+        self._owners: dict[tuple[int, int], SpanPin | None] = {}
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -140,8 +141,8 @@ class RudderStackSpanProcessor(SpanProcessor):
             named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))  # before tagging
             self._tag(span, parent_context)
             with self._lock:
-                owner = self._owners.get(_key(span))
-            self._record_ancestry(span, owner)
+                pin = self._owners.get(_key(span))
+            self._record_ancestry(span, pin.resolve() if pin is not None else None)
             if _config.emit_spans:
                 _tree.observe(span, trace.get_current_span(parent_context))
                 self._dedup(span, named)
@@ -153,7 +154,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Observe nesting once: the SDK span is the one sent when it can be sent."""
         if self._closed:  # a shut-down processor exports nothing: it observes no call
             return
-        interaction = _dedup_interaction(named, current_interaction() or active_interaction())
+        interaction = _dedup_interaction(named, call_owner() or active_interaction())
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
         owner = sdk_owns_call(interaction)
@@ -173,7 +174,8 @@ class RudderStackSpanProcessor(SpanProcessor):
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
         own = span.attributes or {}
-        interaction = current_interaction()
+        # A framework run's model call counts in that run's owner, as its wrapper and framework reports do.
+        interaction = call_owner()
         # A span naming another interaction is routed there (or dropped), not to the ambient one.
         if self._product_events:
             named = as_string(own.get(INTERACTION_ID_ATTRIBUTE))
@@ -184,7 +186,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             )
             if named is not None or owner is not None:
                 with self._lock:
-                    self._owners[_key(span)] = owner
+                    self._owners[_key(span)] = SpanPin(owner) if owner is not None else None
                 if owner is not None and owner is interaction and span_role(span) is not None:
                     interaction.resume()
         tags = _ai_context_attributes(interaction)
@@ -234,6 +236,7 @@ class RudderStackSpanProcessor(SpanProcessor):
 
     def on_end(self, span: ReadableSpan) -> None:
         owner = None
+        origin = None
         dropped = False
         try:
             with self._lock:
@@ -247,7 +250,9 @@ class RudderStackSpanProcessor(SpanProcessor):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 pinned = key in self._owners
-                owner = self._owners.pop(key, None)
+                origin = self._owners.pop(key, None)
+                # A JSON restore in this process continues a paused owner; its run is not revived beside it.
+                owner = origin.resolve() if origin is not None else None
             if self._product_events and not pinned:
                 interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
                 if interaction_id is not None:
@@ -255,7 +260,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
-        if self._product_events:
+        if self._product_events and (origin is None or owner is not None):
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
                 record_span(span, self.exporter.analytics, owner, resolve_owner=False)

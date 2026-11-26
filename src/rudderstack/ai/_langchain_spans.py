@@ -41,7 +41,8 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
     if info is None:
         return
     parent_info = self._runs.get(kwargs.get("parent_run_id"))
-    parent = getattr(parent_info, "span", None)
+    # A parent run that already closed keeps its emitted span: the child stays in its trace.
+    parent = getattr(parent_info, "span", None) or self.closed_span(kwargs.get("parent_run_id"))
     attrs: dict[str, Any] = {}
     if "model" in name or "llm" in name:
         operation, span_name = "chat", f"chat {info.model or ''}".strip()
@@ -63,6 +64,7 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
             attrs["gen_ai.input.messages"] = args[1]
     info.span = _span.begin_integration(info.interaction, span_name, operation, parent, attrs)
     if info.span:
+        info.prior_active = _span._active.get()
         _span._active.set(info.span)
 
 
@@ -108,3 +110,9 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)
     _span.finish_integration(handle, error)
+    if _span._active.get() is handle:
+        # The span active at its start, not its framework parent: a late child's parent closed elsewhere.
+        prior = info.prior_active
+        while prior is not None and prior.ended:
+            prior = prior.parent
+        _span._active.set(prior)

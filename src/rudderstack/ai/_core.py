@@ -1267,6 +1267,17 @@ _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
 _interaction_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
     "rudderstack_ai_interaction", default=None
 )
+# The innermost join_interaction scope: the joined interaction, and the one it was entered from.
+# Framework runs started in it count for the joined one; their trace keeps its owner.
+_join_var: contextvars.ContextVar[tuple[Interaction, Interaction | None] | None] = contextvars.ContextVar(
+    "rudderstack_ai_join", default=None
+)
+# The innermost interaction made current by activation (activate(), ai_interaction, ai_task, bind), never
+# by join_interaction. A tracked framework run activates its own; one activated inside it owns the work
+# started there, under its own capture policy.
+_activated_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_activated", default=None
+)
 
 
 @contextlib.contextmanager
@@ -1357,7 +1368,60 @@ def current_context() -> AIContext | None:
 
 def current_interaction() -> Interaction | None:
     """Return the active :class:`Interaction`, if any."""
-    return _interaction_var.get()
+    return continued_interaction(_interaction_var.get())
+
+
+class FrameworkCall(Protocol):
+    """A provider call starting inside a model call that a framework integration records too (internal)."""
+
+    top_level: bool
+    """The framework run executes this model call's requested tools itself."""
+
+    owner: Interaction | None
+    """Where both report it: the framework run's owner there (an ended one: nowhere)."""
+
+    def requested_model(self, model: str | None) -> None:
+        """The raw provider request's model, used when a custom framework model has no name."""
+
+    def agent_name(self) -> str | None:
+        """The framework agent making this call, when known before the framework reports it."""
+
+    def recorded(
+        self, interaction: Interaction, provider: str | None, model: str | None, response_id: str | None
+    ) -> None:
+        """A wrapper recorded the call into ``interaction``: the framework counts it there, once."""
+
+
+# Set by the OpenAI Agents integration when imported: the model call of a tracked run a provider call
+# starting here belongs to, if any (its own, or a nested run's).
+framework_call: Callable[[], FrameworkCall | None] | None = None
+# A framework model consumes a parsed raw HTTP stream rather than create(stream=True).
+framework_stream: Callable[[], bool] | None = None
+
+
+def current_framework_call() -> FrameworkCall | None:
+    """The framework model call a provider call starting here belongs to, if any (internal)."""
+    find = framework_call
+    return safe_call(find) if find is not None else None
+
+
+def call_owner() -> Interaction | None:
+    """The interaction a provider call starting here reports into (internal).
+
+    A model call of a tracked framework run counts where the framework counts it: the run's own
+    interaction, or one the app activated inside the run, never a ``join_interaction`` entered there,
+    so wrapper, framework and OpenTelemetry reports of one call meet in one interaction. Otherwise the
+    current interaction, which a join replaces.
+    """
+    found = current_framework_call()
+    return continued_interaction(found.owner) if found is not None else current_interaction()
+
+
+def _framework_owns_tools() -> bool:
+    """Provider tool requests of a tracked run's own model are counted by its execution hooks."""
+    details = _call_details.get() or {}
+    framework = details.get("framework_call")
+    return "wrapper_span" in details and framework is not None and framework.top_level
 
 
 def propagate[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
@@ -2026,6 +2090,98 @@ _paused_interactions: weakref.WeakValueDictionary[int, Interaction] = weakref.We
 _next_owner_order = 0
 
 
+@dataclass
+class _Paused:
+    """What a pause leaves for a restore by its token, without retaining its interaction or its work."""
+
+    interaction_id: str
+    identity: tuple[str, str | None, str | None, str | None]
+    interaction: weakref.ReferenceType[Interaction]
+    binding: weakref.ReferenceType[_Continuation]
+    owner_order: int
+
+
+# Token to pause, oldest first. A live paused object counts toward admission through
+# ``_paused_interactions`` and its own restore always succeeds. Once it is collected the entry only lets a
+# restore find the work saved under the pause (alive while that work holds the binding); it counts
+# nowhere and is dropped when the work is gone or past ``max_open_interactions`` entries.
+_pause_slots: dict[str, _Paused] = {}
+
+
+def _prune_pause_slots_locked(cap: int) -> None:
+    """Drop collected pauses whose saved work is gone, then the oldest beyond ``cap``."""
+    collected = []
+    for token, slot in list(_pause_slots.items()):
+        if slot.interaction() is not None:
+            continue
+        if slot.binding() is None:
+            del _pause_slots[token]
+        else:
+            collected.append(token)
+    for token in collected[: max(0, len(collected) - cap)]:
+        del _pause_slots[token]
+
+
+class _Continuation:
+    """The latest object continuing a run restored from a JSON snapshot in this process."""
+
+    __slots__ = ("__weakref__", "current")
+
+    def __init__(self, current: Interaction) -> None:
+        self.current = weakref.ref(current)
+
+
+# Every object of a restored run, the superseded ones included, shares one binding. Weak both ways:
+# a binding never keeps a run alive.
+_continuations: weakref.WeakKeyDictionary[Interaction, _Continuation] = weakref.WeakKeyDictionary()
+
+
+def continuation(interaction: Interaction) -> _Continuation:
+    """A stable, content-free binding for saved framework contexts (internal)."""
+    binding = _continuations.get(interaction)
+    if binding is None:
+        # A span start racing a pause or restore (which binds under this lock) must get the same binding.
+        with _registry_lock:
+            binding = _continuations.get(interaction)
+            if binding is None:
+                binding = _continuations[interaction] = _Continuation(interaction)
+    return binding
+
+
+class SpanPin:
+    """A product span's owner from its start (internal).
+
+    Held strongly while the owner runs, so a reused ID never names another tenant; once the owner pauses
+    only weakly, with its continuation binding, so a dropped paused run is still collectable.
+    """
+
+    __slots__ = ("__weakref__", "binding", "strong", "weak")
+
+    def __init__(self, owner: Interaction) -> None:
+        self.strong: Interaction | None = owner
+        self.weak = weakref.ref(owner)
+        self.binding = continuation(owner)
+        with owner._lock:
+            if owner._pins is None:  # made on the first pin: most runs own no OpenTelemetry span
+                owner._pins = weakref.WeakSet()
+            owner._pins.add(self)
+
+    def resolve(self) -> Interaction | None:
+        owner = self.strong or self.weak()
+        return continued_interaction(owner) if owner is not None else self.binding.current()
+
+
+def continued_interaction(interaction: Interaction | None) -> Interaction | None:
+    """The object now carrying ``interaction``'s run: its latest JSON restore here, else itself (internal).
+
+    For owners kept across a pause (a framework's finished runs): the paused object a restore
+    superseded must not be revived next to its continuation.
+    """
+    binding = _continuations.get(interaction) if interaction is not None else None
+    current = binding.current() if binding is not None else None
+    return current if binding is not None else interaction
+
+
 _next_sweep = 0.0
 SWEEP_EVERY_S = 1.0
 """At most one TTL sweep per second, piggy-backed on interaction starts (no timer thread)."""
@@ -2057,8 +2213,12 @@ def _sweep_open(force: bool = False) -> None:
     )
 
 
-def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
-    """Admit atomically; a restore takes a paused slot only when its identity match is unique."""
+def _identity(interaction: Interaction) -> tuple[str, str | None, str | None, str | None]:
+    return (interaction.id, interaction.conversation_id, interaction.user_id, interaction.anonymous_id)
+
+
+def _register_interaction(interaction: Interaction, *, restored: bool, token: str | None = None) -> bool:
+    """Admit atomically; a restore takes its own live paused slot, else is admitted normally."""
     global _next_owner_order
     try:
         # Sweeps end interactions and emit events, so they must run outside the registry lock.
@@ -2069,33 +2229,29 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
         if full:
             _sweep_open(force=True)
         with _registry_lock:
-            previous = None
-            if restored:
-                matches = [
-                    i
-                    for i in list(_open_interactions.values()) + list(_paused_interactions.values())
-                    if not i.ended
-                    and (i.id, i.conversation_id, i.user_id, i.anonymous_id)
-                    == (
-                        interaction.id,
-                        interaction.conversation_id,
-                        interaction.user_id,
-                        interaction.anonymous_id,
-                    )
-                ]
-                # Public IDs cannot prove which of several live objects produced the snapshot.
-                if len(matches) == 1 and matches[0].paused:
-                    previous = matches[0]
+            slot = _pause_slots.get(token) if restored and token else None
+            if slot is not None and slot.identity != _identity(interaction):
+                slot = None  # another tenant's snapshot never takes a pause's registration
+            previous = slot.interaction() if slot is not None else None
+            if previous is not None and (not previous.paused or previous.ended):
+                slot, previous = None, None
             if previous is not None:
                 _paused_interactions.pop(id(previous), None)
                 interaction._owner_order = previous._owner_order
+                admitted = True
             elif len(_open_interactions) + len(_paused_interactions) < cap:
                 _next_owner_order += 1
                 interaction._owner_order = _next_owner_order
-                full = False
+                admitted = True
             else:
-                full = True
-            if previous is not None or not full:
+                admitted = False
+            if admitted:
+                if slot is not None and token is not None:
+                    _pause_slots.pop(token, None)
+                    binding = slot.binding()
+                    if binding is not None:  # its saved work continues in the restored run
+                        binding.current = weakref.ref(interaction)
+                        _continuations[interaction] = binding
                 _open_interactions[id(interaction)] = interaction
                 return True
         report_sdk(
@@ -2249,6 +2405,12 @@ class Interaction:
         integration: The first adapter that reported into this interaction.
     """
 
+    # Set only by a pause or a first pinned span. Class-level defaults keep them out of every
+    # instance's __dict__, which sits one attribute under a size step that doubles its memory.
+    _pause_token: str | None = None
+    _pins: weakref.WeakSet[SpanPin] | None = None
+    _start_context: AIContext | None = None
+
     # IDs earlier segments counted, oldest first (at most max_calls_per_interaction): a report of one
     # again after a pause finds no record, so without this it would count a second time. Set on the
     # instance at the first ID, so runs that never pause add no instance attribute.
@@ -2360,7 +2522,14 @@ class Interaction:
                         self._seen_response_ids.add((pair[0], pair[1]))
                 waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
                 self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
-            ctx = _ctx_var.get() or AIContext()
+            started_in = _ctx_var.get()
+            ctx = started_in or AIContext()
+            # Restored by join_interaction. A run resumed from a snapshot keeps only its own fields. With
+            # no context set at the start nothing is kept (a fresh empty one would sit on every run).
+            if snapshot is not None:
+                self._start_context = AIContext(identity_from_cookies=False)
+            elif started_in is not None:
+                self._start_context = started_in
             # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
             if identity_from_cookies is None:
                 identity_from_cookies = ctx.identity_from_cookies
@@ -2413,9 +2582,12 @@ class Interaction:
                 Interaction.__init__(self, **fresh_options)
                 return
             self._untracked = True
+            if "_start_context" not in vars(self):
+                self._start_context = AIContext(identity_from_cookies=False)
             report("internal", "interaction.start", exc)
             return
-        if not _register_interaction(self, restored=snapshot is not None):
+        pause_token = _text_or_none(snapshot.get("pause_token")) if snapshot is not None else None
+        if not _register_interaction(self, restored=snapshot is not None, token=pause_token):
             self._untracked = True
             return
 
@@ -2553,9 +2725,14 @@ class Interaction:
             self.anonymous_id,
             props,
             integration=self.integration,
-            context=_with_session(self._track_context, self.session_id),
+            context=self._message_context,
             timestamp=timestamp,
         )
+
+    @property
+    def _message_context(self) -> Mapping[str, Any] | None:
+        """The message ``context`` of every event of this run: its own, with the cookie session."""
+        return _with_session(self._track_context, self.session_id)
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
@@ -2684,6 +2861,20 @@ class Interaction:
         with self._lock:
             self._pending_prompt = props
             self._prompt_time = datetime.now(UTC)
+
+    def _add_agent(
+        self, provider: str | None, model: str | None, response_id: str, agent_name: str | None
+    ) -> None:
+        """Name the agent of a call already reported under this response ID; never reports one (internal)."""
+        if not agent_name:
+            return
+        key = (router_vendor(_text_or_none(provider), _text_or_none(model)) or "", response_id)
+        with self._pricing_lock() as notices:
+            for seen in self._calls:
+                if (seen.provider or "", seen.response_id) == key:
+                    # As a repeat report would: restamped and repriced for its agent.
+                    self._enrich_repeat(seen, notices, agent_name, None, None, None, None)
+                    return
 
     @guarded("interaction.flush_prompt")
     def flush_prompt(self) -> None:
@@ -3820,7 +4011,7 @@ class Interaction:
             _replace_args: Replace a matched request's arguments with the execution's content-policy
                 filtered arguments, including withheld values (internal).
         """
-        if self._untracked:
+        if self._untracked or _framework_owns_tools():
             return
         from ._call_content import capture_value
 
@@ -4020,6 +4211,8 @@ class Interaction:
         Returns:
             ``False`` when no call of this interaction has that ID (e.g. a result from an earlier turn).
         """
+        if _framework_owns_tools():
+            return False
         with self._lock:
             call = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
             # Gemini can omit both IDs. Ordinary id-less calls keep their existing accounting.
@@ -4316,13 +4509,34 @@ class Interaction:
 
     # ---------------------------------------------------------------- lifecycle
 
+    def _saved_context(self) -> AIContext:
+        """The context work joined to this run happens in: where it started, with its own identity."""
+        return replace(
+            self._start_context or AIContext(),
+            user_id=self.user_id,
+            anonymous_id=self.anonymous_id,
+            conversation_id=self.conversation_id,
+            feature=self.feature,
+            # Its resolved client, an adapter's included (like Node's runJoined); none leaves the global one.
+            analytics=self._analytics or self._adapter_analytics,
+            # With the session read from its own cookies or request, as its own events carry it.
+            context=self._message_context,
+            account_id=self.account_id,
+            agent_version=self.agent_version,
+            variant=self.variant,
+            on_behalf_of=self.on_behalf_of,
+            surface=self.surface,
+        )
+
     @contextlib.contextmanager
     def activate(self) -> Iterator[Interaction]:
         """Make this the current interaction for code inside the block."""
         token = _interaction_var.set(self)
+        activated = _activated_var.set(self)
         try:
             yield self
         finally:
+            _activated_var.reset(activated)
             _interaction_var.reset(token)
 
     @overload
@@ -4355,11 +4569,13 @@ class Interaction:
             iterator = iter(stream)
             while True:
                 token = _interaction_var.set(self)
+                activated = _activated_var.set(self)
                 try:
                     item = next(iterator)
                 except StopIteration:
                     break
                 finally:
+                    _activated_var.reset(activated)
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
@@ -4390,11 +4606,13 @@ class Interaction:
             iterator = aiter(stream)
             while True:
                 token = _interaction_var.set(self)
+                activated = _activated_var.set(self)
                 try:
                     item = await anext(iterator)
                 except StopAsyncIteration:
                     break
                 finally:
+                    _activated_var.reset(activated)
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
@@ -4564,9 +4782,22 @@ class Interaction:
     ) -> None:
         """Send the paused segment."""
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
+        self._pause_token = _new_id()
         with _registry_lock:
             if _open_interactions.pop(id(self), None) is self:
                 _paused_interactions[id(self)] = self
+            _pause_slots[self._pause_token] = _Paused(
+                self.id,
+                _identity(self),
+                weakref.ref(self),
+                weakref.ref(continuation(self)),
+                self._owner_order,
+            )
+            cap = _limits().max_open_interactions
+            if len(_pause_slots) > cap:
+                _prune_pause_slots_locked(cap)
+        for pin in list(self._pins or ()):
+            pin.strong = None  # a dropped paused run may be collected; its spans follow the binding
         for stream in open_streams:
             try:
                 stream.finish_cancelled()
@@ -4667,6 +4898,7 @@ class Interaction:
         """Move only this object's entry; keep its original registration order."""
         with _registry_lock:
             _paused_interactions.pop(id(self), None)
+            _pause_slots.pop(self._pause_token or "", None)
             _open_interactions[id(self)] = self
 
     def _unregister(self) -> None:
@@ -4674,6 +4906,9 @@ class Interaction:
         with _registry_lock:
             _open_interactions.pop(id(self), None)
             _paused_interactions.pop(id(self), None)
+            slot = _pause_slots.get(self._pause_token or "")
+            if slot is not None and slot.interaction() is self:
+                _pause_slots.pop(self._pause_token or "", None)
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -4867,6 +5102,7 @@ class Interaction:
     def _snapshot(self) -> dict[str, Any]:
         self._complete_span_ancestry()
         snapshot: dict[str, Any] = {
+            "pause_token": self._pause_token,
             "interaction_id": self.id,
             "conversation_id": self.conversation_id,
             "trigger": self.trigger,
@@ -5954,9 +6190,11 @@ def _inside(run: _TaskRun) -> Iterator[None]:
     """Make a run current for code inside the block."""
     ctx_token = _ctx_var.set(run.body)
     token = _interaction_var.set(run.interaction)
+    activated = _activated_var.set(run.interaction)
     try:
         yield
     finally:
+        _activated_var.reset(activated)
         _interaction_var.reset(token)
         _ctx_var.reset(ctx_token)
 
@@ -6740,7 +6978,8 @@ def resolve_interaction_for_call(
 ) -> tuple[Interaction, bool] | None:
     """Return the interaction an adapter should report a starting model call into.
 
-    That is the active interaction, or an ephemeral one for a call made outside any
+    That is the active interaction (for a model call of a tracked framework run, the one that run
+    counts it in: see :func:`call_owner`), or an ephemeral one for a call made outside any
     interaction, which still produces a conformant event: ``trigger`` is ``user`` when
     identity is in context, else ``system``.
 
@@ -6749,7 +6988,7 @@ def resolve_interaction_for_call(
     """
     if _suppressed.get():
         return None
-    active = _interaction_var.get()
+    active = call_owner()
     if active is None and _config.emit_spans:
         from ._span import integration_parent
 

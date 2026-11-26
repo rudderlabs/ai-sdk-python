@@ -624,6 +624,7 @@ def test_pause_returns_a_json_snapshot(analytics):
     paused = interaction.pause(reason="approval")
     assert paused is not None
     assert isinstance(paused.pop("paused_at"), int)
+    assert isinstance(paused.pop("pause_token"), str)
     assert paused == {
         "interaction_id": interaction.id,
         "conversation_id": "c",
@@ -1436,3 +1437,27 @@ def test_oversized_pause_extras_are_dropped_to_keep_the_segment_usage(analytics)
     assert "blob" not in sent
     assert sent["total_tokens"] == 12
     interaction.end()
+
+
+@pytest.mark.parametrize("via_json", [False, True])
+def test_restore_ignores_unknown_snapshot_keys(analytics, via_json):
+    """A snapshot from an SDK that adds fields (``counted_tool_ids``) restores with the same totals."""
+
+    def totals(extra: dict[str, Any]) -> dict[str, Any]:
+        analytics.events.clear()
+        interaction = start_interaction(user_id="u", emit_prompt=False)
+        record(interaction)
+        snapshot = interaction.pause()
+        assert snapshot is not None
+        snapshot = {**snapshot, **extra}
+        restored = start_interaction(resume=json.loads(json.dumps(snapshot)) if via_json else snapshot)
+        assert not restored._untracked
+        record(restored)
+        restored.end()
+        props = last(analytics)
+        return {
+            k: props[k]
+            for k in ("llm_call_count", "total_input_tokens", "total_output_tokens", "pause_count")
+        }
+
+    assert totals({"counted_tool_ids": ["call_1"]}) == totals({})

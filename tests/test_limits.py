@@ -251,7 +251,8 @@ def test_a_paused_run_keeps_its_slot_and_resumes_in_process_and_from_a_snapshot(
     # Resuming a counted run always succeeds, in process and from its snapshot.
     a.resume()
     assert not a.paused and _core._open_interactions[id(a)] is a
-    assert a.pause() is not None
+    snapshot = a.pause()
+    assert snapshot is not None
     restored = start_interaction(user_id="u", resume=snapshot, emit_prompt=False)
     assert restored.record_call(provider="openai", model="gpt-4o-mini") is True
     assert len(errors) == 1

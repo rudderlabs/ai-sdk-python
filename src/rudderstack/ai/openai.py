@@ -907,6 +907,10 @@ def _wrap[ClientT](
                 provider=provider,
                 integration=INTEGRATION,
                 analytics=analytics,
+                make_observer=_responses_observer(provider)
+                if "responses" in prefix
+                else _chat_observer(provider),
+                input_messages=_responses_input_messages if "responses" in prefix else _chat_input_messages,
             )
 
     def rewrap(copy: Any) -> Any:

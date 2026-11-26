@@ -658,3 +658,20 @@ def test_a_stream_failing_after_message_start_keeps_its_usage(analytics, client,
     assert (call["input_tokens"], call["output_tokens"], call["cache_write_tokens"]) == (620, 1, 500)
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["total_input_tokens"], p["error_type"]) == (1, 620, "api_error")
+
+
+def test_raw_streaming_without_the_agents_integration_reports_no_error(
+    analytics, client, messages, monkeypatch
+):
+    from rudderstack.ai import _core
+
+    monkeypatch.setattr(_core, "framework_stream", None)  # rudderstack.ai.openai_agents never imported
+    messages({"sse": sse_events()})
+    errors = []
+    rudderstack.ai.configure(on_error=lambda error, info: errors.append(error))
+    with ai_interaction(user_id="u"):
+        with client.messages.with_streaming_response.create(
+            model="claude-test", max_tokens=10, messages=[], stream=True
+        ) as response:
+            list(response.iter_lines())
+    assert errors == []
