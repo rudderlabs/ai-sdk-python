@@ -52,6 +52,11 @@ def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle |
 
 
 _Frame = tuple[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]], ...]
+# One token frame per entry, per scope and context: reusable, re-entrant and shareable across threads.
+# One variable for every scope, so a long-lived thread's context keeps no entry per scope it entered.
+_entered: contextvars.ContextVar[dict[_JoinScope, tuple[_Frame, ...]] | None] = contextvars.ContextVar(
+    "rudderstack_ai_join_entered", default=None
+)
 
 
 def _joinable(interaction: Interaction | None) -> bool:
@@ -65,10 +70,6 @@ def _joinable(interaction: Interaction | None) -> bool:
 class _JoinScope:
     def __init__(self, interaction_id: Any, parent_span_id: Any) -> None:
         self.interaction_id, self.parent_span_id = interaction_id, parent_span_id
-        # One token frame per entry, per context: reusable, re-entrant and shareable across threads.
-        self._entered: contextvars.ContextVar[tuple[_Frame, ...]] = contextvars.ContextVar(
-            f"rudderstack_ai_join_{id(self)}", default=()
-        )
 
     def _resolve(self) -> tuple[Interaction, _span.SpanHandle | None] | None:
         found = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
@@ -113,15 +114,22 @@ class _JoinScope:
                 *(((_ctx_var, _ctx_var.set(context)),) if context is not None else ()),
                 *(((_span._active, _span._active.set(parent)),) if parent is not None else ()),
             )
-        self._entered.set((*self._entered.get(), frame))
+        entered = _entered.get() or {}
+        _entered.set({**entered, self: (*entered.get(self, ()), frame)})
         return joined[0] if joined is not None else None
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        entered = self._entered.get()
-        if not entered:
+        entered = _entered.get() or {}
+        frames = entered.get(self)
+        if not frames:
             return
-        self._entered.set(entered[:-1])
-        for var, token in reversed(entered[-1]):
+        rest = dict(entered)
+        if len(frames) > 1:
+            rest[self] = frames[:-1]
+        else:
+            del rest[self]
+        _entered.set(rest or None)
+        for var, token in reversed(frames[-1]):
             try:
                 var.reset(token)
             except (ValueError, RuntimeError):

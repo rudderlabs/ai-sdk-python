@@ -617,3 +617,19 @@ def test_joined_work_and_spans_carry_the_runs_resolved_session(
     assert not emit_spans or "ai_otel_span" in names
     missing = [e["event"] for e in analytics.events if (e.get("context") or {}).get("sessionId") != SESSION]
     assert missing == []
+
+
+def test_joins_in_a_long_lived_thread_leave_no_context_entries(analytics: Any) -> None:
+    target = ai.start_interaction(user_id="owner")
+
+    def worker() -> int:
+        before = len(contextvars.copy_context())
+        for _ in range(2000):
+            with ai.join_interaction(target.id):
+                pass
+        return len(contextvars.copy_context()) - before
+
+    with ThreadPoolExecutor(1) as pool:
+        growth = pool.submit(worker).result()
+    target.end()
+    assert growth <= 1  # one variable shared by every scope, not one per join
