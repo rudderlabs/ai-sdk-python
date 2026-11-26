@@ -101,6 +101,8 @@ See [Sampling](events.md#sampling) for paused segments and restored workers.
 
 Snapshot outcome hints prefer canonical keys even when their value is null; legacy aliases are read only if the canonical key is absent.
 
+A paused snapshot includes an opaque `pause_token` identifying that specific pause. JSON restores reconnect saved contexts only to the matching pause, even when other interactions reuse its ID. A snapshot without a matching token restores as an independent interaction under normal admission limits. The token is never sent in analytics events.
+
 Snapshots contain metadata, never content or clients. Configure resumed workers separately and serialize approval deliveries per job. See the shared [snapshot contract](../spec/PAUSE-RESUME.md) and [approval-loop example](../examples/approval-loop).
 
 `classify_error` matches recorded interaction errors, follows causes and retry wrappers,

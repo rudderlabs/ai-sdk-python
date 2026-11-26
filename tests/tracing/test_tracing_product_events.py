@@ -1183,3 +1183,77 @@ def test_pinned_span_cannot_redirect_to_a_late_interaction_id(analytics: Recorde
     owner.end()
     assert analytics.named("ai_llm_response_received") == []
     assert all(e["properties"]["llm_call_count"] == 0 for e in analytics.named("ai_response_received"))
+
+
+@pytest.mark.parametrize("scopes", ["join", "child"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_an_agents_runs_model_span_in_a_join_counts_once_where_the_run_owns_it(
+    analytics: Recorder, make_client: Any, tracer: Tracer, emit_spans: bool, scopes: str
+) -> None:
+    """An instrumented model call of a tracked OpenAI Agents run: the OTel span joins the run's own
+    report (a join entered in the model never takes it; an interaction activated there does)."""
+    pytest.importorskip("agents")
+    from agents import Agent, Model, ModelResponse, set_trace_processors, set_tracing_disabled
+    from agents.usage import Usage
+    from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+
+    rudderstack.ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    set_tracing_disabled(False)
+    set_trace_processors([register_openai_agents_tracing()])
+    outer = rudderstack.ai.start_interaction(user_id="outer", capture_content=False)
+    other = make_client()
+    target = rudderstack.ai.start_interaction(user_id="other", capture_content=True, analytics=other.client)
+
+    class InstrumentedModel(Model):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            scope = rudderstack.ai.join_interaction(target.id) if scopes == "join" else target.activate()
+            with scope:
+                span(
+                    tracer,
+                    "chat gpt-test",
+                    {
+                        **CHAT,
+                        "gen_ai.provider.name": "openai",
+                        "gen_ai.response.id": "resp-1",
+                        "gen_ai.request.model": "gpt-test",
+                        "gen_ai.response.model": "gpt-test",
+                    },
+                    start=time.time_ns(),
+                    end=time.time_ns() + MS,
+                )
+            text = ResponseOutputText(annotations=[], text="done", type="output_text", logprobs=[])
+            return ModelResponse(
+                output=[
+                    ResponseOutputMessage(
+                        id="msg", content=[text], role="assistant", status="completed", type="message"
+                    )
+                ],
+                usage=Usage(requests=1, input_tokens=120, output_tokens=30, total_tokens=150),
+                response_id="resp-1",
+            )
+
+        async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+            raise NotImplementedError
+            yield
+
+    try:
+        await tracked_run(
+            Agent(name="outer-agent", model=InstrumentedModel()), "private", tracking={"interaction": outer}
+        )
+    finally:
+        set_trace_processors([])
+    outer.end()
+    target.end()
+    owner, owner_client = (outer, analytics) if scopes == "join" else (target, other)
+    counts = {
+        interaction.id: sum(
+            e["properties"]["llm_call_count"]
+            for e in recorder.named("ai_response_received")
+            if e["properties"]["interaction_id"] == interaction.id
+        )
+        for interaction, recorder in ((outer, analytics), (target, other))
+    }
+    assert counts == {outer.id: int(owner is outer), target.id: int(owner is target)}
+    assert len(owner_client.named("ai_llm_response_received")) == 1

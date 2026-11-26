@@ -267,7 +267,7 @@ class FakeMCPServer:
     """An in-process Agents SDK MCP server with one tool, ``lookup``."""
 
     def __new__(cls, name: str) -> Any:
-        from agents.mcp import MCPServer
+        from agents.mcp.server import MCPServer
         from mcp import Tool
         from mcp.types import CallToolResult, TextContent
 
@@ -1295,3 +1295,853 @@ async def test_a_child_activated_inside_a_tracked_run_reports_to_its_own_client(
     assert not emit_spans or {e["properties"]["span_name"] for e in own.named("ai_otel_span")} >= {
         "private-child"
     }
+
+
+# --------------------------- a provider call of a tracked run's model: once, where the run owns it (#123)
+
+PRIVATE_RUN_INPUT = "private-outer-request"
+
+
+def _scopes(scopes: str, target: Any, child: Any) -> Any:
+    """Enter ``join`` (of ``target``) and ``child`` (``child.activate()``) in the order named."""
+    import contextlib
+
+    import rudderstack.ai as ai
+
+    stack = contextlib.ExitStack()
+    for part in scopes.split("+"):
+        if part == "join":
+            stack.enter_context(ai.join_interaction(target.id))
+        elif part == "child":
+            stack.enter_context(child.activate())
+    return stack
+
+
+class ScopedModel(Model):
+    """A custom model that enters scopes, then delegates to a real provider model (as apps compose them)."""
+
+    def __init__(self, delegate: Model, enter: Any) -> None:
+        self.delegate, self.enter = delegate, enter
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        with self.enter():
+            return await self.delegate.get_response(*args, **kwargs)
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        with self.enter():
+            async for event in self.delegate.stream_response(*args, **kwargs):
+                yield event
+
+
+def _provider_model(server: Any, *, wrapped: bool, use_responses: bool) -> tuple[Any, Model]:
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    provider = OpenAIProvider(
+        openai_client=wrap_openai(client) if wrapped else client, use_responses=use_responses
+    )
+    return client, provider.get_model("gpt-test")
+
+
+async def _run(agent: Agent[Any], text: str, outer: Any, *, streamed: bool) -> None:
+    if streamed:
+        result = tracked_run_streamed(agent, text, tracking={"interaction": outer})
+        async for _event in result.stream_events():
+            pass
+    else:
+        await tracked_run(agent, text, tracking={"interaction": outer})
+
+
+def _counts_by_client(recorders: dict[str, Recorder]) -> dict[str, int]:
+    return {
+        interaction_id: sum(e["properties"]["llm_call_count"] for e in recorder.named("ai_response_received"))
+        for interaction_id, recorder in recorders.items()
+    }
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["unwrapped", "wrapped"])
+@pytest.mark.parametrize(
+    ("scopes", "child_capture"),
+    [
+        ("none", False),
+        ("join", False),
+        ("child", False),
+        ("child", True),
+        ("join+child", False),
+        ("child+join", True),
+    ],
+)
+async def test_a_tracked_models_provider_call_counts_once_where_the_run_owns_it(
+    analytics: Recorder,
+    server: Any,
+    make_client: Any,
+    scopes: str,
+    child_capture: bool,
+    wrapped: bool,
+    use_responses: bool,
+    streamed: bool,
+    emit_spans: bool,
+) -> None:
+    """The run's own model call through a (wrapped) provider: a join entered in the model never takes it,
+    an interaction activated there does, with its client and capture policy; never counted twice."""
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    register_openai_agents_tracing()
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    joined, own = make_client(), make_client()
+    target = ai.start_interaction(
+        user_id="joined", account_id="joined-tenant", capture_content=True, analytics=joined.client
+    )
+    child = ai.start_interaction(user_id="child", capture_content=child_capture, analytics=own.client)
+    client, delegate = _provider_model(server, wrapped=wrapped, use_responses=use_responses)
+    agent = Agent(name="outer-agent", model=ScopedModel(delegate, lambda: _scopes(scopes, target, child)))
+    await _run(agent, PRIVATE_RUN_INPUT, outer, streamed=streamed)
+    for interaction in (outer, target, child):
+        interaction.end()
+    await client.close()
+    owner, owner_client = (
+        (target, joined)
+        if scopes == "child+join"
+        else (child, own)
+        if "child" in scopes
+        else (outer, analytics)
+    )
+    recorders = {outer.id: analytics, target.id: joined, child.id: own}
+    assert _counts_by_client(recorders) == {i: int(i == owner.id) for i in recorders}
+    # Every client carries its own interaction only: the joined tenant never receives the run's call.
+    for interaction_id, recorder in recorders.items():
+        assert {e["properties"].get("interaction_id") for e in recorder.events} == {interaction_id}
+    holders = {id(r) for r in recorders.values() if PRIVATE_RUN_INPUT in str(r.events)}
+    assert holders == (
+        {id(joined)} if owner is target else {id(own)} if owner is child and child_capture else set()
+    )
+    if owner is child and child_capture:  # the child's policy applies to the call it owns
+        assert PRIVATE_RUN_INPUT in str(own.named("ai_llm_response_received"))
+    [answer] = owner_client.named("ai_response_received")
+    assert answer["properties"]["usage_breakdown"][0]["agent_name"] == "outer-agent"
+    if emit_spans:  # the call's span is the owner's too
+        chat = [
+            e
+            for e in owner_client.named("ai_otel_span")
+            if e["properties"]["gen_ai"]["operation_name"] == "chat"
+        ]
+        assert len(chat) == 1
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("scopes", ["none", "join", "child"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["unwrapped", "wrapped"])
+async def test_a_tracked_models_provider_call_counts_once_with_agents_tracing_off(
+    analytics: Recorder,
+    server: Any,
+    make_client: Any,
+    scopes: str,
+    wrapped: bool,
+    use_responses: bool,
+    streamed: bool,
+    emit_spans: bool,
+) -> None:
+    """Without Agents SDK spans, a wrapped call still tells the run where it ran; an unwrapped one under an
+    interaction activated in a custom model stays the run's (a documented limit)."""
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    set_tracing_disabled(True)
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    joined, own = make_client(), make_client()
+    target = ai.start_interaction(user_id="joined", capture_content=True, analytics=joined.client)
+    child = ai.start_interaction(user_id="child", capture_content=False, analytics=own.client)
+    client, delegate = _provider_model(server, wrapped=wrapped, use_responses=use_responses)
+    agent = Agent(name="outer-agent", model=ScopedModel(delegate, lambda: _scopes(scopes, target, child)))
+    await _run(agent, PRIVATE_RUN_INPUT, outer, streamed=streamed)
+    for interaction in (outer, target, child):
+        interaction.end()
+    await client.close()
+    owner = child if scopes == "child" and wrapped else outer
+    recorders = {outer.id: analytics, target.id: joined, child.id: own}
+    assert _counts_by_client(recorders) == {i: int(i == owner.id) for i in recorders}
+    assert PRIVATE_RUN_INPUT not in str([r.events for r in recorders.values()])
+
+
+@_SYNC_RUN_WARNING
+def test_a_sync_tracked_models_wrapped_call_inside_a_join_counts_once_in_the_run(
+    analytics: Recorder, server: Any, make_client: Any
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    joined = make_client()
+    target = ai.start_interaction(user_id="joined", capture_content=True, analytics=joined.client)
+    _client, delegate = _provider_model(server, wrapped=True, use_responses=True)
+    agent = Agent(name="outer-agent", model=ScopedModel(delegate, lambda: _scopes("join", target, None)))
+    tracked_run_sync(agent, PRIVATE_RUN_INPUT, tracking={"interaction": outer})
+    outer.end()
+    target.end()
+    assert _counts_by_client({outer.id: analytics, target.id: joined}) == {outer.id: 1, target.id: 0}
+    assert PRIVATE_RUN_INPUT not in str(analytics.events + joined.events)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("scopes", ["none", "join", "child", "child+join"])
+async def test_a_tracked_models_failed_wrapped_call_counts_once_where_the_run_owns_it(
+    analytics: Recorder, server: Any, make_client: Any, scopes: str, use_responses: bool, streamed: bool
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    server.script(
+        "responses" if use_responses else "chat", {"status": 500, "json": {"error": {"message": "boom"}}}
+    )
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    joined, own = make_client(), make_client()
+    target = ai.start_interaction(user_id="joined", capture_content=True, analytics=joined.client)
+    child = ai.start_interaction(user_id="child", capture_content=False, analytics=own.client)
+    client, delegate = _provider_model(server, wrapped=True, use_responses=use_responses)
+    agent = Agent(name="outer-agent", model=ScopedModel(delegate, lambda: _scopes(scopes, target, child)))
+    with pytest.raises(openai.InternalServerError):
+        await _run(agent, PRIVATE_RUN_INPUT, outer, streamed=streamed)
+    for interaction in (outer, target, child):
+        interaction.end()
+    await client.close()
+    owner, owner_client = (
+        (target, joined)
+        if scopes == "child+join"
+        else (child, own)
+        if "child" in scopes
+        else (outer, analytics)
+    )
+    recorders = {outer.id: analytics, target.id: joined, child.id: own}
+    assert _counts_by_client(recorders) == {i: int(i == owner.id) for i in recorders}
+    [answer] = owner_client.named("ai_response_received")
+    assert answer["properties"]["usage_breakdown"][0]["error_count"] == 1
+    holders = {id(r) for r in recorders.values() if PRIVATE_RUN_INPUT in str(r.events)}
+    assert holders == ({id(joined)} if scopes == "child+join" else set())
+
+
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize(
+    ("capture", "carrier"),
+    [({"llm_calls": True}, "ai_llm_response_received"), ({"spans": True}, "ai_otel_span")],
+    ids=["llm_calls", "spans"],
+)
+@pytest.mark.parametrize("wrapped", [False, True], ids=["unwrapped", "wrapped"])
+async def test_a_child_activated_in_a_tracked_model_applies_its_own_feature_flags(
+    analytics: Recorder, server: Any, wrapped: bool, capture: Any, carrier: str, use_responses: bool
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    register_openai_agents_tracing()
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    child = ai.start_interaction(user_id="child", capture_content=capture)
+    client, delegate = _provider_model(server, wrapped=wrapped, use_responses=use_responses)
+    agent = Agent(name="outer-agent", model=ScopedModel(delegate, lambda: _scopes("child", None, child)))
+    await tracked_run(agent, PRIVATE_RUN_INPUT, tracking={"interaction": outer})
+    child.end()
+    outer.end()
+    await client.close()
+    holders = {
+        (e["event"], e["properties"].get("interaction_id"))
+        for e in analytics.events
+        if PRIVATE_RUN_INPUT in str(e)
+    }
+    assert holders == {(carrier, child.id)}
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["unwrapped", "wrapped"])
+@pytest.mark.parametrize("scopes", ["none", "join", "child", "join+child", "child+join"])
+async def test_a_sub_agents_provider_call_counts_once_where_the_run_owns_it(
+    analytics: Recorder,
+    server: Any,
+    make_client: Any,
+    scopes: str,
+    wrapped: bool,
+    use_responses: bool,
+    streamed: bool,
+    emit_spans: bool,
+) -> None:
+    """A sub-agent run in a tool, through a wrapped provider too: once, in the run or an activated child."""
+    import contextlib
+
+    from agents import Runner
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    register_openai_agents_tracing()
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    joined, own = make_client(), make_client()
+    target = ai.start_interaction(user_id="joined", capture_content=True, analytics=joined.client)
+    child = ai.start_interaction(user_id="child", capture_content=False, analytics=own.client)
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    config = RunConfig(
+        model_provider=OpenAIProvider(
+            openai_client=wrap_openai(client) if wrapped else client, use_responses=use_responses
+        )
+    )
+
+    @function_tool
+    async def delegate() -> str:
+        """Run a sub-agent."""
+        with _scopes(scopes, target, child) if scopes != "none" else contextlib.nullcontext():
+            sub = Agent(name="private-child", model="gpt-test")
+            if streamed:
+                result = Runner.run_streamed(sub, PRIVATE_CHILD_INPUT, run_config=config)
+                async for _event in result.stream_events():
+                    pass
+            else:
+                await Runner.run(sub, PRIVATE_CHILD_INPUT, run_config=config)
+        return "delegated"
+
+    agent = Agent(
+        name="outer-agent",
+        model=ScriptedModel(call("outer-1", "delegate", "tool-1"), message("outer-2")),
+        tools=[delegate],
+    )
+    await tracked_run(agent, "hello", tracking={"interaction": outer})
+    for interaction in (outer, target, child):
+        interaction.end()
+    await client.close()
+    recorders = {outer.id: analytics, target.id: joined, child.id: own}
+    expected = {outer.id: 2, target.id: 0, child.id: 0}
+    expected[target.id if scopes == "child+join" else child.id if "child" in scopes else outer.id] += 1
+    assert _counts_by_client(recorders) == expected
+    holders = {id(r) for r in recorders.values() if PRIVATE_CHILD_INPUT in str(r.events)}
+    assert holders == ({id(joined)} if scopes == "child+join" else set())
+
+
+@_SYNC_RUN_WARNING
+def test_a_wrapped_call_in_a_tool_inside_a_join_still_counts_in_the_joined_interaction(
+    analytics: Recorder, server: Any, make_client: Any
+) -> None:
+    """Not a model call of the run: a direct provider call in a tool follows the join, as documented."""
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    joined = make_client()
+    target = ai.start_interaction(user_id="joined", analytics=joined.client)
+    wrapped = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+
+    @function_tool
+    def lookup() -> str:
+        """Ask another model directly."""
+        with ai.join_interaction(target.id):
+            wrapped.chat.completions.create(model="gpt-test", messages=[{"role": "user", "content": "hi"}])
+        return "found"
+
+    agent = Agent(
+        name="outer-agent",
+        model=ScriptedModel(call("outer-1", "lookup", "tool-1"), message("outer-2")),
+        tools=[lookup],
+    )
+    tracked_run_sync(agent, "hello", tracking=TRACKING)
+    target.end()
+    [run_answer] = analytics.named("ai_response_received")
+    assert run_answer["properties"]["llm_call_count"] == 2
+    assert _counts_by_client({target.id: joined}) == {target.id: 1}
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["unwrapped", "wrapped"])
+async def test_each_model_call_of_a_run_counts_once(
+    analytics: Recorder, server: Any, wrapped: bool, use_responses: bool, streamed: bool
+) -> None:
+    """Two model calls (a tool, then the answer): streamed Chat Completions responses share a placeholder
+    ID in the Agents SDK, which never merges them, and a wrapped client never adds a second report."""
+
+    @function_tool
+    def lookup(query: str) -> str:
+        """Look something up."""
+        return "found"
+
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    config = RunConfig(
+        model_provider=OpenAIProvider(
+            openai_client=wrap_openai(client) if wrapped else client, use_responses=use_responses
+        )
+    )
+    agent = Agent(name="support", model="gpt-test", tools=[lookup])
+    if streamed:
+        result = tracked_run_streamed(agent, "hello", tracking=TRACKING, run_config=config)
+        async for _event in result.stream_events():
+            pass
+    else:
+        await tracked_run(agent, "hello", tracking=TRACKING, run_config=config)
+    await client.close()
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 2
+    assert props["tool_call_count"] == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [False, True])
+@pytest.mark.parametrize("finish_first", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_concurrent_tracked_models_sharing_an_interaction_keep_their_own_hooks(
+    analytics, make_client, server, streamed, use_responses, emit_spans, finish_first
+):
+    import asyncio
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True, emit_spans=emit_spans, capture_content=True)
+    outer = ai.start_interaction(user_id="outer")
+    recorders = [make_client(), make_client()]
+    children = [
+        ai.start_interaction(user_id=f"child-{n}", analytics=r.client) for n, r in enumerate(recorders)
+    ]
+    ready = [asyncio.Event(), asyncio.Event()]
+    finished = asyncio.Event()
+
+    class Together(ScopedModel):
+        def __init__(self, delegate, index):
+            super().__init__(delegate, children[index].activate)
+            self.index = index
+
+        async def get_response(self, *args, **kwargs):
+            ready[self.index].set()
+            await ready[1 - self.index].wait()
+            if finish_first and self.index == 1:
+                await finished.wait()
+            return await super().get_response(*args, **kwargs)
+
+        async def stream_response(self, *args, **kwargs):
+            ready[self.index].set()
+            await ready[1 - self.index].wait()
+            if finish_first and self.index == 1:
+                await finished.wait()
+            async for event in super().stream_response(*args, **kwargs):
+                yield event
+
+    async def run_one(n):
+        try:
+            await _run(
+                Agent(name=f"worker-{n}", model=Together(delegate, n)),
+                f"private-{n}",
+                outer,
+                streamed=streamed,
+            )
+        finally:
+            if n == 0:
+                finished.set()
+
+    client, delegate = _provider_model(server, wrapped=True, use_responses=use_responses)
+    try:
+        await asyncio.gather(run_one(0), run_one(1))
+    finally:
+        await client.close()
+    for item in [outer, *children]:
+        item.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in [analytics, *recorders]]
+    assert counts == [0, 1, 1]
+    assert "private-" not in str(analytics.named("ai_llm_response_received"))
+    for n, recorder in enumerate(recorders):
+        assert f"private-{1 - n}" not in str(recorder.named("ai_llm_response_received"))
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_wrapped_tracked_provider_preserves_usage_and_cost(
+    analytics, server, streamed, use_responses, emit_spans
+):
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True, emit_spans=emit_spans)
+    ai.register_price("gpt-test", input_per_mtok=1, output_per_mtok=2, cached_input_per_mtok=0.5)
+    outer = ai.start_interaction(user_id="outer")
+    client, delegate = _provider_model(server, wrapped=True, use_responses=use_responses)
+    try:
+        await _run(
+            Agent(name="worker", model=ScopedModel(delegate, lambda: _scopes("none", None, None))),
+            "hi",
+            outer,
+            streamed=streamed,
+        )
+    finally:
+        await client.close()
+    outer.end()
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert props["total_input_tokens"] == 25
+    assert props["total_output_tokens"] == 12
+    assert props.get("total_cost_usd") == pytest.approx(0.000045), (props, analytics.events)
+
+
+@pytest.mark.parametrize("use_responses", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_scoped_provider_tool_requests_count_only_in_the_executing_run(
+    analytics, make_client, server, use_responses, streamed, emit_spans
+):
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True, tool_breakdown=True, emit_spans=emit_spans)
+    outer = ai.start_interaction(user_id="outer")
+    child_client = make_client()
+    child = ai.start_interaction(user_id="child", analytics=child_client.client)
+
+    @function_tool
+    def lookup(query: str) -> str:
+        """Look something up."""
+        assert ai.current_interaction() is outer
+        return "done"
+
+    client, delegate = _provider_model(server, wrapped=True, use_responses=use_responses)
+    model = ScopedModel(delegate, child.activate)
+    try:
+        await _run(Agent(name="worker", model=model, tools=[lookup]), "hello", outer, streamed=streamed)
+    finally:
+        await client.close()
+    child.end()
+    outer.end()
+    counts = [
+        (
+            r.one("ai_response_received")["properties"]["llm_call_count"],
+            r.one("ai_response_received")["properties"]["tool_call_count"],
+        )
+        for r in [analytics, child_client]
+    ]
+    assert counts == [(0, 1), (2, 0)]
+
+
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_responses_usage_and_cost(analytics, server, custom, emit_spans, streamed, wrapped):
+    import copy
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    ai.register_price("gpt-test", input_per_mtok=1, output_per_mtok=2, cached_input_per_mtok=0.5)
+    outer = ai.start_interaction(user_id="owner")
+    client, delegate = _provider_model(server, wrapped=wrapped, use_responses=True)
+    model = ScopedModel(delegate, lambda: _scopes("none", None, None)) if custom else delegate
+    inputs = [{"role": "user", "content": "private question"}]
+    original = copy.deepcopy(inputs)
+    try:
+        await _run(Agent(name="worker", model=model), inputs, outer, streamed=streamed)
+    finally:
+        await client.close()
+    outer.end()
+    assert inputs == original
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert props["total_input_tokens"] == 25
+    assert props["total_output_tokens"] == 12
+    assert props["total_cached_input_tokens"] == 8
+    assert props.get("total_cost_usd") == pytest.approx(0.000045), props
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [False, True], ids=["chat", "responses"])
+async def test_nested_tracked_run_keeps_outer_owner(
+    analytics, make_client, server, emit_spans, streamed, use_responses
+):
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    other = make_client()
+    target = ai.start_interaction(user_id="joined", analytics=other.client, capture_content=True)
+    client, delegate = _provider_model(server, wrapped=True, use_responses=use_responses)
+
+    @function_tool
+    async def lookup(query: str) -> str:
+        """Delegate a query to another tracked agent."""
+        result = await tracked_run(Agent(name="inner", model=delegate), "inner-request")
+        return str(result.final_output)
+
+    model = ScopedModel(delegate, lambda: _scopes("join", target, None))
+    await _run(Agent(name="outer", model=model, tools=[lookup]), PRIVATE_RUN_INPUT, outer, streamed=streamed)
+    outer.end()
+    target.end()
+    await client.close()
+    counts = _counts_by_client({"outer": analytics, "joined": other})
+    assert counts == {"outer": 3, "joined": 0}, (counts, PRIVATE_RUN_INPUT in str(other.events))
+    assert PRIVATE_RUN_INPUT not in str(other.events)
+
+
+@pytest.mark.parametrize("responses", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+async def test_direct_wrapped_call_in_on_llm_start_uses_ambient_join(
+    analytics, make_client, server, responses, emit_spans
+):
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True, emit_spans=emit_spans)
+    owner = ai.start_interaction(user_id="owner", capture_content=True)
+    other = make_client()
+    target = ai.start_interaction(user_id="joined", analytics=other.client, capture_content=False)
+    client, model = _provider_model(server, wrapped=True, use_responses=responses)
+    hook_client = wrap_openai(client)
+
+    class BeforeModel(RunHooks):
+        async def on_llm_start(self, context, agent, system_prompt, input_items):
+            with ai.join_interaction(target.id):
+                if responses:
+                    await hook_client.responses.create(model="gpt-test", input="private-hook-request")
+                else:
+                    await hook_client.chat.completions.create(
+                        model="gpt-test", messages=[{"role": "user", "content": "private-hook-request"}]
+                    )
+
+    try:
+        await tracked_run(
+            Agent(name="outer", model=model), "hello", tracking={"interaction": owner}, hooks=BeforeModel()
+        )
+    finally:
+        await client.close()
+    owner.end()
+    target.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
+    assert counts == [1, 1]
+    assert "private-hook-request" not in str(analytics.events + other.events)
+
+
+@pytest.mark.parametrize(
+    "phase", ["llm_start", "llm_end", "agent_start", "agent_end", "tool_start", "tool_end", "handoff"]
+)
+@pytest.mark.parametrize("agent_hooks", [False, True])
+@pytest.mark.parametrize("responses", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("agents_tracing", [False, True])
+@pytest.mark.parametrize("scope", ["ambient", "join", "activate", "join-activate"])
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_hook_provider_calls_follow_explicit_scope(
+    analytics, make_client, server, phase, agent_hooks, responses, emit_spans, agents_tracing, scope, streamed
+):
+    import contextlib
+
+    from agents.lifecycle import AgentHooksBase, RunHooksBase
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True, emit_spans=emit_spans)
+    set_tracing_disabled(not agents_tracing)
+    owner = ai.start_interaction(user_id="owner", capture_content=True)
+    other = make_client()
+    target = ai.start_interaction(user_id="private", analytics=other.client, capture_content=False)
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    wrapped = wrap_openai(client)
+    seen = []
+
+    async def callback(*args, **kwargs):
+        if seen:
+            return
+        seen.append(args)
+        with contextlib.ExitStack() as stack:
+            if "join" in scope:
+                stack.enter_context(ai.join_interaction(target.id))
+            if "activate" in scope:
+                stack.enter_context(target.activate())
+            if responses:
+                result = await wrapped.responses.create(
+                    model="gpt-test", input="private-hook-request", stream=streamed
+                )
+            else:
+                result = await wrapped.chat.completions.create(
+                    model="gpt-test",
+                    messages=[{"role": "user", "content": "private-hook-request"}],
+                    stream=streamed,
+                    **({"stream_options": {"include_usage": True}} if streamed else {}),
+                )
+            if streamed:
+                async for _ in result:
+                    pass
+
+    hook_name = f"on_{phase}"
+    if agent_hooks and phase in ("agent_start", "agent_end"):
+        hook_name = "on_start" if phase == "agent_start" else "on_end"
+    hooks = type("UserHooks", (AgentHooksBase if agent_hooks else RunHooksBase,), {hook_name: callback})()
+    specialist = Agent(
+        name="orders",
+        model=ScriptedModel(call("hook-tool", "lookup_order", "hook-call"), message("hook-done")),
+        tools=[tool("lookup_order")],
+        hooks=hooks if agent_hooks else None,
+    )
+    agent = Agent(
+        name="triage",
+        model=ScriptedModel(call("hook-handoff", "transfer_to_orders", "hook-transfer")),
+        handoffs=[specialist],
+        hooks=hooks if agent_hooks else None,
+    )
+    try:
+        kwargs = {"tracking": {"interaction": owner}, "hooks": None if agent_hooks else hooks}
+        if streamed:
+            result = tracked_run_streamed(agent, "hello", **kwargs)
+            async for _ in result.stream_events():
+                pass
+        else:
+            await tracked_run(agent, "hello", **kwargs)
+    finally:
+        await client.close()
+    assert len(seen) == 1
+    owner.end()
+    target.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
+    assert counts == ([4, 0] if scope == "ambient" else [3, 1])
+    calls = (analytics if scope == "ambient" else other).named("ai_llm_response_received")
+    assert len(calls) == (4 if scope == "ambient" else 1)
+    assert ("private-hook-request" in str(analytics.events + other.events)) == (scope == "ambient")
+    assert all(e["userId"] == "private" for e in other.events)
+
+
+@pytest.mark.parametrize("responses", [False, True])
+@pytest.mark.parametrize("agents_tracing", [False, True])
+async def test_model_spawned_provider_task_keeps_model_ownership(
+    analytics, make_client, server, responses, agents_tracing
+):
+    import asyncio
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    set_tracing_disabled(not agents_tracing)
+    owner = ai.start_interaction(user_id="owner", capture_content=False)
+    other = make_client()
+    target = ai.start_interaction(user_id="other", analytics=other.client, capture_content=True)
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    wrapped = wrap_openai(client)
+
+    async def provider():
+        if responses:
+            return await wrapped.responses.create(model="gpt-test", input="private-model-request")
+        return await wrapped.chat.completions.create(
+            model="gpt-test", messages=[{"role": "user", "content": "private-model-request"}]
+        )
+
+    class Spawned(ScriptedModel):
+        async def get_response(self, *args, **kwargs):
+            with ai.join_interaction(target.id):
+                response = await asyncio.create_task(provider())
+            return message(response.id)
+
+    try:
+        await tracked_run(Agent(name="outer", model=Spawned()), "hello", tracking={"interaction": owner})
+    finally:
+        await client.close()
+    owner.end()
+    target.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
+    assert counts == [1, 0]
+    assert "private-model-request" not in str(analytics.events + other.events)
+
+
+@pytest.mark.parametrize("agent_hooks", [False, True])
+async def test_nested_run_hooks_exclude_inherited_model_scope(analytics, make_client, server, agent_hooks):
+    from agents import AgentHooks
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    set_tracing_disabled(True)
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    inner_recorder, private_recorder = make_client(), make_client()
+    inner = ai.start_interaction(user_id="inner", analytics=inner_recorder.client, capture_content=True)
+    private = ai.start_interaction(
+        user_id="private", analytics=private_recorder.client, capture_content=False
+    )
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    wrapped = wrap_openai(client)
+
+    class Hook(AgentHooks if agent_hooks else RunHooks):
+        async def on_llm_start(self, *args):
+            with ai.join_interaction(private.id):
+                await wrapped.chat.completions.create(
+                    model="gpt-test", messages=[{"role": "user", "content": "nested-private-request"}]
+                )
+
+    hook = Hook()
+
+    class Parent(ScriptedModel):
+        async def get_response(self, *args, **kwargs):
+            await tracked_run(
+                Agent(
+                    name="inner",
+                    model=ScriptedModel(message("nested-inner")),
+                    hooks=hook if agent_hooks else None,
+                ),
+                "inner",
+                tracking={"interaction": inner},
+                hooks=None if agent_hooks else hook,
+            )
+            return message("nested-outer")
+
+    try:
+        await tracked_run(Agent(name="outer", model=Parent()), "outer", tracking={"interaction": outer})
+    finally:
+        await client.close()
+    for interaction in (outer, inner, private):
+        interaction.end()
+    counts = [
+        r.one("ai_response_received")["properties"]["llm_call_count"]
+        for r in (analytics, inner_recorder, private_recorder)
+    ]
+    assert counts == [1, 1, 1]
+    assert "nested-private-request" not in str(
+        analytics.events + inner_recorder.events + private_recorder.events
+    )
+
+
+@pytest.mark.parametrize("agent_hooks", [False, True])
+@pytest.mark.parametrize("phase", ["llm_start", "llm_end"])
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_hook_spawned_provider_task_follows_explicit_scope(
+    analytics, make_client, server, agent_hooks, phase, streamed
+):
+    import asyncio
+
+    from agents.lifecycle import AgentHooksBase, RunHooksBase
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    set_tracing_disabled(True)
+    owner = ai.start_interaction(user_id="owner", capture_content=True)
+    other = make_client()
+    target = ai.start_interaction(user_id="private", analytics=other.client, capture_content=False)
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    wrapped = wrap_openai(client)
+
+    async def provider():
+        await wrapped.chat.completions.create(
+            model="gpt-test", messages=[{"role": "user", "content": "child-private-request"}]
+        )
+
+    async def hook(*args, **kwargs):
+        with ai.join_interaction(target.id):
+            await asyncio.create_task(provider())
+
+    hooks = type("Hook", (AgentHooksBase if agent_hooks else RunHooksBase,), {f"on_{phase}": hook})()
+    agent = Agent(
+        name="worker", model=ScriptedModel(message("own-model")), hooks=hooks if agent_hooks else None
+    )
+    try:
+        kwargs = {"tracking": {"interaction": owner}, "hooks": None if agent_hooks else hooks}
+        if streamed:
+            result = tracked_run_streamed(agent, "hello", **kwargs)
+            async for _ in result.stream_events():
+                pass
+        else:
+            await tracked_run(agent, "hello", **kwargs)
+    finally:
+        await client.close()
+    owner.end()
+    target.end()
+    counts = [r.one("ai_response_received")["properties"]["llm_call_count"] for r in (analytics, other)]
+    assert counts == [1, 1]
+    assert "child-private-request" not in str(analytics.events + other.events)

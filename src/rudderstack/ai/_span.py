@@ -1042,13 +1042,27 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
         from ._providers import routed_model, router_vendor
 
         details = dict(_call_details.get() or {})
+        wrapper = "wrapper_span" in details  # a wrapper reporting its own call
         handle = details.pop("wrapper_span", None)
         if handle is not None and handle.ended:
             handle = None
         token = _completing.set(handle)
         try:
             with call_details(details):
-                return fn(interaction, **call)
+                recorded = fn(interaction, **call)
+            framework = details.get("framework_call") if wrapper else None
+            if framework is not None:
+                from ._core import safe_call
+
+                # A framework records this model call too: it counts it here, where the wrapper did, once.
+                safe_call(
+                    framework.recorded,
+                    interaction,
+                    call.get("provider"),
+                    call.get("model"),
+                    call.get("response_id"),
+                )
+            return recorded
         finally:
             _completing.reset(token)
             from ._core import safe_call

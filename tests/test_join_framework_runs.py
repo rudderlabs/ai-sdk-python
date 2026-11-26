@@ -863,3 +863,124 @@ def test_r16_an_explicit_child_owns_agents_spans_started_in_it(analytics: Any, k
     spans = [e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] != "outer-agent"]
     assert len(spans) == 1
     assert (spans[0]["userId"], spans[0]["properties"]["interaction_id"]) == ("child", child.id)
+
+
+def _late_counts(analytics: Any, kind: str) -> list[int]:
+    return [e["properties"][_field(kind)] for e in analytics.named("ai_response_received")]
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("previous", ["kept", "collected"])
+@pytest.mark.parametrize("cycles", [1, 2, 3])
+@pytest.mark.parametrize("kind", ["chat", "stream", "chain", "tool", "achat", "astream", "abandoned"])
+def test_r17_a_late_run_counts_in_the_current_segment_through_every_pause_and_restore(
+    analytics: Any, kind: str, cycles: int, previous: str, emit_spans: bool
+) -> None:
+    """A config saved in a bare worker, used after each JSON restore and after the restored run pauses
+    again, whether or not the superseded objects are still alive."""
+    import contextvars
+    import gc
+    import json
+    import weakref
+    from concurrent.futures import ThreadPoolExecutor
+
+    def late_job() -> None:  # a queued job: no SDK context of its own
+        contextvars.Context().run(_framework_work, kind, config)
+
+    ai.configure(emit_spans=emit_spans)
+    run = {"current": ai.start_interaction(user_id="original")}
+    interaction_id = run["current"].id
+    handler = RudderStackCallbackHandler()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        config = pool.submit(_saved_config, handler, run["current"]).result()
+    kept: list[Any] = []
+    gone: list[Any] = []
+    for _ in range(cycles):
+        snapshot = json.loads(json.dumps(run["current"].pause()))
+        superseded = run["current"]
+        run["current"] = ai.start_interaction(resume=snapshot)
+        (kept.append(superseded) if previous == "kept" else gone.append(weakref.ref(superseded)))
+        del superseded
+        gc.collect()
+        assert all(ref() is None for ref in gone)
+        late_job()  # in the restored, open segment
+    run["current"].pause()  # paused again, for another approval
+    gc.collect()
+    late_job()  # resumes it: its next segment
+    run["current"].end()
+    answers = analytics.named("ai_response_received")
+    assert {e["properties"]["interaction_id"] for e in answers} == {interaction_id}
+    # The first segment paused before any late run; every later one counted its own.
+    assert _late_counts(analytics, kind) == [0] + [1] * (cycles + 1)
+    assert len(handler._runs) == 0
+    assert all(old.paused and not old.ended for old in kept)  # never revived next to the continuation
+    if emit_spans:
+        spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+        parent = next(s for s in spans if s["span_name"] == "saved-parent")
+        late = [s for s in spans if s is not parent]
+        assert {s["interaction_id"] for s in late} == {interaction_id}
+        assert {s["trace_id"] for s in late} == {parent["trace_id"]}
+        assert sum(s.get("parent_span_id") == parent["span_id"] for s in late) == cycles + 1
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("phase", ["resumed", "restored", "restored-collected"])
+@pytest.mark.parametrize("repause", [False, True])
+def test_r18_a_late_runs_calls_tokens_and_cost_sum_across_segments(
+    analytics: Any, phase: str, repause: bool, emit_spans: bool
+) -> None:
+    import gc
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    ai.configure(emit_spans=emit_spans)
+    ai.register_price("gpt-test", input_per_mtok=1, output_per_mtok=2)
+    run = {
+        "current": ai.start_interaction(
+            user_id="owner", anonymous_id="anon", account_id="tenant", conversation_id="conversation"
+        )
+    }
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        config = pool.submit(_saved_config, RudderStackCallbackHandler(), run["current"]).result()
+    run["current"].record_call(
+        provider="openai", model="gpt-test", response_id="first", input_tokens=10, output_tokens=2
+    )
+    snapshot = json.loads(json.dumps(run["current"].pause()))
+    if phase == "resumed":
+        run["current"].resume()
+    else:
+        restored = ai.start_interaction(resume=snapshot)
+        if phase == "restored-collected":
+            run["current"] = restored
+            gc.collect()
+        else:
+            run["previous"], run["current"] = run["current"], restored
+        del restored
+    if repause:
+        run["current"].pause()
+    usage = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
+    late = AIMessage(
+        content="done",
+        usage_metadata=usage,  # type: ignore[arg-type]
+        response_metadata={"model_name": "gpt-test", "finish_reason": "stop", "id": "late"},
+    )
+    assert GenericFakeChatModel(messages=iter([late])).invoke("late", config).content == "done"
+    run["current"].end()
+    answers = analytics.named("ai_response_received")
+    totals = {
+        field: sum(e["properties"].get(field, 0) for e in answers)
+        for field in ("llm_call_count", "total_input_tokens", "total_output_tokens", "total_cost_usd")
+    }
+    assert (totals["llm_call_count"], totals["total_input_tokens"], totals["total_output_tokens"]) == (
+        2,
+        20,
+        4,
+    )
+    assert totals["total_cost_usd"] == pytest.approx(0.000028)
+    for answer in answers:
+        assert (answer["userId"], answer["anonymousId"]) == ("owner", "anon")
+        assert answer["properties"]["account_id"] == "tenant"
+        assert answer["properties"]["conversation_id"] == "conversation"

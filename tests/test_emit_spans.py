@@ -1364,10 +1364,15 @@ def test_trace_pinned_across_otel_changes_and_resume(analytics: Any, wrapper: bo
         second = ai.start_interaction(resume=snapshot)
         invoke(second)
         second.end()
-    invoke(first)
     events = analytics.named("ai_otel_span")
     assert all(e["properties"]["trace_id"] == f"{0x123:032x}" for e in events)
-    assert [e["properties"]["parent_span_id"] for e in events] == [f"{0x456:016x}", None, None, None]
+    assert [e["properties"]["parent_span_id"] for e in events] == [f"{0x456:016x}", None, None]
+    # A superseded scope follows its continuation. Once that continuation ends, new work
+    # starts a separate trace, just as work after an ordinary interaction ends does.
+    invoke(first)
+    late = analytics.named("ai_otel_span")[-1]["properties"]
+    assert late["trace_id"] != f"{0x123:032x}"
+    assert late.get("parent_span_id") is None
     first.end()
 
 

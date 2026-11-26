@@ -52,7 +52,6 @@ import contextlib
 import logging
 import threading
 import time
-import weakref
 from collections import deque
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -85,14 +84,13 @@ from ._core import (
     Interaction,
     Trigger,
     _call_details,
-    _join_var,
     answer_error_type_for_exception,
     call_details,
+    continuation,
     continued_interaction,
     current_interaction,
     error_type_for_exception,
     mark_recorded,
-    open_interaction,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -383,7 +381,7 @@ class _Finished:
     Its emitted span identity and agent, and its interaction held weakly; never its content.
     """
 
-    __slots__ = ("agent_name", "interaction", "interaction_id", "parent_tool", "span")
+    __slots__ = ("agent_name", "interaction", "parent_tool", "span")
 
     def __init__(self, info: _RunInfo) -> None:
         span = info.span
@@ -392,16 +390,13 @@ class _Finished:
             if span is not None and span.span_id
             else None
         )
-        self.interaction = weakref.ref(info.interaction)
-        self.interaction_id = info.interaction.id
+        self.interaction = continuation(info.interaction)
         self.agent_name = info.agent_name
         self.parent_tool = info.tool_name or info.parent_tool
 
     def owner(self) -> Interaction | None:
-        """The run's interaction, or the one continuing it after a JSON restore in this process."""
-        previous = continued_interaction(self.interaction())
-        restored = open_interaction(self.interaction_id)
-        return restored if restored is not None and restored._resumed else previous
+        """Follow only this run's restores, even after old objects are collected or paused again."""
+        return self.interaction.current()
 
 
 class _OpenModelCall:

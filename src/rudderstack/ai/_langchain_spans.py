@@ -109,3 +109,8 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)
     _span.finish_integration(handle, error)
+    if _span._active.get() is handle:
+        parent = handle.parent
+        while parent is not None and parent.ended:
+            parent = parent.parent
+        _span._active.set(parent)

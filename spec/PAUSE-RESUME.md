@@ -48,6 +48,8 @@ Pause timestamps use the wall clock so cross-process waits can be measured; nega
 
 With `emitSpans`, snapshots preserve an internal `sdk_trace_id` independently of application `trace_id`, and pending calls preserve `span_id`. JSON restore publishes pending product events with their join IDs without replaying spans. Overflow calls omit span IDs.
 
+Snapshots carry an optional nonempty string `pause_token`, new for each pause. Restoring a snapshot in the process that paused it takes over exactly that pause's paused registration: its admission slot and the work saved under it, such as an integration's saved run callbacks. Two paused runs with the same IDs never restore into each other's registration. A snapshot whose token matches no paused registration (from another process, or already restored) restores under normal admission; one without the field restores as before.
+
 Per-call content follows the binary sanitization rules in `fixtures/FIXTURE-FORMAT.md`. With spans on and off, captured content uses the app's own serializer before stripping binary data; a failing serializer becomes JSON `null` without walking its fields. Go marshaler output that encodes bytes as ordinary text, including base64, is sent as text under the existing masking and capture controls. Node and Python pause snapshots omit captured per-call content; Go in-process snapshots retain detached captures.
 
 ## Known limits

@@ -320,13 +320,13 @@ class _ConverseStreamObserver(BaseStreamObserver):
 def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Interceptor:
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            from ._core import _config, current_interaction
+            from ._core import _config, call_owner
             from ._span import _active
 
             inherited = _call_details.get() or {}
             handle = inherited.get("invocation_span") or inherited.get("wrapper_span")
             active = _active.get()
-            owner = current_interaction()
+            owner = call_owner()
             if (
                 handle is not None
                 and not handle.ended

@@ -19,6 +19,7 @@ from ._core import (
     Interaction,
     _call_details,
     call_details,
+    current_framework_call,
     error_type_for_exception,
     logger,
     mark_recorded,
@@ -27,7 +28,14 @@ from ._core import (
     status_for_exception,
     was_recorded,
 )
-from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
+from ._proxy import (
+    AsyncStreamProxy,
+    ClientProxy,
+    Interceptor,
+    StreamObserver,
+    SyncStreamProxy,
+    is_async_stream,
+)
 from ._redact import MAX_CHARS
 from ._span import begin_wrapper, finish_wrapper, wrapper_details
 from ._tool_results import parse_tool_output
@@ -165,12 +173,12 @@ def build_interceptor(
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            from ._core import _config, current_interaction
+            from ._core import _config, call_owner
             from ._span import _active
 
             inherited = _call_details.get() or {}
             handle = inherited.get("invocation_span") or inherited.get("wrapper_span")
-            owner = current_interaction()
+            owner = call_owner()
             if (
                 handle is not None
                 and not handle.ended
@@ -231,6 +239,8 @@ def build_interceptor(
             from ._structured_output import forced_tool_name
 
             call.details["forced_tool_name"] = safe_call(forced_tool or forced_tool_name, kwargs)
+            # A model call a framework records too (an OpenAI Agents run's): told what this wrapper records.
+            call.details["framework_call"] = current_framework_call()
             methods = []
             method: Any = original
             while method is not None and id(method) not in methods:
@@ -1126,19 +1136,33 @@ def _finish_raw(call: _Call, result: Any) -> None:
 
 
 def build_raw_streaming_interceptor(
-    *, provider: str, integration: str, analytics: AnalyticsClient | None
+    *,
+    provider: str,
+    integration: str,
+    analytics: AnalyticsClient | None,
+    make_observer: MakeObserver | None = None,
+    input_messages: InputMessages | None = None,
 ) -> Interceptor:
     """Observe raw HTTP streaming-response managers without consuming their bodies."""
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(original)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            from ._core import _config
+            from ._core import _config, framework_stream
 
             manager = original(*args, **kwargs)
-            if not _config.emit_spans or isinstance(manager, _RawResponseManager):
+            parsed = make_observer if kwargs.get("stream") is True and safe_call(framework_stream) else None
+            if not _config.emit_spans and parsed is None:
+                # Untracked, but a framework model call it belongs to still learns whose scope it runs in.
+                framework = safe_call(current_framework_call)
+                if framework is not None:
+                    safe_call(framework.requested_model, kwargs.get("model"))
                 return manager
-            return _RawResponseManager(manager, provider, integration, analytics, kwargs)
+            if isinstance(manager, _RawResponseManager):
+                return manager
+            return _RawResponseManager(
+                manager, provider, integration, analytics, kwargs, parsed, input_messages
+            )
 
         return wrapper
 
@@ -1147,7 +1171,14 @@ def build_raw_streaming_interceptor(
 
 class _RawResponseManager:
     def __init__(
-        self, manager: Any, provider: str, integration: str, analytics: AnalyticsClient | None, kwargs: Any
+        self,
+        manager: Any,
+        provider: str,
+        integration: str,
+        analytics: AnalyticsClient | None,
+        kwargs: Any,
+        make_observer: MakeObserver | None = None,
+        input_messages: InputMessages | None = None,
     ) -> None:
         self.manager, self.provider, self.integration, self.analytics, self.kwargs = (
             manager,
@@ -1158,8 +1189,13 @@ class _RawResponseManager:
         )
         self.details = dict(_call_details.get() or {})
         self.call: _Call | None = None
+        self.make_observer = make_observer
+        self.input_messages = input_messages if make_observer is not None else None
 
     def _begin(self) -> _Call:
+        framework = safe_call(current_framework_call)
+        if framework is not None:
+            safe_call(framework.requested_model, self.kwargs.get("model"))
         resolved = safe_call(resolve_interaction_for_call, self.analytics, self.integration)
         interaction, ephemeral = resolved if resolved else (None, False)
         self.call = _Call(
@@ -1170,12 +1206,31 @@ class _RawResponseManager:
             self.kwargs,
             lambda *args: None,
             time.time_ns(),
-            raw_response=True,
+            input_messages=self.input_messages,
+            raw_response=self.make_observer is None,
         )
+        self.call.details["framework_call"] = framework
         self.details = self.call.details
         return self.call
 
     def _finish(self, call: _Call, raw: Any) -> Any:
+        if self.make_observer is not None:
+            # Agents consumes parse()'s typed SSE stream. Observe only that stream; never read
+            # a raw body ourselves, and keep ordinary raw HTTP calls span-only.
+            def intercept(parse: Callable[..., Any]) -> Callable[..., Any]:
+                def wrapped(*args: Any, **kwargs: Any) -> Any:
+                    result = parse(*args, **kwargs)
+                    if inspect.isawaitable(result):
+
+                        async def observed() -> Any:
+                            return _handle(await result, call, True, None, self.make_observer)
+
+                        return observed()
+                    return _handle(result, call, True, None, self.make_observer)
+
+                return wrapped
+
+            return ClientProxy(raw, {("parse",): intercept})
         if call.interaction is not None:
             _finish_raw(call, raw)
             if call.ephemeral:

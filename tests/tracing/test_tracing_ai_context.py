@@ -300,7 +300,7 @@ def test_a_failing_ai_context_lookup_never_breaks_the_span(
     def boom() -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(_setup, "current_interaction", boom)
+    monkeypatch.setattr(_setup, "call_owner", boom)
     h = make_harness()
     with h.tracer.start_as_current_span("chat", attributes=CHAT):
         pass
