@@ -1252,8 +1252,9 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         if not nested and not node.hook:
             return
         error = get(span, "error")
-        # Response spans carry the response only while sensitive trace data is on (the default).
-        response = get(data, "response")
+        # Response spans carry the response only while sensitive trace data is on (the default); a
+        # streamed call's observed terminal still names its model and ID.
+        response = get(data, "response") or node.terminal
         response_id = _text(get(response, "id"))
         by_id = hooks._wrapped_ids.pop(response_id, None) if response_id else None
         wrapped = wrapped or by_id

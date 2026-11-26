@@ -2175,3 +2175,42 @@ async def test_tracked_run_keeps_the_models_retry_advice_and_run_end_cleanup(
         result = await tracked_run(agent, "hello", tracking=TRACKING)
     assert result.final_output == "done"
     assert (model.advised, model.cleaned) == (1, 1)
+
+
+@pytest.mark.parametrize("sensitive", [True, False])
+async def test_streamed_nested_run_keeps_its_model_and_id_without_sensitive_trace_data(
+    analytics: Recorder, server: Any, sensitive: bool
+) -> None:
+    from agents import Runner
+
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    config = RunConfig(
+        model_provider=OpenAIProvider(openai_client=client, use_responses=True),
+        trace_include_sensitive_data=sensitive,
+    )
+
+    @function_tool
+    async def delegate() -> str:
+        """Ask a sub-agent."""
+        result = Runner.run_streamed(Agent(name="sub", model="gpt-test"), "question", run_config=config)
+        async for _ in result.stream_events():
+            pass
+        return "ok"
+
+    agent = Agent(
+        name="outer", model=ScriptedModel(call("o1", "delegate", "t1"), message("o2")), tools=[delegate]
+    )
+    try:
+        await tracked_run(agent, "hello", tracking=TRACKING)
+    finally:
+        await client.close()
+    sub = next(
+        e["properties"]
+        for e in analytics.named("ai_llm_response_received")
+        if e["properties"].get("agent_name") == "sub"
+    )
+    assert sub["model"] == "gpt-test"
+    assert sub.get("response_id")
