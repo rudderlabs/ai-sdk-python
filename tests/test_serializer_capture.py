@@ -700,7 +700,7 @@ def audit_documented_serializer_behavior(path, text):
         "callbacks, rules": "test_hidden_parent_tool_results_keep_base_rule_inputs",
         "provider content projections": "test_projected_answer_siblings_release_response",
         "manual span attributes at end": "test_shared_serializer_fixture",
-        "capture runs outside sdk locks": "test_shared_serializer_fixture",
+        "`interaction.pause()` is refused": "test_shared_serializer_fixture",
         "known counter limits": "test_shared_serializer_fixture",
         "captured content honours": "test_byte_field_serializer_runs",
         "each value runs once per report": "test_tool_size_and_rule_properties_share_pass",
@@ -731,7 +731,7 @@ def audit_documented_serializer_behavior(path, text):
                     "MCP result content is captured",
                     "Callbacks, rules, error classification",
                     "Provider content projections",
-                    "Capture runs outside SDK locks",
+                    "`Interaction.pause()` is refused",
                     "Known counter limits:",
                 )
             )

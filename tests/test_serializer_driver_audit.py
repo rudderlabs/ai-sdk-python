@@ -141,7 +141,7 @@ def test_group_sample_detects_broken_behavior(analytics, monkeypatch, group, cas
         ("privacy.md", "`Interaction.pause()` keeps detached"),
         ("privacy.md", "A failing serializer"),
         ("privacy.md", "Provider content projections"),
-        ("privacy.md", "Capture runs outside SDK locks"),
+        ("privacy.md", "`Interaction.pause()` is refused"),
         ("mcp.md", "MCP result content is captured"),
     ],
 )

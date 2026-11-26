@@ -53,7 +53,7 @@ rudderstack.ai.configure(redact=lambda text: my_ner.mask_names(text))
 rudderstack.ai.configure(redact=False)  # opt out of masking entirely
 ```
 
-A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default. The patterns follow the shared fixture ([`spec/fixtures/redaction-v0.1.json`](../spec/fixtures/redaction-v0.1.json)).
+A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default.
 
 ## Serialization
 
@@ -69,7 +69,9 @@ Callbacks, rules, error classification, request controls and app return values k
 
 Provider content projections and classifier/evaluator text read the resolved view. Manual span attributes at end and span context at start use capture even with content capture off; OTel attribute paths keep their existing byte stripping.
 
-Capture runs outside SDK locks inside the callback guard; event encoding also runs outside those locks. `Interaction.pause()` is refused from callbacks; callbacks can still call `Interaction.end()`.
+`Interaction.pause()` is refused from callbacks; callbacks can still call `Interaction.end()`.
+
+See [callback safety](api.md#callback-safety).
 
 Known restore limit: JSON restore drops captured content from calls still waiting for a twin; in-process resume retains it.
 
@@ -90,7 +92,7 @@ It also drops the span status description and `exception.message` / `exception.s
 | | Removed |
 | --- | --- |
 | Attribute keys | `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`; `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`; Vercel AI SDK `ai.response.*` text, objects, tool calls and files, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value(s)`, `ai.embedding(s)`, `ai.documents`, `ai.ranking`, `ai.decision.*`, `ai.response.providerMetadata`; OpenLLMetry `traceloop.entity.input`, `traceloop.entity.output`; Pydantic AI (its default `include_content=True`) `pydantic_ai.all_messages`, `all_messages_events`, `final_result`, `tool_arguments`, `tool_response`, `pydantic_ai.tool.deferral.metadata`, `pydantic_ai.decision.state` / `.questions` / `.route_questions` / `.answers`, `model_request_parameters`, `model_settings`, `embedding_settings`; tool definitions `gen_ai.tool.definitions`; Mirascope `mirascope.response.messages`, `mirascope.response.content`, `mirascope.trace.arg_values`, `mirascope.trace.output`, `mirascope.annotation.reasoning`; Eve `ai.response.tool_calls` |
-| Attribute keys on one scope | `prompt` and `inputs` on spans from the `pydantic-ai` instrumentation scope, and Mirascope's `error.message` on its `mirascope.llm` and `mirascope.ops` scopes, masked like `exception.message`, and Eve's `agent.session.title` and `agent.channel.delivery.input` on its `eve.agent` scope (`SCOPED_CONTENT_ATTRIBUTE_KEYS`; a custom Mirascope tracer name doesn't match) |
+| Attribute keys on one scope | `prompt` and `inputs` on spans from the `pydantic-ai` instrumentation scope, and Mirascope's `error.message` on its `mirascope.llm` and `mirascope.ops` scopes, masked like `exception.message`, and Eve's `agent.session.title` and `agent.channel.delivery.input` on its `eve.agent` scope (a custom Mirascope tracer name doesn't match) |
 | Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion`, `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
 | Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
 
@@ -108,6 +110,6 @@ See [delivered result content](mcp.md#delivered-result-content) for MCP capture 
 
 Custom/extra properties named `prompt_text`, `response_text`, `feedback_text`, `intent_summary`,
 `explanation`, `call_reason` or `capability_detail` are dropped when content capture is off,
-with one warning per name through the SDK's existing warn-once mechanism.
+with one warning per name.
 
 Custom SDK-owned property names are reserved regardless of casing, camelCase, PascalCase, hyphens or spaces.

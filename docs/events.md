@@ -1,6 +1,6 @@
 # Events reference
 
-All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. Conformance is pinned by [`spec/fixtures/conformance-v0.4.json`](../spec/fixtures/conformance-v0.4.json).
+All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan.
 
 Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first drops `output_text` and `output_tool_calls` that overflow without the input, then shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive. A [declared tool event](#declared-tool-events) over it (on chat integrations or an MCP server) is sent without its `properties()` output. The budget covers the `mcp_*` events too.
 
@@ -59,9 +59,10 @@ Optional: `input_method`, `intent` (set before the first model call), `attachmen
 
 ## `ai_response_received`
 
-However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status.
+Each answer sends one `ai_response_received` with totals across its model calls, agents
+and tool steps: tokens, cost, latency, models, tool calls and status.
 
-One per answer. Example: an OpenAI tool loop with two model calls, priced with a registered price.
+Example: an OpenAI tool loop with two model calls and a registered price.
 
 ```json
 {
@@ -124,7 +125,7 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 | `response_text` | Content capture only, masked. |
 | custom | `interaction.end(extra_properties=...)` adds your own properties; SDK-owned names are ignored. |
 
-Client `ai_response_received` copies accept `incomplete` when the app rendered a partial terminal answer. Preserve the server status on that rendered copy; a client that closed before observing the answer cannot report it. The additive enum change keeps the client schema filename at v0.2, following the existing spec versioning convention.
+Client `ai_response_received` copies accept `incomplete` when the app rendered a partial terminal answer. Preserve the server status on that rendered copy; a client that closed before observing the answer cannot report it. The client schema filename remains v0.2.
 
 ### Providers
 
@@ -221,7 +222,7 @@ def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -
 
 ## `ai_interaction_classified`
 
-Classifier and evaluator callbacks receive a copied turn; their work is scheduled after response publication.
+Classifier and evaluator callbacks receive a copied turn after the response is published.
 
 ```python
 import anthropic
@@ -246,7 +247,8 @@ rudderstack.ai.configure(
 # Or your own function (sync or async; it receives a rudderstack.ai.Turn): {"classify": fn, ...}
 ```
 
-Sent by the [intent classifier](events.md#ai_interaction_classified), after `ai_response_received`, or by your own code with [`track_classification()`](#send-your-own-classification).
+Sent after `ai_response_received` by the classifier, or by your code with
+[`track_classification()`](#send-your-own-classification).
 
 ```json
 {
@@ -272,12 +274,12 @@ Sent by the [intent classifier](events.md#ai_interaction_classified), after `ai_
 | `classifier_model`, `classifier_duration_ms` | The classifier's own model and latency. |
 | `classifier_cost_usd` | Only when the classifier model is priced. Never added to `total_cost_usd`. |
 
-The envelope (IDs, `trigger`, run fields, identity, `context`) is the interaction's.
+IDs, `trigger`, run fields, identity and `context` come from the interaction.
 
-- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. So `other` and `unclear` are always possible values, even when they are not in your lists: handle them in queries and dashboards. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
+- **Labels.** Handle `other` and `unclear` in queries and dashboards even if your lists omit them (see the property table above). Queries can coalesce these labels with app-set `intent` and `outcome`.
 - **Which interactions.** One classification per interaction you open (`ai_interaction`, `start_interaction`) that succeeded. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain handler run outside one, a `tracked_query` or `tracked_run` turn outside one; to label them, wrap them in `ai_interaction`, or pass `classify=True` to `tracked_query` / `record_claude_result` or `tracking={"classify": True}` to `tracked_run`. Off inside `ai_task` unless `ai_task(..., classify=True)`; `ai_interaction(classify=False)` turns it off for one interaction.
 - **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
-- **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
+- **Isolation and cost.** One extra small model call per answer, on your key. It is never tracked as an AI event or counted in the interaction. See the `classifier_cost_usd` property above.
 - **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
 - **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
 - **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
@@ -309,7 +311,8 @@ track_classification(
 
 ## `ai_interaction_scored`
 
-One per score of an answer: from `configure(evaluator=...)` after each successful answer, or from `track_score()` for scores from elsewhere (a human review, an offline judge).
+One event per score. `configure(evaluator=...)` scores successful answers. Use `track_score()`
+for other scores, such as human reviews or offline judges.
 
 ```json
 {
@@ -400,8 +403,6 @@ rudderstack.ai.configure(
 ```
 
 A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`, `when`). `args` is what the model passed (decoded JSON), `result` what the tool returned or your app sent back to the model, `None` when unseen. Each call sends its event once, when its result is known or when the interaction ends (`tool_status: unknown`). Wrap the whole tool loop in one `ai_interaction` to get results. Names starting with `ai_` or `mcp_` are reserved; a malformed rule raises at `configure()`.
-
-Events you name in `configure(event_rules=...)`. Each call of a named tool sends its event once: when its result or outcome is known, else when the interaction ends.
 
 `args` is the call's arguments as the integration saw them (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
 
@@ -494,7 +495,7 @@ See [Pauses and resumes](api.md#pauses-and-resumes) and the [shared contract](..
 
 ### Cloud model IDs and pricing
 
-No prices ship with the SDK, and cloud providers name models their own way. A registered base-model price also covers:
+A registered base-model price also covers:
 
 - Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `in.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
 - Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
@@ -533,7 +534,8 @@ Provider rate limits remain `error_type="rate_limit"`.
 
 ## Credits
 
-Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata. Credit/pricing hooks run outside SDK bookkeeping locks.
+Credits retries use the newest retained call usage and metadata when a hook re-enters and matches a twin. Published credits match that usage and metadata.
+See [callback safety](api.md#callback-safety).
 
 `configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
 nonnegative amount or `None`. It runs after USD pricing for successful calls with known usage.

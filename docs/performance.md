@@ -1,6 +1,8 @@
 # Performance and limits
 
-What `rudderstack-ai` costs your app, and the limits that keep it bounded. The SDK does its work in your process, next to each model call and MCP request. A model call takes hundreds of milliseconds to seconds, while the SDK adds tenths of a millisecond: well under 1% of the call. Content capture costs more, a few milliseconds per interaction (see below).
+The SDK runs in your process alongside model calls and MCP requests. It adds tenths of a
+millisecond to a model call lasting hundreds of milliseconds to seconds, well under 1%.
+Content capture adds a few milliseconds per interaction.
 
 - [Overhead](#overhead)
 - [How it is measured](#how-it-is-measured)
@@ -22,7 +24,7 @@ The overhead is the median (p50) of the same call with and without the SDK. "CI"
 | `emit_spans`, added per streamed chunk | ≤ +7 µs | +2.8 µs | +2.2 µs |
 | `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | ≤ 10 ms | 3.7 ms | 2.5 ms |
 
-Masking captured text is the slowest step: each of 19 built-in rules is a regular-expression pass over the whole string.
+Masking captured text is the slowest step.
 
 These figures include CPython's own cost of running the SDK; the provider and MCP SDKs' cost is in both sides and cancels out. The budget is a published target, not a CI gate. One figure is gated: each scenario's extra peak memory per call, which repeats exactly from run to run (11.5 KB for an interaction with one wrapped call, 2.2 KB for an MCP call, 31 KB with content capture), must stay within `tests/bench/memory_budget.json`, set at the measurement plus 25%.
 
@@ -30,7 +32,9 @@ These figures include CPython's own cost of running the SDK; the provider and MC
 
 Install the benchmark and load dependencies: `uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai`.
 
-`uv run --no-sync pytest -m bench tests/bench` runs each scenario against an OpenAI endpoint behind httpx's `MockTransport` and an MCP server reached in memory, so no network time is counted, with a RudderStack client that drops every event, so the numbers are the SDK's own work. Batches with and without the SDK alternate, each after a full collection, so drift on a shared machine hits both.
+`uv run --no-sync pytest -m bench tests/bench` uses a mocked OpenAI endpoint, an in-memory
+MCP server and a RudderStack client that drops events. Measurements exclude network time.
+Batches with and without the SDK alternate after full garbage collections to reduce drift.
 
 | Scenario | What runs |
 | --- | --- |

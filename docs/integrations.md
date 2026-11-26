@@ -1,6 +1,6 @@
 # Integrations
 
-What each integration tracks, and its edge cases.
+Tracking behavior and limits by integration.
 
 ## Structured output
 
@@ -25,7 +25,7 @@ client = wrap_openai(AsyncOpenAI())
 - Tokens: `cached_tokens` is `cached_input_tokens`; `reasoning_tokens` (Chat `completion_tokens_details`, Responses `output_tokens_details`) is `reasoning_tokens`.
 - `service_tier` from the response (`default`, `auto` and `standard_only` are `standard`, `priority` is `fast`, `batch` and `flex` as sent, anything else `other`), and Responses hosted tools billed per call (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call`) as `server_tool_call_count`.
 - Tools: function, custom and hosted calls count (with `n > 1`, from every choice). OpenAI tool results carry no error flag; top-level `successful: false` counts as a failed call (`api_error`), while other outputs retain an unknown outcome; see [Tool output failures](#tool-output-failures). Responses `mcp` tool calls carry their `server_label` as `mcp_server`, but get no RudderStack `_meta`: OpenAI's servers make them.
-- The wrapper is a proxy and never modifies the client: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` (or `client.unwrapped`) to code that checks the class.
+- The wrapper leaves the client unchanged. `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` or `client.unwrapped` to code that checks its class.
 - Gateways: a gateway's own cost wins over a registered price: `usage.cost` (OpenRouter, a LiteLLM proxy's streamed usage), then the LiteLLM proxy's `x-litellm-response-cost` header (`str(float)`, scientific notation too). A blank or invalid value falls back to the registered price. A LiteLLM proxy rewrites the body's `model` to the alias you asked for: the `x-litellm-model-name` header names the deployment that served it, and becomes `model`. With `provider="openrouter"` or `"litellm"`, a call with a vendor-prefixed model (`openai/gpt-4o`) is reported under that vendor (`openai`), with the full name in `model`; `requested_model` is added when a router or fallback served another model (not for a dated version of the same one). OpenRouter's final streamed chunk (usage plus one empty choice repeating `finish_reason`) is counted once.
 
 ## CrewAI
@@ -61,9 +61,9 @@ with ai_interaction(user_id="user_42"):
         flush()  # waits only for SDK recording; preserves the run's outcome
 ```
 
-`flush()` waits up to one second for SDK event recording in the current interaction (or all SDK recording when called outside an interaction). It never waits for application handlers. Events are recorded synchronously at emission, so completed direct runs normally have no pending SDK work. Concurrent emitters are tracked with a per-interaction counter. The return value reports whether SDK recording completed; a timeout never changes the run's outcome, and tracking errors never raise into the caller. Only timing and pairing metadata is bounded by the SDK's configured map limit.
+`flush()` waits up to one second for SDK event recording in the current interaction (or all SDK recording when called outside an interaction). It never waits for application handlers. Events are recorded synchronously at emission, so completed direct runs normally have no pending SDK work. The return value reports whether SDK recording completed; a timeout never changes the run's outcome, and tracking errors never raise into the caller. Only timing and pairing metadata is bounded by the SDK's configured map limit.
 
-CrewAI 1.15.39 already drains its bus before emitting `CrewKickoffCompletedEvent`. The kickoff wrappers add no bus-wide wait: they wait only for SDK recording, using a worker thread for async kickoffs. An application completion handler may keep running after kickoff returns. A successful kickoff records success and, with capture enabled, takes the final answer text from the kickoff return value (including after-kickoff callbacks). A raised kickoff retains the exception's outcome mapping. SDK wait timeouts never mark a successful kickoff cancelled.
+Kickoffs wait only for SDK recording. An application completion handler may keep running after kickoff returns. A successful kickoff records success and, with capture enabled, takes the final answer text from the kickoff return value (including after-kickoff callbacks). A raised kickoff retains the exception's outcome mapping. SDK wait timeouts never mark a successful kickoff cancelled.
 
 ## LiteLLM
 
@@ -124,7 +124,7 @@ Tool callbacks were also verified on Anthropic `claude-haiku-4-5`: ReAct recorde
 - Native function requests already counted by LiteLLM join to a uniquely identified pending request of the same tool in that interaction (argument matching and ambiguous cases are described below). Callback IDs are execution IDs, independent of `ToolCalls.ToolCall.id`. Execute native calls with a mapping of names to `dspy.Tool` objects (`call.execute({tool.name: tool})`); DSPy's list form unwraps the function and bypasses tool callbacks, as do bare Python functions.
 - Tool arguments and results reach declared tool event rules only with `capture_content=True`, through the shared masking pipeline. Set `tool_breakdown=True` for counts, outcomes and measured duration without content.
 - Run programs inside `ai_interaction`; tool callbacks outside an interaction record nothing and never open one. Sync calls, `acall` and `dspy.asyncify` use the execution context (`asyncify` copies context variables through AnyIO). DSPy's `ParallelExecutor` copies DSPy settings and callback ancestry, but does not copy the SDK interaction context: open/activate an interaction in each worker, or explicitly propagate a separate `contextvars.copy_context()` per submission. Callback ancestry is never used to borrow another thread's interaction.
-- Repeated instrumentation is a no-op; `uninstrument_dspy()` removes only this integration's callback and disables copies in worker settings. Call both from the DSPy settings owner thread/task. Global registration reads DSPy's main config. DSPy 3.4.1 and 3.5.0 replace callbacks inside `dspy.context(callbacks=...)`; instrumentation appends its callback at the `Settings.get` dispatch boundary, preserving the application's override. Uninstrumentation restores that method and removes only our global callback.
+- Repeated instrumentation is a no-op; `uninstrument_dspy()` removes only this integration's callback and disables copies in worker settings. Call both from the DSPy settings owner thread/task. Global registration uses DSPy's main config. On DSPy 3.4.1 and 3.5.0, instrumentation preserves application overrides in `dspy.context(callbacks=...)`. Uninstrumentation restores the patched method and removes only our global callback.
 
 `dspy.Tool.from_langchain()` executions are owned by the LangChain integration when `RudderStackCallbackHandler` is installed on the underlying tool (a list or callback manager) or inherited through Runnable config. DSPy records them when that handler is absent. This preserves LangChain's original exception category and counts each execution once.
 
@@ -156,8 +156,6 @@ from rudderstack.ai.google_genai import wrap_google_genai
 client = wrap_google_genai(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 vertex = wrap_google_genai(genai.Client(vertexai=True, project="my-project", location="us-central1"))
 ```
-
-Provider `gcp.gemini` for the Gemini API, `gcp.vertex_ai` for a Vertex AI client (`provider=` overrides it); the two are [priced separately](events.md#cloud-model-ids-and-pricing). Thinking tokens (`thoughts_token_count`) are output tokens and `reasoning_tokens`. `embed_content` and other methods pass through untracked ([details](integrations.md#google-gen-ai-gemini-and-vertex-ai)).
 
 `wrap_google_genai(client, *, analytics=None, provider=None)`. Tracks `models.generate_content`, `models.generate_content_stream` and the `send_message` / `send_message_stream` of chats from `chats.create`, sync and async (`client.aio`), including parallel function calls and automatic function calling. Provider is `gcp.gemini` for the Gemini API and `gcp.vertex_ai` for a Vertex AI client (`vertexai=True`), as in every other integration; `provider=` overrides it, used as given. The two are priced separately: register a price for each provider you call. A price registered for `google` still prices `gcp.gemini`, and one for `google.vertex` `gcp.vertex_ai` (a price for the exact provider wins). `model` is the response's `model_version`, else the requested model. Extra: `google-genai>=2.0.0,<3`.
 
@@ -209,7 +207,6 @@ result = graph.invoke(
 - Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
 - With a checkpointer, each `invoke` is one turn; resuming an interrupted graph (`Command(resume=...)`) opens a new interaction without a prompt event.
 - A graph that stops at `interrupt()` ends its answer with `response_status: paused` and `pause_reason: human_input` (inside `ai_interaction` too, unless a later call answers it), so nothing is left open while it waits, even across processes. To report the resume as the same turn, pass the same `interaction_id` in the metadata of both runs, for example one derived from the `thread_id`; `Send` branches and subgraphs stay in that interaction. See [examples/langgraph-checkpoint](../examples/langgraph-checkpoint).
-- With spans off, a wrapped OpenAI or Anthropic client called directly from a graph node cannot see the handler's interaction. Wrap the run in `ai_interaction` to join them (that also turns on classification, which handler-opened interactions skip).
 
 `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)`: `emit_prompt` sends `ai_user_prompt_created` for interactions the handler opens, `trigger` is theirs (`"system"` for background agents), `agent_name` is the default `agent_name`. Pass it in the run's `config`, not to a model's constructor: a handler that sees only model runs makes each model call its own answer, and logs a warning once. Extra: `langchain-core>=1.2.0,<2`.
 
@@ -292,7 +289,7 @@ Python starts the run only on the first read, so a stream closed before its firs
 | Name | Signature |
 | --- | --- |
 | `rudderstack.ai.openai_agents.RudderStackAgentsTraceProcessor` | `RudderStackAgentsTraceProcessor()`: that trace processor; needs Agents SDK tracing on (the default) |
-| `rudderstack.ai.openai_agents.rudderstack_mcp_tool_meta` | `rudderstack_mcp_tool_meta(resolver=None)`: an MCP server `tool_meta_resolver` adding to `tools/call` `_meta` inside a tracked run: `com.rudderstack/interaction_id`; `com.rudderstack/trace_id` when the run has a `trace_id`; the active span's `traceparent` only when a `link_trace_id=True` span processor linked that `trace_id` and the span is in that trace. Keys from your own `resolver` (sync or async) win |
+| `rudderstack.ai.openai_agents.rudderstack_mcp_tool_meta` | `rudderstack_mcp_tool_meta(resolver=None)`: MCP `tool_meta_resolver`; see [joining the calling agent](mcp.md#joining-the-calling-agent) for keys, trace conditions and resolver precedence. |
 | `rudderstack.ai.openai_agents.RudderStackRunHooks` | `RudderStackRunHooks(interaction, *, provider="openai", hooks=None)`: the run hooks the helpers install |
 
 ```python
@@ -313,14 +310,14 @@ async for event in stream.stream_events():
 
 - **Per-call content:** with `emit_llm_calls` and `capture_content`, a call's `input_messages` come from the `on_llm_start` hook, so they are also sent with Agents SDK sensitive trace data off.
 - **Model calls:** each model response is one call, attributed to the agent that made it, with the agent's configured model name, input, output, reasoning and cached tokens and the response ID; a response `wrap_openai` already recorded is counted once and gains the agent name. `finish_reason` follows the Responses status: `stop` when completed, `length` for an `incomplete` item (unless it names another reason, such as `content_filter`); a `failed` response is a failed call (`api_error`).
-- **Token limit:** a Responses run cut off at the output-token limit (the Agents SDK raises `ModelBehaviorError`) is `incomplete` with `error_type: length`, and its last call keeps its usage with `finish_reason: length`. The response is read from the raising frame, best effort, when one model call is in flight.
+- **Token limit:** a Responses run cut off at the output-token limit (the Agents SDK raises `ModelBehaviorError`) is `incomplete` with `error_type: length`, and its last call keeps its usage with `finish_reason: length`. Recovery is best effort and requires one model call in flight.
 - **Failed responses before 0.22.0:** in a non-streamed run, openai-agents before 0.22.0 returns a failed or incomplete Responses response without raising and without its status, so the call is reported as a success, unpriced, though it keeps its usage. Streamed runs and later versions raise, and the call fails with its usage.
 - **Chat Completions limit:** the Python Agents SDK drops a Chat Completions `finish_reason` (a completion cut off at the token limit is a `success` with `finish_reason: stop`) and reports a missing reasoning count as `0`.
 - **Tools:** function tools, hosted tools (`web_search`) and handoffs (`transfer_to_<agent>`) are tool calls. A local function tool also reports its duration and outcome; the default failure output ("An error occurred while running the tool.") counts as a failure. A tool from an agent's `mcp_servers` carries that server's name, as the Agents SDK reports it on the tool's function span (`mcp_data.server`), as `mcp_server` in `tool_breakdown`; with Agents SDK tracing off it has none. Hosted tools billed per call (web search, file search...) are `server_tool_call_count`. Hosted tools and handoffs have no known outcome.
 - **Agents used as tools:** the nested run's model calls are recorded from Agents SDK trace spans (on by default; `RunConfig(tracing_disabled=True)` or `OPENAI_AGENTS_DISABLE_TRACING` leave only the top-level calls). The nested run's own tools are not tracked. If you replace processors with `set_trace_processors`, include `register_openai_agents_tracing()`'s. Nested calls are attributed to the nested agent, with the provider-reported model. The helpers register the trace processor once and leave exporters alone.
 - **Statuses:** a run that stops for tool approval (`RunResult.interruptions`) ends as `paused` with `pause_reason: approval`; resume it with the same `interaction_id`. `MaxTurnsExceeded` is `incomplete` with `error_type: max_turns`; a guardrail tripwire (input, output or tool) is `error` with `guardrail_trip`. A provider error fails the call in flight and the run; calls before it keep their usage.
 - **Conversation:** `tracking["conversation_id"]`, then the Runner's `conversation_id`, then the session's ID, then a generated ID.
-- **MCP `_meta`.** Pass `tool_meta_resolver=rudderstack_mcp_tool_meta()` to an `MCPServerStdio` / `MCPServerStreamableHttp` / `MCPServerSse`: each `tools/call` made inside a tracked run carries `com.rudderstack/interaction_id`, the run's `trace_id` as `com.rudderstack/trace_id` when it has one (set by you or linked from spans), and the active span's W3C `traceparent` only when a `link_trace_id=True` span processor linked that `trace_id` and the span is in that trace (without a `trace_id`, neither is sent; [details](mcp.md#joining-the-calling-agent)), so an MCP server instrumented with the spec joins its `mcp_tool_called` events to this answer. Your own resolver (sync or async) goes in as its argument; its keys win. The server uses the two IDs only when each is a UUID or 32 hex digits: the SDK's own interaction IDs are UUIDs, so an `interaction_id=` or `trace_id=` you set yourself needs one of those shapes to keep the join. Hosted MCP tools get no `_meta`: OpenAI's servers make those calls.
+- **MCP `_meta`.** Pass `tool_meta_resolver=rudderstack_mcp_tool_meta()` to `MCPServerStdio`, `MCPServerStreamableHttp` or `MCPServerSse` to join server `mcp_tool_called` events to the answer. See [joining the calling agent](mcp.md#joining-the-calling-agent) for keys, trace conditions, ID formats and custom resolvers. Hosted MCP tools get no `_meta`: OpenAI's servers make those calls.
 
 - **Streaming:** the interaction ends when `stream_events()` finishes or fails, or when you stop consuming it or call `cancel()` (`cancelled`).
 - **Classification:** interactions these helpers open are not classified unless you pass `classify=True` in `tracking`.
@@ -345,7 +342,7 @@ String `"false"`, arrays, missing keys, true, nested `successful: false` and non
 | Direct tools: `composio.tools.get(user_id, toolkits=[...])` | Each app tool under its own slug (`GITHUB_CREATE_ISSUE`) |
 | The session's MCP URL through the OpenAI Agents SDK `MCPServerStreamableHttp` | The meta-tools, with `mcp_server` set to the name you gave the server |
 
-- To see which app tools ran, and which of them failed, give the agent direct tools. Inside `COMPOSIO_MULTI_EXECUTE_TOOL`, each app tool's result, failure included, is part of the meta-tool's output, which `tool_breakdown` does not read.
+- Give the agent direct tools to see app calls and failures. Inside `COMPOSIO_MULTI_EXECUTE_TOOL`, each app tool's result, failure included, is part of the meta-tool's output, which `tool_breakdown` does not read.
 - A direct tool that fails (no connected account, an API error) counts as a failed call (`api_error`) when the provider throws or returns top-level `successful: false`; see [Tool output failures](#tool-output-failures). Composio's Python OpenAI Agents provider catches tool exceptions and returns that failure object, which now counts as `api_error`.
 - Composio's MCP server sends no RudderStack MCP events, so there is nothing to join on the server side.
 
@@ -379,16 +376,9 @@ async def chat(body: ChatRequest) -> StreamingResponse:
 
 `bind()` works with sync and async generators, so Django's `StreamingHttpResponse` and Flask's `Response(stream_with_context(...))` take the bound generator the same way. The interaction ends when the stream ends; a client that disconnects ends it as `cancelled`. A bound stream that is never consumed never sends its answer.
 
-Framework tracing is opt-in with `emit_spans`. LangChain follows `parent_run_id`
-(including retrievers), OpenAI Agents follows `parent_id`, and Claude subagents
-follow `parent_tool_use_id`, including background Tasks across query turns.
-Wrapped model clients join integration model spans instead of emitting duplicates.
-Manual spans inherit the active run and its interaction. Inputs, outputs, tool
-payloads and documents require `capture_content`. See [tracing](tracing.md) for
-parent context, deduplication and observation limits.
-
-Python supports LangChain, OpenAI Agents SDK and Claude Agent SDK.
-LangGraph and Deep Agents are covered through LangChain.
+See [framework integration spans](tracing.md#framework-integration-spans) for tracing,
+parent context, deduplication, capture policy and observation limits, and
+[compatibility](#compatibility) for supported frameworks.
 
 ## Other frameworks
 
@@ -415,7 +405,8 @@ For frameworks with their own lifecycle hooks, `start_interaction()` creates an 
 - **OpenRouter**: `wrap_openai(OpenAI(base_url="https://openrouter.ai/api/v1"), provider="openrouter")`. Its `usage.cost` is the call's cost ([example](../examples/openrouter-quickstart)).
 - **LiteLLM proxy**: `wrap_openai(OpenAI(base_url="http://localhost:4000/v1"), provider="litellm")`. The served deployment comes from the `x-litellm-model-name` header (the body's `model` is the alias you asked for), the cost from `usage.cost` or `x-litellm-response-cost` ([example](../examples/litellm-proxy)).
 
-A gateway's call is reported under the served model's vendor (`openai/gpt-4o` → `openai`, full name in `model`). When a router or fallback served another model than the one asked for, `requested_model` (on `usage_breakdown` entries and `ai_llm_response_received`) holds the requested one; a dated version of the same model is not another model. Cost: the gateway's reported cost, then your registered price ([Cloud model IDs and pricing](events.md#cloud-model-ids-and-pricing)), otherwise none. Details: [docs/integrations.md](integrations.md#openai).
+See [OpenAI gateway behavior](#openai) for served and requested model names, and
+[Cost](events.md#cost) for pricing precedence.
 
 ## Compatibility
 
@@ -446,7 +437,7 @@ LangGraph and Deep Agents are covered through LangChain.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
 - openai-agents before 0.22.0 returns a failed or incomplete Responses response in a non-streamed run without raising and without its status: the call is reported as a success, unpriced, though it keeps its usage.
 - claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
-- The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
+- A future SDK may change `.stream()` helpers so calls still work but go untracked.
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](mcp.md#limits)).
 - Python's own SDKs: the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them; the OpenAI Agents SDK for Python drops a Chat Completions `finish_reason` (a completion cut off at the token limit is a `success` with `finish_reason: stop`) and reports a missing reasoning count as `0`.
 - Python supports the LiteLLM SDK integration, Django and Flask middleware, and `aflush()` next to synchronous `flush()`.

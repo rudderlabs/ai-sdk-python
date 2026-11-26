@@ -65,7 +65,7 @@ New in 0.5.0: [MCP servers](mcp.md#setup), [scores](events.md#ai_interaction_sco
 
 ## Upgrading from 0.2.0
 
-No API was removed. Behaviour changes:
+No API removals. Behaviour changes:
 
 - **Masking is on.** Captured `prompt_text`, `response_text` and `feedback_text` (and captured span content in `ai_otel_span`) arrive masked. `configure(redact=False)` restores the 0.2.0 output.
 - **Price matching is stricter.** A registered name prices only that model and its dated or versioned variants, no longer any model it is a prefix of. Register each model family you use (`gpt-4o-mini` separately from `gpt-4o`).
@@ -80,4 +80,4 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 
 ## Model-name filters
 
-This changes exact model values in `primary_model`, per-call `model` and `usage_breakdown[].model` across integrations. Claude IDs are lowercased and repeatedly stripped of cloud profile and Anthropic vendor prefixes, Bedrock versions, Vertex `@` suffixes and eight-digit date stamps. `-latest` and other aliases remain distinct. Update exact-value filters and dashboard joins to the canonical family name (for example, `us.anthropic.claude-opus-5` → `claude-opus-5`), and combine historical deployment-specific groups when comparing totals. Other providers' IDs remain unchanged; pricing and credit hooks receive the raw ID.
+Exact model values change in `primary_model`, per-call `model` and `usage_breakdown[].model` across integrations. Claude IDs are lowercased and repeatedly stripped of cloud profile and Anthropic vendor prefixes, Bedrock versions, Vertex `@` suffixes and eight-digit date stamps. `-latest` and other aliases remain distinct. Update exact-value filters and dashboard joins to the canonical family name (for example, `us.anthropic.claude-opus-5` → `claude-opus-5`), and combine historical deployment-specific groups when comparing totals. Other providers' IDs remain unchanged; pricing and credit hooks receive the raw ID.

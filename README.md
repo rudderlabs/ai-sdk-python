@@ -8,8 +8,7 @@ Product analytics for the AI features of a Python backend. `rudderstack-ai` obse
 your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM,
 LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the
 standard [AI events (spec v0.4)](spec/ai-events-v0.4.schema.json) through the
-RudderStack client your app already uses. Events are pinned by the shared fixtures in
-[`spec/fixtures`](spec/fixtures).
+RudderStack client your app already uses.
 
 ```text
 your request handler ── ai_interaction ── wrapped client / LangChain handler / tracked_query
@@ -17,9 +16,8 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
                               └─ your rudder-sdk-python client ─▶ RudderStack ─▶ warehouse, destinations, audiences
 ```
 
-Server-side only. Events land next to your other product events, keyed to the same `userId`,
-so you can build funnels, retention and audiences ("users whose refund questions went
-unresolved").
+Server-side only. Events land alongside your product events with the same `userId`
+for funnels, retention and audiences ("users whose refund questions went unresolved").
 
 ## Install
 
@@ -30,9 +28,9 @@ compatibility](docs/integrations.md#installation-extras)).
 pip install "rudderstack-ai[openai]==0.15.0"  # or: uv add "rudderstack-ai[openai]==0.15.0"
 ```
 
-The package has no dependencies of its own. It sends events through your
+No dependencies of its own. Events use your
 [`rudder-sdk-python`](https://github.com/rudderlabs/rudder-sdk-python) client
-(`rudderstack.analytics`) and never creates one.
+(`rudderstack.analytics`). The package never creates one.
 
 ## Quickstart
 
@@ -101,10 +99,9 @@ Use one integration per call path.
 | [Performance](docs/performance.md) | Overhead, benchmarks, load, delivery and memory limits |
 | [Examples](examples/README.md) | Runnable apps and test commands |
 
-[`examples/`](examples/README.md) has a runnable app per integration, a background
-agent, three tracing apps and a full-stack chat app (FastAPI, Anthropic and the
-RudderStack JavaScript SDK). Each runs against the real APIs with your keys, or offline
-against the bundled mock server.
+[`examples/`](examples/README.md) includes an app per integration, a background agent,
+three tracing apps and a full-stack chat app using FastAPI, Anthropic and the
+RudderStack JavaScript SDK. Run with your API keys or offline with the bundled mock server.
 
 ## Compatibility
 

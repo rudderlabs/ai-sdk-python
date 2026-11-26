@@ -1,6 +1,7 @@
 # API reference
 
-Public names only. Every function and class has a docstring with the details; the package ships type hints (`py.typed`). Arguments shown without a default are required; keyword-only arguments follow `*`.
+Public API. Functions and classes have detailed docstrings and type hints (`py.typed`).
+Arguments without a default are required. Keyword-only arguments follow `*`.
 
 ## `rudderstack.ai`
 
@@ -80,7 +81,7 @@ Context-window overflow maps to the open `error_type` value `context_limit`.
 
 Since v0.4. `interaction.pause(reason="approval")` emits a paused segment and returns a JSON-ready snapshot. `interaction.resume()` continues in process; model/tool calls recorded while paused also resume it. `end(status="paused", pause_reason="approval")` remains resumable and returns the emitted properties. Final ends are idempotent.
 
-`pause()` called from the same interaction's SDK callback on the same thread and asyncio task returns `None` and reports `pause_refused` with `reason: in_callback` to `on_error` (one warning without it). Credits/retries, analytics track, redactors, content getters/serializers, and event rules are covered. The interaction is unchanged and credits are kept; pause never raises. `on_error`, application/task code, and callbacks for other interactions may pause normally. Another thread waits on a condition for pricing, including retries/capture, for an internal 5 s bound; expiry refuses with `reason: pricing_in_flight`, leaving late credits in the open segment. Hooks are synchronous and there is no async pause API: an event-loop thread that would wait refuses immediately with `pricing_in_flight` so other tasks can progress.
+`pause()` called from the same interaction's SDK callback on the same thread and asyncio task returns `None` and reports `pause_refused` with `reason: in_callback` to `on_error` (one warning without it). Credits/retries, analytics track, redactors, content getters/serializers, and event rules are covered. The interaction is unchanged and credits are kept; pause never raises. `on_error`, application/task code, and callbacks for other interactions may pause normally. Another thread waits up to 5 s for pricing, including retries and capture. Expiry refuses with `reason: pricing_in_flight`, leaving late credits in the open segment. Hooks are synchronous. There is no async pause API. An event-loop thread that would wait refuses immediately with `pricing_in_flight`.
 
 Persist the snapshot with the job state and pass `resume=` to `ai_task`, `ai_interaction` or `start_interaction` after a worker restart:
 
@@ -91,9 +92,9 @@ with ai_task("refund-approval", trigger_source="queue", resume=db.load(job_id)) 
         db.save(job_id, task.pause(reason="approval"))
 ```
 
-The same IDs and identity continue, without another prompt or task-started event. Each response counts only its segment's calls, tokens and cost; the final response adds `pause_count` and `total_paused_ms`. Returning normally leaves a paused run paused; errors still finalize it. Paused runs outlive TTL and shutdown. A call counted before a pause and reported again after the resume (a manual `record_call`, a late span) is deduplicated only when both reports carry the same response ID; otherwise it counts again, so counting is not exactly-once across a pause. `configure(emit_task_started=True)` sends `ai_task_started` before a new task's work, off by default.
+IDs and identity continue without another prompt or task-started event. Each response counts only its segment's calls, tokens and cost. The final response adds `pause_count` and `total_paused_ms`. Normal returns leave a paused run paused. Errors finalize it. Paused runs outlive TTL and shutdown. A call reported before and after a pause (manual `record_call` or a late span) counts once only if both reports have the same response ID. Otherwise it counts again. Counting across pauses is not exactly-once. See [task-started events](events.md#paused-segments-and-ai_task_started).
 
-A tool call the pause waits on, such as one awaiting approval, counts in the segment that runs it. It waits when it has a tool-call ID, no outcome yet, and its agent made no model call after it (a tool without its own `agent_name` belongs to the agent of the model call recorded before it). The paused answer leaves it out of `tool_call_count` and `tool_breakdown` and sends no declared tool event for it; the snapshot carries it. When its execution or `record_tool_result()` is recorded after the resume, it counts once with its real outcome and its declared event is sent once; still unresolved at the final end, it counts there as `unknown`. A run that never resumes, or that ends while still paused, never counts it: `end()` while paused leaves it out and sends no event for it, while one whose outcome was recorded while paused counts in the final segment. Two costs: after a JSON restore, `event_rules` `when` and `properties` see the tool's arguments only if the execution record repeats them, because snapshots carry no arguments or results; and an app that only uses provider wrappers (it never records tool results) and pauses after tools ran but before the next model call sees those tools counted only in the resumed answer, or never if the run is not resumed.
+A pending tool counts in the segment that runs it. A pause waits on it if it has a tool-call ID, no outcome, and no later model call by its agent. Without `agent_name`, the tool belongs to the preceding model call's agent. The snapshot carries it. The paused answer omits it from `tool_call_count`, `tool_breakdown` and declared tool events. Execution or `record_tool_result()` after resume counts it and sends its declared event once, with the real outcome. If still unresolved at final end, it counts there as `unknown`. A run that never resumes or ends while paused never counts it or sends its event. An outcome recorded while paused counts in the final segment. After a JSON restore, `event_rules` `when` and `properties` see tool arguments only if the execution record repeats them. Snapshots carry no arguments or results. If you use only provider wrappers and never record tool results, pausing after tools run but before the next model call counts those tools only in the resumed answer. They never count if the run never resumes.
 
 See [Sampling](events.md#sampling) for paused segments and restored workers.
 
@@ -101,10 +102,8 @@ Snapshot outcome hints prefer canonical keys even when their value is null; lega
 
 Snapshots contain metadata, never content or clients. Configure resumed workers separately and serialize approval deliveries per job. See the shared [snapshot contract](../spec/PAUSE-RESUME.md) and [approval-loop example](../examples/approval-loop).
 
-`classify_error` uses the same classifier as recorded interaction errors, follows causes and
-retry wrappers, and distinguishes provider failures from application failures. The shared
-Shared case table, [classify-errors-v0.1.json](../spec/fixtures/classify-errors-v0.1.json),
-is covered through the public API in `tests/test_classify_error.py`:
+`classify_error` matches recorded interaction errors, follows causes and retry wrappers,
+and distinguishes provider from application failures:
 
 | Error signal | `error_type` |
 | --- | --- |
@@ -125,9 +124,9 @@ A generic `status="error", error_type="app_error"` passed to `Interaction.end` o
 
 ## Interaction lifecycle
 
-Use one integration per call path. Everything inside one `ai_interaction` becomes one answer, and a call reported by two integrations (a wrapped client used by LangChain, a wrapper plus a tracing span) is counted once.
-
-Rules that apply to every chat app:
+Everything inside one `ai_interaction` becomes one answer. A call reported by two integrations
+(a wrapped client used by LangChain, a wrapper plus a tracing span) counts once.
+See [integration selection](../README.md#integrations).
 
 - **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. A one-shot feature with no thread (a Generate button, a suggested fix) sets `one_shot=True`: without an explicit or context conversation ID, `conversation_id` is the interaction's ID. The default still mints a separate conversation ID. Resending the history on every turn is fine: usage is counted per model call, not from the history.
 - **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](integrations.md#streaming-from-a-route-handler)).
@@ -179,11 +178,11 @@ with ai_context(account_id=workspace.id):
         run.set_outcome("resolved")
 ```
 
-It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, sync or async; each call is its own run).
+Use `with`, `async with` or `@ai_task("nightly-digest")` on a sync or async function. Each call is its own run.
 
 - **Actor vs beneficiary.** The actor is the system: `userId` stays unset (`anonymousId: ai_system`), and the request's identity and cookies are never used, so machine activity never counts as a person's. Put the customer in `account_id` and the person the work is for in `on_behalf_of`. For multi-tenant bots and cron jobs, also pass a stable workspace-specific `anonymous_id` and explicit `conversation_id`; otherwise the shared `ai_system` ID merges unrelated machine traffic in identity-based analytics. Spans inside a task never carry the person's identity either.
 - **Chaining.** Inside another interaction or task, a task is chained to it: `parent_interaction_id` and `conversation_id` are the current interaction's, and `trigger_source` defaults to `agent`. Pass `parent_interaction_id="..."` to link a run started elsewhere (e.g. from a queue message), or `None` to start a new chain.
-- **Flush.** A task that is not chained to a running interaction flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
+- **Flush.** A task not chained to a running interaction flushes on exit. `async with` awaits it. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
 - **Classification** is off for tasks; `ai_task(..., classify=True)` turns it on, and the task waits for the label before flushing (inside an event loop, use `async with` for that).
 
 ## Serverless and workers
@@ -228,7 +227,7 @@ See [limits](#functions-and-types), [delivery](performance.md#delivery) and [ove
 
 | Option | Default | |
 | --- | --- | --- |
-| `analytics` | none | Your RudderStack client (the `rudderstack.analytics` module or a `Client`). A client passed to an interaction, `ai_context` or integration wins. |
+| `analytics` | none | Your RudderStack client (the `rudderstack.analytics` module or a `Client`). An interaction, `ai_context` or integration client wins. |
 | `prices` | none | USD per 1M tokens (`{"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60}}`), merged into the registry. Your rates; none ship with the package. |
 | `capture_content` | `False` | Send prompt, response and feedback text (masked); or per kind, see [Content capture](privacy.md#capture-policy). |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` per model call. |
@@ -283,23 +282,12 @@ Clients are wrapped, not patched (except LiteLLM, whose module functions are pat
 
 ## Callback safety
 
-Interaction state publication must finish before application code runs. Pausing keeps its
-in-progress guard active through finalization, redaction, tool events and delivery. Calls
-accepted during finalization belong to the closing segment; calls accepted during delivery
-belong to the next segment. Each accepted call is emitted and counted once.
+Calls accepted during pause finalization belong to the closing segment. Calls accepted
+during delivery belong to the next segment. Each accepted call is emitted and counted once.
 
 See [Pauses and resumes](#pauses-and-resumes) for response-ID-dependent cross-pause deduplication.
 
-| Callback family | Python |
-| --- | --- |
-| Error handlers | Notice detached under `_lock`, reported outside it |
-| Redactors | Prompt/response masking outside `_lock` |
-| Adapter finalizers | Streams detached under `_lock`, finalized outside it |
-| Tool filters/properties | Fired flag set under `_lock`, hooks outside it |
-| Transport/delivery/flush | Prompt detached before `_send`; `track` and flush outside `_lock` |
-| Identity/trace/disconnect/error classification | Startup/request state or outside `_lock` |
-
-User hooks and analytics client methods run after the SDK releases its bookkeeping locks, so a callback can re-enter tracking from another thread or goroutine.
+User hooks and analytics client methods can re-enter tracking from another thread or goroutine.
 
 ### Middleware entry points
 
