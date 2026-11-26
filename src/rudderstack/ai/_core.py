@@ -4292,11 +4292,24 @@ class Interaction:
 
     def _retain_result_capture(self, call: _ToolCall, projection: Any) -> None:
         """The report's detached result and its size, kept on the call for a rule that runs later."""
-        from ._call_content import capture_properties, capture_value
+        from ._call_content import (
+            _Budget,
+            _Pass,
+            _uncut,
+            byte_free,
+            capture_properties,
+            capture_value,
+            unbounded,
+        )
 
         with self._sdk_scope():
-            detached = capture_value(projection)
-            _, size = capture_properties({}, detached, True)
+            capture, copied = _Pass(), _Budget()
+            detached = capture_value(projection, capture=capture, budget=copied)
+            # The size isn't captured content, so it is main's copy's, made without the budget once cut.
+            whole = (
+                byte_free(_uncut(capture, projection), unbounded()) if capture.cut or copied.cut else detached
+            )
+            _, size = capture_properties({}, whole, True)
         call.captured_result = (detached, size)
 
     @sdk_callback

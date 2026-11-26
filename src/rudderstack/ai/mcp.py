@@ -2543,7 +2543,7 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import _Budget, _Pass, byte_free, null_values
+        from ._call_content import _Budget, _Pass, _uncut, byte_free, null_values, unbounded
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
@@ -2555,6 +2555,10 @@ class _Middleware:
             original = _mapping(_wire(result)) if v1 else _mapping(result)
             copied = _Budget()
             detached = _mapping(byte_free(resolved, copied))
+            cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
+            whole = _uncut(capture, result if shown is None else shown) if cut else resolved
+            # Signals and rule inputs aren't captured content: main's copy, made without the budget once cut.
+            view = _mapping(byte_free(whole, unbounded())) if cut else detached
         else:
             original = _mapping(result) if isinstance(result, Mapping) else vars(result)
             detached = {}
@@ -2570,7 +2574,7 @@ class _Middleware:
         if capture_result:
             # Measure before stripping; ordinary values retain base's exact sizing.
             size = _result_size(
-                _mapping(null_values(resolved))
+                _mapping(null_values(whole, unbounded()))
                 if capture.serialized
                 else original
                 if shown is None
@@ -2578,11 +2582,8 @@ class _Middleware:
             )
             props["result_size_bytes"] = size
             props["result_tokens_estimate"] = size // 4
-            # Once the budget cut the copy, read these signals from the whole result, as isError is.
-            cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
-            signals = (_mapping(shown) if shown is not None else original) if cut else detached
-            _put(props, "result_content_types", _content_types(signals))
-            props["result_paginated"] = _paginated(signals)
+            _put(props, "result_content_types", _content_types(view))
+            props["result_paginated"] = _paginated(view)
         stamp = self._stamp(completed)
         self._send("mcp_tool_called", req, props, timestamp=stamp)
         self._declared_event(
@@ -2592,7 +2593,7 @@ class _Middleware:
             _rule_result(original),
             capture=capture,
             capture_result=capture_result,
-            delivered=_rule_result(detached) if shown is not None else _SAME,
+            delivered=_rule_result(view) if shown is not None else _SAME,
             timestamp=stamp,
         )
 

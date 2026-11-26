@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import re
+import sys
 import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
@@ -158,6 +159,7 @@ class _Pass:
         self.budget = _Budget()
         self.sources: _Budget | None = None  # made when a root first projects
         self.nesting = 0
+        self.unbounded = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
@@ -169,7 +171,7 @@ class _Pass:
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
-            self.budget = _Budget()  # each root the report captures has its own
+            self.budget = _Budget(sys.maxsize) if self.unbounded else _Budget()  # each root has its own
             self.sources = None
             self.cut.clear()
         self.nesting += 1
@@ -194,7 +196,7 @@ class _Pass:
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
             if self.sources is None:
-                self.sources = _Budget(MAX_SOURCE_NODES)
+                self.sources = _Budget(sys.maxsize if self.unbounded else MAX_SOURCE_NODES)
             budget, self.budget = self.budget, self.sources
             try:
                 resolved = self.resolve(value.value, depth)
@@ -296,6 +298,24 @@ class _Pass:
             self.path.remove(key)
 
 
+def _uncut(capture: _Pass, value: Any) -> Any:
+    """``value`` resolved without the budget, as main did, for fields that aren't captured content.
+
+    The pass's memo and kept serializer outputs are reused, so this is a lookup when nothing was cut and
+    no app serializer runs twice.
+    """
+    capture.unbounded = True
+    try:
+        return capture.resolve(value)
+    finally:
+        capture.unbounded = False
+
+
+def unbounded() -> _Budget:
+    """A copy budget that never cuts: main's copy, for fields that aren't captured content."""
+    return _Budget(sys.maxsize)
+
+
 def release_call_capture(details: dict[str, Any]) -> None:
     """Drop a provider report's handoff memo, including references held by scope copies."""
     capture = details.pop("content_capture", None)
@@ -304,7 +324,11 @@ def release_call_capture(details: dict[str, Any]) -> None:
 
 
 def capture_value(
-    value: Any, project: Callable[[Any], Any] | None = None, *, capture: _Pass | None = None
+    value: Any,
+    project: Callable[[Any], Any] | None = None,
+    *,
+    capture: _Pass | None = None,
+    budget: _Budget | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     resolved = (capture or _Pass()).resolve(value)
@@ -312,7 +336,7 @@ def capture_value(
         return None
     if project is not None:
         resolved = project(resolved)
-    return byte_free(resolved)
+    return byte_free(resolved, budget)
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -356,6 +380,8 @@ def capture_properties(
     if stored_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, stored_result[0])
     resolved = capture.resolve(source) if has_result else None
+    # The size isn't captured content, so it is main's: of the whole value, resolved without the budget.
+    whole = _uncut(capture, source) if has_result and capture.cut else resolved
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
@@ -374,8 +400,7 @@ def capture_properties(
     size = None
     if has_result:
         try:
-            # A raw result is sized whole; a serialized one by its captured copy, within the budget.
-            measured = resolved if raw else null_values(resolved)
+            measured = resolved if raw else whole
             size = len(measured.encode("utf-8")) if isinstance(measured, str) else _json_size(measured)
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
@@ -798,11 +823,13 @@ def capture_call_content(
             logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
             return None
 
+    raw_messages, raw_text = input_messages, output_text
     input_messages, output_text, output_tool_calls = map(
         resolve, (input_messages, output_text, output_tool_calls)
     )
     if resolved_content is not None:
-        resolved_content(input_messages, output_text)
+        # Classifier and evaluator inputs aren't captured content: they get main's whole view.
+        resolved_content(*(_uncut(capture, v) for v in (raw_messages, raw_text)))
     if not store:
         return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none

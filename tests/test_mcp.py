@@ -2564,6 +2564,37 @@ async def test_tool_result_signals_after_an_over_budget_meta(local_analytics):
     assert event["result_content_types"] == ["text", "structured"] and event["result_paginated"] is True
 
 
+@pytest.mark.parametrize("version", ["2026-07-28", "legacy"])
+async def test_an_over_budget_result_keeps_its_size_and_rule_input(local_analytics, version):
+    # Only captured content is budgeted: the size and a rule's view of the result are the whole result's.
+    block = {"type": "text", "text": "x"}  # 3 values at each of 40,000 places; the budget keeps 100,000
+    seen = []
+
+    def when(args, result):
+        seen.append(len(result["rows"]))
+        return True
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[types.Tool(name="page", input_schema={"type": "object"})])
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(
+            {"content": [], "structuredContent": {"rows": [block] * 40_000}}
+        )
+
+    server = Server("budget-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        event_rules={"tools": {"page": {"event": "page_read", "when": when}}},
+    )
+    async with client(server, version) as c:
+        await c.call_tool("page", {})
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["result_size_bytes"] > 40_000 * 26  # every row, not the budgeted copy's 33,333
+    assert seen == [40_000]
+
+
 async def test_tool_error_result_after_an_over_budget_meta(local_analytics):
     # The status is read from the whole result, even when the captured copy is cut before isError.
     result = {

@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from ._call_content import _DATA_URI, byte_free
+from ._call_content import byte_free as strip_binary
+from ._call_content import unbounded
 
 if TYPE_CHECKING:
     from .tracing._types import Identity
@@ -113,40 +114,9 @@ def _string_list(value: object) -> list[str] | None:
     return None
 
 
-_SUMMARY_KEYS = (
-    "gen_ai.response.finish_reasons",
-    "gen_ai.response.finish_reason",
-    "gen_ai.provider.name",
-    "gen_ai.system",
-    "gen_ai.operation.name",
-    "gen_ai.request.model",
-    "gen_ai.response.model",
-    "gen_ai.usage.input_tokens",
-    "gen_ai.usage.prompt_tokens",
-    "gen_ai.usage.output_tokens",
-    "gen_ai.usage.completion_tokens",
-    "gen_ai.conversation.id",
-)
-
-
-def _plain_attribute(value: Any) -> Any:
-    """A primitive attribute as :func:`byte_free` would leave it, without a capture pass."""
-    if isinstance(value, str):
-        uri = _DATA_URI.match(value)
-        return f"data:{uri[1] or ''}" if uri else value
-    # A sequence or object is one captured value, walked within the budget and depth cap.
-    return value if value is None or isinstance(value, bool | int | float) else byte_free(value)
-
-
-def _read(span: Any, keys: tuple[str, ...]) -> dict[str, Any]:
-    """Just these attributes, read from the span itself: a large attribute elsewhere can't hide them."""
-    attributes = span.attributes or {}
-    return {k: _plain_attribute(attributes[k]) for k in keys if k in attributes}
-
-
 def gen_ai_summary(span: Any) -> JsonDict:
     """``properties.gen_ai`` from OpenTelemetry GenAI semantic-convention attributes."""
-    a = _read(span, _SUMMARY_KEYS)
+    a = strip_binary(span.attributes or {}, unbounded())
     finish_reasons = _string_list(a.get("gen_ai.response.finish_reasons"))
     if "gen_ai.response.finish_reasons" not in a:
         singular = as_string(a.get("gen_ai.response.finish_reason"))
@@ -197,7 +167,7 @@ def summary_properties(span: Any) -> JsonDict:
     session_id = span_or_resource_string(span, "session.id")
     if session_id:
         props["session_id"] = session_id
-    attributes = _read(span, (INTERACTION_ID_ATTRIBUTE, CONVERSATION_ID_ATTRIBUTE))
+    attributes = strip_binary(span.attributes or {}, unbounded())
     interaction_id = as_string(attributes.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id:
         props["interaction_id"] = interaction_id

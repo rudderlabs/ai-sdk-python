@@ -184,9 +184,9 @@ class SharedDump:
         return [[0] * 270] * 1000  # one list at 1,000 places: 271,001 values once expanded
 
 
-def test_a_serialized_result_is_sized_by_its_captured_copy() -> None:
-    capped = [[0] * 270] * 369  # the 100,000 values the budget keeps: the list and 369 full rows
-    assert capture_properties({}, SharedDump(), True)[1] == compact(capped)
+def test_a_serialized_result_is_sized_whole_as_without_the_budget() -> None:
+    # The size isn't captured content, so the budget never shortens it.
+    assert capture_properties({}, SharedDump(), True)[1] == compact([[0] * 270] * 1000)
     assert capture_properties({}, [[0] * 270] * 1000, True)[1] == compact([[0] * 270] * 1000)
 
 
@@ -255,6 +255,7 @@ def test_sibling_projections_share_one_source_budget(monkeypatch: pytest.MonkeyP
 
 
 def test_a_large_span_attribute_leaves_the_usage_summary_whole() -> None:
+    # The summary isn't captured content, so it reads the attributes whole, as without the budget.
     from types import SimpleNamespace
 
     from rudderstack.ai._span_event import gen_ai_summary
@@ -266,21 +267,6 @@ def test_a_large_span_attribute_leaves_the_usage_summary_whole() -> None:
     }
     summary = gen_ai_summary(SimpleNamespace(attributes=attributes))
     assert summary["input_tokens"] == 7 and summary["request_model"] == "m"
-
-
-def test_a_shared_sequence_span_attribute_is_bounded() -> None:
-    from types import SimpleNamespace
-
-    from rudderstack.ai._span_event import gen_ai_summary
-
-    reasons: Any = ("stop",)
-    for _ in range(40):
-        reasons = (reasons, reasons)  # 2**40 paths
-    summary = bounded(
-        lambda: gen_ai_summary(SimpleNamespace(attributes={"gen_ai.response.finish_reasons": reasons})),
-        mib=48,
-    )
-    assert "finish_reasons" not in summary
 
 
 def test_the_copy_pass_reports_a_cut_the_resolve_pass_did_not_make() -> None:

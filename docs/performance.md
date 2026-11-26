@@ -68,7 +68,7 @@ To deliver more, raise `thread` or `upload_size` (a batch stops growing once it 
 
 See [interaction limits](api.md#functions-and-types), [event size](events.md) and [delivery](#delivery).
 
-Captured content keeps 64 levels of nesting and at most 100,000 values of each captured value (a context, a content field, a tool argument or result), counting a shared object at each place it appears; later values are left out. Input messages over that budget lose their newest messages, which the event size trim would otherwise keep. A tool result's `result_size_bytes` is exact at any size, except for a result an app serializer produced (a Pydantic model): that one is sized from its captured copy, so over the budget it is the copy's size. Modules, frames and other runtime objects are left out like functions.
+Captured content keeps 64 levels of nesting and at most 100,000 values of each captured value (a context, a content field, a tool argument or result), counting a shared object at each place it appears; later values are left out. Input messages over that budget lose their newest messages, which the event size trim would otherwise keep. A tool result's Only captured content is budgeted: `result_size_bytes`, MCP status and signals, and rule inputs are computed from the whole value exactly as before. Modules, frames and other runtime objects are left out like functions.
 
 Nothing is raised into your code. An interaction leaves nothing behind once it ends; MCP keeps a few entries per session or interaction (call positions and argument hashes for `retry_count`), up to `max_map_entries` per map.
 
