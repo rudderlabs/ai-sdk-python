@@ -131,6 +131,31 @@ def test_wide_deep_graph_in_call_content_is_bounded(analytics: Any, emit_spans: 
     assert analytics.named("ai_llm_response_received")
 
 
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_budget_changes_only_captured_content(analytics: Any, prices: None, emit_spans: bool) -> None:
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
+    for arguments in ({"q": "small"}, shared_graph()):
+        with ai.ai_interaction(user_id="u", emit_prompt=False) as interaction:
+            interaction.record_call(
+                provider="openai",
+                model="gpt-4o-mini",
+                input_tokens=1200,
+                output_tokens=300,
+                cached_input_tokens=200,
+                output_tool_calls=[{"name": "lookup", "arguments": arguments}],
+            )
+    varying = {"conversation_id", "interaction_id", "latency_ms", "output_tool_calls"}
+    for name, tokens, cost in (
+        ("ai_llm_response_received", "input_tokens", "cost_usd"),
+        ("ai_response_received", "total_input_tokens", "total_cost_usd"),
+    ):
+        small, capped = (
+            {k: v for k, v in e["properties"].items() if k not in varying} for e in analytics.named(name)
+        )
+        assert small == capped
+        assert small[tokens] == 1200 and small[cost] > 0
+
+
 async def _coroutine() -> None:
     pass
 
