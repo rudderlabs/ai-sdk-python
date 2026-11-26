@@ -2577,8 +2577,10 @@ class _Middleware:
             )
             props["result_size_bytes"] = size
             props["result_tokens_estimate"] = size // 4
-            _put(props, "result_content_types", _content_types(detached))
-            props["result_paginated"] = _paginated(detached)
+            # Once the budget cut the copy, read these signals from the whole result, as isError is.
+            signals = (_mapping(shown) if shown is not None else original) if capture.cut else detached
+            _put(props, "result_content_types", _content_types(signals))
+            props["result_paginated"] = _paginated(signals)
         stamp = self._stamp(completed)
         self._send("mcp_tool_called", req, props, timestamp=stamp)
         self._declared_event(
