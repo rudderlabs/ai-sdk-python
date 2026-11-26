@@ -2155,7 +2155,10 @@ class SpanPin:
         self.strong: Interaction | None = owner
         self.weak = weakref.ref(owner)
         self.binding = continuation(owner)
-        owner._pins.add(self)
+        with owner._lock:
+            if owner._pins is None:  # made on the first pin: most runs own no OpenTelemetry span
+                owner._pins = weakref.WeakSet()
+            owner._pins.add(self)
 
     def resolve(self) -> Interaction | None:
         owner = self.strong or self.weak()
@@ -2396,6 +2399,12 @@ class Interaction:
         integration: The first adapter that reported into this interaction.
     """
 
+    # Set only by a pause or a first pinned span. Class-level defaults keep them out of every
+    # instance's __dict__, which sits one attribute under a size step that doubles its memory.
+    _pause_token: str | None = None
+    _pins: weakref.WeakSet[SpanPin] | None = None
+    _start_context: AIContext | None = None
+
     # IDs earlier segments counted, oldest first (at most max_calls_per_interaction): a report of one
     # again after a pause finds no record, so without this it would count a second time. Set on the
     # instance at the first ID, so runs that never pause add no instance attribute.
@@ -2507,9 +2516,14 @@ class Interaction:
                         self._seen_response_ids.add((pair[0], pair[1]))
                 waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
                 self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
-            ctx = _ctx_var.get() or AIContext()
-            # Restored by join_interaction; a run resumed from a snapshot keeps only its own fields.
-            self._start_context: AIContext | None = ctx if snapshot is None else None
+            started_in = _ctx_var.get()
+            ctx = started_in or AIContext()
+            # Restored by join_interaction. A run resumed from a snapshot keeps only its own fields. With
+            # no context set at the start nothing is kept (a fresh empty one would sit on every run).
+            if snapshot is not None:
+                self._start_context = AIContext(identity_from_cookies=False)
+            elif started_in is not None:
+                self._start_context = started_in
             # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
             if identity_from_cookies is None:
                 identity_from_cookies = ctx.identity_from_cookies
@@ -2562,6 +2576,8 @@ class Interaction:
                 Interaction.__init__(self, **fresh_options)
                 return
             self._untracked = True
+            if "_start_context" not in vars(self):
+                self._start_context = AIContext(identity_from_cookies=False)
             report("internal", "interaction.start", exc)
             return
         pause_token = _text_or_none(snapshot.get("pause_token")) if snapshot is not None else None
@@ -2617,8 +2633,6 @@ class Interaction:
         self._answer_text: str | None = None
         self._classification: _classify.Handle | None = None
         self._evaluation: _classify.Handle | None = None
-        self._pause_token: str | None = None
-        self._pins: weakref.WeakSet[SpanPin] = weakref.WeakSet()
         self._paused_at: float | None = None  # wall clock (s) when the current pause started
         self._pausing = False
         self._paused_properties: dict[str, Any] | None = None
@@ -4490,9 +4504,8 @@ class Interaction:
 
     def _saved_context(self) -> AIContext:
         """The context work joined to this run happens in: where it started, with its own identity."""
-        base = getattr(self, "_start_context", None)
         return replace(
-            base or AIContext(identity_from_cookies=False),
+            self._start_context or AIContext(),
             user_id=self.user_id,
             anonymous_id=self.anonymous_id,
             conversation_id=self.conversation_id,
@@ -4776,7 +4789,7 @@ class Interaction:
             cap = _limits().max_open_interactions
             if len(_pause_slots) > cap:
                 _prune_pause_slots_locked(cap)
-        for pin in list(self._pins):
+        for pin in list(self._pins or ()):
             pin.strong = None  # a dropped paused run may be collected; its spans follow the binding
         for stream in open_streams:
             try:

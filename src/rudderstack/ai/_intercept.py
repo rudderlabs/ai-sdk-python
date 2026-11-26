@@ -240,7 +240,10 @@ def build_interceptor(
 
             call.details["forced_tool_name"] = safe_call(forced_tool or forced_tool_name, kwargs)
             # A model call a framework records too (an OpenAI Agents run's): told what this wrapper records.
-            call.details["framework_call"] = current_framework_call()
+            # Set only when there is one: an absent key reads as None, and a ``None`` entry would grow
+            # the details dict of every call.
+            if (framework_call := current_framework_call()) is not None:
+                call.details["framework_call"] = framework_call
             methods = []
             method: Any = original
             while method is not None and id(method) not in methods:
@@ -1209,7 +1212,8 @@ class _RawResponseManager:
             input_messages=self.input_messages,
             raw_response=self.make_observer is None,
         )
-        self.call.details["framework_call"] = framework
+        if framework is not None:
+            self.call.details["framework_call"] = framework
         self.details = self.call.details
         return self.call
 
