@@ -3,6 +3,8 @@
   "interaction/openai": 14600,
   "interaction/openai-stream": 17000,
   "interaction/openai+content": 39000,
+  "interaction/openai+content-cjk": 67500,
+  "interaction/openai+content-emoji": 175000,
   "interaction/openai+spans": 32500,
   "interaction/openai-stream+spans": 35100,
   "mcp/tools-call": 3000
