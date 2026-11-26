@@ -18,6 +18,7 @@ from .._core import (
     _drain_sync,
     _Failures,
     note_client,
+    report_if_refused,
 )
 from .._errors import report
 from .._span_normalized import span_message
@@ -205,7 +206,7 @@ class RudderStackSpanExporter(SpanExporter):
             if message is None:
                 continue
             try:
-                self._analytics.track(
+                queued = self._analytics.track(
                     user_id=message.get("userId"),
                     anonymous_id=message["anonymousId"],
                     event=message["event"],
@@ -217,6 +218,7 @@ class RudderStackSpanExporter(SpanExporter):
                     ),
                     message_id=message["messageId"],
                 )
+                report_if_refused(queued)
             except Exception as exc:
                 report("internal", "track", exc)
                 result = SpanExportResult.FAILURE

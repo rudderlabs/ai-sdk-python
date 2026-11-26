@@ -796,8 +796,10 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     if message is None and suppressed:
         message = _completion_core(handle, failed, end)
     if message:
+        from ._core import report_if_refused
+
         note_client(analytics)
-        analytics.track(
+        queued = analytics.track(
             user_id=message.get("userId"),
             anonymous_id=message.get("anonymousId"),
             event=message["event"],
@@ -806,6 +808,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
             message_id=message["messageId"],
             timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
         )
+        report_if_refused(queued)
 
 
 def _suppressed(handle: SpanHandle) -> bool:
