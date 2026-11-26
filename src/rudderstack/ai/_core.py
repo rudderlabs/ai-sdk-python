@@ -27,7 +27,8 @@ import weakref
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
 from . import _classify, _debug
@@ -933,8 +934,13 @@ def _warn_emit(kind: str, message: str, *args: Any) -> None:
 
 
 MAX_PROPERTIES_BYTES = 30_000
-"""Byte budget for an event's serialized ``properties``. RudderStack rejects an event over 32 KiB, so the
-rest of the message (identity, context, timestamps) keeps about 2.7 KB. Identical in the Node.js SDK."""
+"""Byte budget for an event's serialized ``properties``, leaving the rest of the message (identity, context,
+timestamps) about 2.7 KB. Identical in the Node.js SDK."""
+
+MAX_MESSAGE_BYTES = 32 * 1024 - 512
+"""32 KiB is the Node.js and Go clients' per-message limit, applied here so every SDK sends the same content.
+Measured as Node does (compact UTF-8 JSON); 512 bytes are kept for the fields rudder-sdk-python adds after us
+(type, messageId, timestamp, channel, integrations, context.library: about 220 bytes)."""
 
 
 def _properties_bytes(properties: Mapping[str, Any]) -> int:
@@ -944,30 +950,36 @@ def _properties_bytes(properties: Mapping[str, Any]) -> int:
         return 0  # not serializable here (a cycle): left to the client, as before
 
 
-def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
-    """``properties`` within :data:`MAX_PROPERTIES_BYTES` (internal).
+def fit_properties(
+    event: str, properties: dict[str, Any], budget: int = MAX_PROPERTIES_BYTES
+) -> dict[str, Any]:
+    """``properties`` within ``budget`` bytes, :data:`MAX_PROPERTIES_BYTES` by default (internal).
 
     An oversized event keeps its metrics rather than being dropped whole: a call's ``input_messages``
     shrink first (oldest after the system prompt, then the longest strings), then captured text goes
     (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``,
     ``action_details.feedback_text``), then ``tool_breakdown`` and ``usage_breakdown`` entries from the end.
     """
-    if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
+    if _properties_bytes(properties) <= budget:
         return properties
     p = dict(properties)
 
     def fits() -> bool:
-        return _properties_bytes(p) <= MAX_PROPERTIES_BYTES
+        return _properties_bytes(p) <= budget
 
     def trimmed() -> dict[str, Any]:
-        _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, MAX_PROPERTIES_BYTES)
+        # A smaller budget is the room the rest of the message leaves: the limit hit is the message's.
+        if budget == MAX_PROPERTIES_BYTES:
+            _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, budget)
+        else:
+            _warn_emit("event_too_large", "%s was over 32 KiB; trimmed it", event)
         return p
 
     if isinstance(p.get("input_messages"), list):
         # Output that overflows on its own goes first, so the input is not shortened for nothing.
         rest = {k: v for k, v in p.items() if k != "input_messages"}
         for key in ("output_text", "output_tool_calls"):
-            if _properties_bytes(rest) <= MAX_PROPERTIES_BYTES:
+            if _properties_bytes(rest) <= budget:
                 break
             rest.pop(key, None)
             p.pop(key, None)
@@ -975,7 +987,7 @@ def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
             return trimmed()
         # Oldest messages after the system prompt go first, then the longest strings are shortened.
         p["input_truncated"] = True
-        fitted = trim_input_messages(p["input_messages"], _properties_bytes(p) - MAX_PROPERTIES_BYTES)
+        fitted = trim_input_messages(p["input_messages"], _properties_bytes(p) - budget)
         if fitted is not None:
             p["input_messages"] = fitted
         else:
@@ -1006,6 +1018,57 @@ def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
         if fits():
             return trimmed()
     return trimmed()
+
+
+def _client_form(value: Any) -> Any:
+    """What rudder-sdk-python sends for a value ``client_safe`` leaves in place; anything else raises."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8")
+    raise TypeError(type(value).__name__)
+
+
+def _message_bytes(message: Mapping[str, Any]) -> int:
+    return len(json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=_client_form).encode())
+
+
+def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integration: str | None) -> bool:
+    """Keep ``message`` under :data:`MAX_MESSAGE_BYTES` (internal), as Node.js does.
+
+    ``properties`` shrink into the room the rest leaves, then the app's ``context`` goes (our
+    ``wrapperLibrary`` stays), then an outer ``wrapperLibrary`` nested in ours, else the event is dropped
+    (``False``). A message that can't be measured is
+    left to the client, as before.
+    """
+    properties, context = message["properties"], message["context"]
+    try:
+        rest = _message_bytes({**message, "properties": {}}) - 2
+        # The common case: properties within their own budget leave room, with no second serialization.
+        if properties_fit and rest + MAX_PROPERTIES_BYTES < MAX_MESSAGE_BYTES:
+            return True
+        if _message_bytes(message) < MAX_MESSAGE_BYTES:
+            return True
+        message["properties"] = fit_properties(event, properties, MAX_MESSAGE_BYTES - 1 - rest)
+        if _message_bytes(message) < MAX_MESSAGE_BYTES:
+            return True
+        # The context's room may fit what was trimmed for it.
+        for fallback in ({"wrapperLibrary": context["wrapperLibrary"]}, wrapper_context(integration)):
+            message["context"] = fallback
+            message["properties"] = properties
+            rest = _message_bytes({**message, "properties": {}}) - 2
+            message["properties"] = fit_properties(event, properties, MAX_MESSAGE_BYTES - 1 - rest)
+            if _message_bytes(message) < MAX_MESSAGE_BYTES:
+                return True
+    except (TypeError, ValueError, RecursionError, KeyError):
+        message["properties"], message["context"] = properties, context
+        return True
+    _warn_emit("event_dropped_too_large", "%s was over 32 KiB after trimming; dropped it", event)
+    return False
 
 
 def fit_tool_event_properties(
@@ -1065,12 +1128,22 @@ def _emit(
     if timestamp is not None:
         kwargs["timestamp"] = timestamp
     try:
+        fitted = fit_properties(event, sampled)
+        message = {
+            "event": event,
+            "userId": user_id,
+            "anonymousId": anonymous_id,
+            "properties": client_safe(event, fitted),
+            "context": client_safe(event, wrapper_context(integration, context)),
+        }
+        if not fit_message(event, message, fitted is sampled, integration):
+            return
         queued = analytics.track(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
-            properties=client_safe(event, fit_properties(event, sampled)),
-            context=client_safe(event, wrapper_context(integration, context)),
+            properties=message["properties"],
+            context=message["context"],
             **kwargs,
         )
     except Exception as exc:

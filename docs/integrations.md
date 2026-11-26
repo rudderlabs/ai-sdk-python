@@ -427,7 +427,7 @@ LangGraph and Deep Agents are covered through LangChain.
 | `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |
 | `mcp` (MCP servers) | `>=1.30.0,<3` | 1.30.0 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` (tracing) | `>=1.30.0,<2` | 1.30.0 and latest |
-| `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.2.1 |
+| `rudder-sdk-python` | 2.1.4 or later 2.x (earlier releases refuse a message over 32 KiB as they send it, ASCII-escaped, so non-ASCII events within the budget can be refused), or any object with its `track()` signature | 2.2.1 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
 ## Known limitations

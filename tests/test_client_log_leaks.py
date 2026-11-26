@@ -277,7 +277,7 @@ def test_plain_fields_are_handed_over_as_they_are():
 OVERSIZED: dict[str, tuple[str, str, Callable[[], Any]]] = {
     "action_details": (
         "ai_user_action",
-        "sent",  # the details go, the action stays
+        "dropped",  # nothing in it the SDK may trim, as in Node.js (Go also drops the details)
         lambda: track_action(
             "feedback_given", interaction_id="i", conversation_id="c", action_details={"notes": SECRET * 1500}
         ),
@@ -290,7 +290,9 @@ OVERSIZED: dict[str, tuple[str, str, Callable[[], Any]]] = {
     "user ID": (
         "ai_user_action",
         "dropped",
-        lambda: track_action("copied_response", interaction_id="i", conversation_id="c", user_id=SECRET * 1300),
+        lambda: track_action(
+            "copied_response", interaction_id="i", conversation_id="c", user_id=SECRET * 1300
+        ),
     ),
     "text that fits once the context goes": (
         "ai_response_received",
@@ -331,8 +333,6 @@ def test_an_oversized_event_never_reaches_the_clients_log(analytics, monkeypatch
         assert message["properties"]["response_text"] == "a" * 8000
     if case == "prompt text and context":
         assert "prompt_text" not in message["properties"]
-    if case == "action_details":
-        assert "notes" not in (message["properties"].get("action_details") or {})
 
 
 def test_a_decodable_value_is_sent_decoded(analytics):

@@ -30,7 +30,7 @@ pip install "rudderstack-ai[openai]==0.15.0"  # or: uv add "rudderstack-ai[opena
 
 No dependencies of its own. Events use your
 [`rudder-sdk-python`](https://github.com/rudderlabs/rudder-sdk-python) client
-(`rudderstack.analytics`). The package never creates one.
+(`rudderstack.analytics`), 2.1.4 or later: earlier releases refuse a message over 32 KiB as they send it (ASCII-escaped, with their own fields), so a non-ASCII event within the budget can be refused. The package never creates one.
 
 ## Quickstart
 

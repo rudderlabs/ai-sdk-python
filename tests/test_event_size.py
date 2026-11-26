@@ -31,3 +31,11 @@ def test_an_answer_that_fits_is_sent_unchanged(analytics, kind):
     configure(analytics=analytics.client, capture_content=True)
     start_interaction(user_id="u").end(response_text=ANSWERS[kind])
     assert analytics.one("ai_response_received")["properties"]["response_text"] == ANSWERS[kind]
+
+
+def test_an_event_keeps_its_place_when_only_an_outer_wrapper_library_is_too_large(analytics):
+    start_interaction(user_id="u", context={"wrapperLibrary": {"name": "outer", "note": "x" * 40000}}).end()
+    for name in ("ai_user_prompt_created", "ai_response_received"):
+        wrapper = analytics.one(name)["context"]["wrapperLibrary"]
+        assert wrapper["name"] == "rudderstack-ai"
+        assert "wrapperLibrary" not in wrapper
