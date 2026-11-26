@@ -2137,8 +2137,11 @@ def continuation(interaction: Interaction) -> _Continuation:
     """A stable, content-free binding for saved framework contexts (internal)."""
     binding = _continuations.get(interaction)
     if binding is None:
-        binding = _Continuation(interaction)
-        _continuations[interaction] = binding
+        # A span start racing a pause or restore (which binds under this lock) must get the same binding.
+        with _registry_lock:
+            binding = _continuations.get(interaction)
+            if binding is None:
+                binding = _continuations[interaction] = _Continuation(interaction)
     return binding
 
 

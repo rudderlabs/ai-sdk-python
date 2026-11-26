@@ -1,10 +1,13 @@
 """Per-pause routing: reused IDs cannot transfer saved work between tenants (Go 08cd259)."""
 
+import contextlib
 import contextvars
 import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import openai
@@ -492,3 +495,21 @@ def test_snapshot_without_a_token_takes_no_paused_slot(analytics):
     assert id(first) in _core._paused_interactions and id(second) in _core._paused_interactions
     assert ai.start_interaction(user_id="full")._untracked
     restored.end()
+
+
+def test_concurrent_first_lookups_share_one_continuation(analytics: Any, monkeypatch: Any) -> None:
+    """A span start racing a pause binds the run once, so a restore retargets every saved context."""
+    owner = ai.start_interaction(user_id="u")
+    barrier = threading.Barrier(2)
+    build = _core._Continuation.__init__
+
+    def overlapping(self: Any, current: Any) -> None:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout=0.2)  # both threads inside creation at once, unless it is atomic
+        build(self, current)
+
+    monkeypatch.setattr(_core._Continuation, "__init__", overlapping)
+    with ThreadPoolExecutor(2) as pool:
+        bindings = list(pool.map(lambda _: _core.continuation(owner), range(2)))
+    owner.end()
+    assert bindings[0] is bindings[1]
