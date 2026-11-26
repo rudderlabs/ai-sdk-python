@@ -1569,7 +1569,7 @@ async def test_a_sub_agents_provider_call_counts_once_where_the_run_owns_it(
     streamed: bool,
     emit_spans: bool,
 ) -> None:
-    """A sub-agent run in a tool, through a wrapped provider too: once, in the run or an activated child."""
+    """A sub-agent run in a tool, through a wrapped provider too: once, where it started (run/join/child)."""
     import contextlib
 
     from agents import Runner
@@ -1613,10 +1613,11 @@ async def test_a_sub_agents_provider_call_counts_once_where_the_run_owns_it(
     await client.close()
     recorders = {outer.id: analytics, target.id: joined, child.id: own}
     expected = {outer.id: 2, target.id: 0, child.id: 0}
-    expected[target.id if scopes == "child+join" else child.id if "child" in scopes else outer.id] += 1
+    joins_last = scopes in ("join", "child+join")
+    expected[target.id if joins_last else child.id if "child" in scopes else outer.id] += 1
     assert _counts_by_client(recorders) == expected
     holders = {id(r) for r in recorders.values() if PRIVATE_CHILD_INPUT in str(r.events)}
-    assert holders == ({id(joined)} if scopes == "child+join" else set())
+    assert holders == ({id(joined)} if joins_last else set())
 
 
 @_SYNC_RUN_WARNING

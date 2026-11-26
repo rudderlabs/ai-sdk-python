@@ -435,23 +435,27 @@ def running_interaction() -> Interaction | None:
     )
 
 
-def work_owner() -> tuple[Interaction | None, Interaction | None]:
+def work_owner(starting: Any = None) -> tuple[Interaction | None, Interaction | None]:
     """``(owner, run)`` of Agents work starting here: who it counts for, and the tracked run it is in.
 
     The run's own interaction, even inside ``join_interaction``, unless the app activated another one
     inside the run (``ai_interaction``, ``ai_task``, ``activate()``, with or without a join): that one
-    owns it, under its own capture policy, and no owner once it ended (never the run's).
-    ``(None, None)`` outside a tracked run.
+    owns it, under its own capture policy, and no owner once it ended (never the run's). A plain
+    ``Runner`` run started in a tool or guardrail counts in the interaction active when it started (a
+    join included), as the run counts in its own. ``starting`` is the Agents span starting, not yet
+    current. ``(None, None)`` outside a tracked run.
     """
     run = running_interaction()
     if run is None:
         return None, None
-    # The run activated its own interaction on entry: another one here was activated inside it. A plain
-    # Runner a hook started belongs to the ambient scope, a join included, like the hook's own work.
+    base, base_activated = (_processor._sub_run(starting) if _processor is not None else None) or (run, run)
+    # The run activated its own interaction on entry, and a sub-run found one activated at its start:
+    # another one here was activated inside it. A plain Runner a hook started belongs to the ambient
+    # scope, a join included, like the hook's own work.
     activated = _core._activated_var.get()
     nested = _nested_hook_owner.get()
-    if nested is None and (activated is None or activated is run):
-        return run, run
+    if nested is None and (activated is None or activated is base_activated):
+        return (None if base is None or base.ended else base), run
     current = nested if nested is not None else current_interaction()
     return (None if current is None or current.ended else current), run
 
@@ -662,8 +666,12 @@ class _ObservedModel(Model):
     def __init__(self, delegate: Model) -> None:
         self.delegate = delegate
         # A plain Runner started in a hook shares the tracked interaction, but must never
-        # claim/suppress its parent's pending call. Tracked runners clear the mark on entry.
-        self.from_hook = _hook_execution.get()
+        # claim/suppress its parent's pending call. Tracked runners clear the mark on entry. The same
+        # holds for one started under another interaction (joined or activated in a tool or guardrail):
+        # with no Agents span to place them, its calls count there, never as the run's call in flight.
+        run = running_interaction()
+        elsewhere = run is not None and _core._interaction_var.get() is not run
+        self.from_hook = _hook_execution.get() or elsewhere
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.delegate, name)
@@ -1069,6 +1077,8 @@ class _SpanNode:
     state: _Run | None = None
     hook: bool = False
     nested_hook_run: bool = False
+    sub_run: tuple[Interaction | None, Interaction | None] | None = None
+    """On a plain run's first span in a tool or guardrail: the interactions current and activated then."""
     terminal: Any = None
     finished: bool = False
     trace_id: str | None = None
@@ -1079,10 +1089,10 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     """Records the model calls of nested runs (agents used as tools) from their trace spans.
 
     A nested run's calls never reach the parent's run hooks: every model span below a ``function`` span
-    is recorded into the tracked run it started in, or into an interaction activated inside that run
-    (under its capture policy), attributed to the nearest agent span. Top-level spans are left to the
-    hooks, so nothing counts twice. Registered process-wide by the run helpers; needs Agents SDK
-    tracing enabled (the default).
+    is recorded into the interaction active when its run started in the tool or guardrail (the tracked
+    run's, or one joined or activated there, under its capture policy), attributed to the nearest agent
+    span. Top-level spans are left to the hooks, so nothing counts twice. Registered process-wide by the
+    run helpers; needs Agents SDK tracing enabled (the default).
     """
 
     def __init__(self) -> None:
@@ -1124,8 +1134,9 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
 
     def _start(self, span: Any) -> None:
         # Work of a tracked run counts for that run, even inside join_interaction; an interaction the app
-        # activated inside the run owns the work started in it instead.
-        interaction, run = work_owner()
+        # activated inside the run owns the work started in it instead, and a plain run started in a tool
+        # or guardrail counts where it started.
+        interaction, run = work_owner(span)
         if run is None:
             interaction = run = current_interaction()
         if interaction is None or run is None or _run_state(run) is None:
@@ -1147,6 +1158,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
                 state=_run_state(run),
                 hook=hook,
                 nested_hook_run=kind in ("generation", "response") and _model_from_hook.get(),
+                sub_run=self._sub_run(span) if self._opens_sub_run(span) else None,
                 trace_id=get(span, "trace_id"),
             ),
         )
@@ -1177,6 +1189,27 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
                 return True
             parent_id = parent.parent_id
         return False
+
+    def _opens_sub_run(self, span: Any) -> bool:
+        """A plain run's first span in a tool or guardrail: a run span with that work above any agent."""
+        return get(get(span, "span_data"), "type") in _RUN_SPANS and self._in_tool_work(span)
+
+    def _sub_run(self, starting: Any = None) -> tuple[Interaction | None, Interaction | None] | None:
+        """The interactions current and activated when work starting here began its plain run.
+
+        Only for a run started in a tool or guardrail; ``None`` outside one.
+        """
+        if starting is not None and self._opens_sub_run(starting):
+            return current_interaction(), _core._activated_var.get()
+        span_id = get(starting, "parent_id") if starting is not None else get(get_current_span(), "span_id")
+        while span_id:
+            node = self._spans.get(span_id)
+            if node is None:
+                return None
+            if node.sub_run is not None:
+                return node.sub_run
+            span_id = node.parent_id
+        return None
 
     def _top_level(self, span: Any) -> bool:
         """A model span of the run's own call: only its agent, turn and task spans above it.
