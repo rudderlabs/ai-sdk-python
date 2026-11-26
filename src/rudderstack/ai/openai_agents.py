@@ -506,6 +506,8 @@ class _ModelCall:
         note = _Wrapped(weakref.ref(interaction), _text(provider), _text(model), _text(response_id))
         if note.response_id is not None:
             _put_bounded(self.hooks._wrapped_ids, note.response_id, note)
+        elif self.top_level:
+            self.hooks._note_wrapped(note)  # no ID to match it by (nor a span with tracing off): in flight
         if self.span is not None:
             _put_bounded(self.hooks._wrapped_spans, self.span, note)
 

@@ -2267,3 +2267,47 @@ async def test_nested_wrapped_call_is_repriced_for_its_agent(analytics: Recorder
     owner.end()
     # The trace processor names the nested call after the wrapper reported it: repriced then.
     assert analytics.one("ai_response_received")["properties"]["total_credits"] == 102.0
+
+
+def _chat_stream(chunk_id: str) -> str:
+    base = {"id": chunk_id, "object": "chat.completion.chunk", "created": 1, "model": "gpt-test"}
+    chunks = [
+        {
+            **base,
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": None}],
+        },
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**base, "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}},
+    ]
+    return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+
+@pytest.mark.parametrize("chunk_id", ["", "chatcmpl-real"])
+@pytest.mark.parametrize("tracing_disabled", [False, True])
+async def test_wrapped_chat_stream_counts_once_without_an_id_or_a_span(
+    analytics: Recorder, server: Any, chunk_id: str, tracing_disabled: bool
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_llm_calls=True)
+    server.script("chat", {"sse": _chat_stream(chunk_id)})
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    config = RunConfig(
+        model_provider=OpenAIProvider(openai_client=wrap_openai(client), use_responses=False),
+        tracing_disabled=tracing_disabled,
+    )
+    owner = ai.start_interaction(user_id="u")
+    try:
+        result = tracked_run_streamed(
+            Agent(name="worker", model="gpt-test"),
+            "hello",
+            run_config=config,
+            tracking={"interaction": owner},
+        )
+        async for _ in result.stream_events():
+            pass
+    finally:
+        await client.close()
+    owner.end()
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    assert len(analytics.named("ai_llm_response_received")) == 1
