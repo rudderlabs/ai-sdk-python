@@ -554,7 +554,7 @@ def request_input(
         details = {}
     if "input_messages" in details:
         return cast(list[dict[str, Any]] | None, details["input_messages"])
-    from ._call_content import _Pass, capture_value
+    from ._call_content import _Budget, _Pass, _uncut, byte_free, capture_value, whole_budget
 
     capture = details.setdefault("content_capture", _Pass())
 
@@ -564,8 +564,17 @@ def request_input(
         for k, v in kwargs.items()
         if k in {"messages", "input", "instructions", "system", "contents", "message"}
     }
+
+    def whole() -> Any:
+        return byte_free(build(_uncut(capture, content)), whole_budget())
+
     with interaction._sdk_scope():
-        return cast(list[dict[str, Any]] | None, safe_call(capture_value, content, build, capture=capture))
+        copied = _Budget()
+        built = safe_call(capture_value, content, build, capture=capture, budget=copied)
+        if (capture.cut or copied.cut) and interaction._wants_text:
+            # A classifier's or evaluator's input isn't captured content: it gets the request main built.
+            built = safe_call(whole)
+        return cast(list[dict[str, Any]] | None, built)
 
 
 def record_error(

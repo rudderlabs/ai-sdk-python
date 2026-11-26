@@ -343,6 +343,18 @@ def test_calls_outside_an_interaction_are_never_classified(analytics, server):
     assert analytics.one("ai_response_received")["properties"]["trigger"] == "user"
 
 
+def test_a_classifier_sees_the_newest_request_messages_past_the_capture_budget(analytics, server):
+    # A classifier's input isn't captured content, so the capture budget never drops its newest messages.
+    seen: list[Turn] = []
+    rudderstack.ai.configure(classifier={"classify": recording_classifier(seen)})
+    client = wrap_openai(openai.OpenAI(api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0))
+    messages = [{"role": "user", "content": f"m{i}"} for i in range(40_000)]  # past 100,000 values once built
+    with ai_interaction(user_id="u1"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=messages)
+    assert rudderstack.ai.flush(5)
+    assert [m["content"] for m in seen[0].history[-2:]] == ["m39997", "m39998"]  # m39999 is the prompt
+
+
 def test_classifier_failures_warn_once(analytics, caplog):
     """The first failure of any kind is a warning; later ones (of any kind) are debug."""
     replies = iter([lambda: 1 / 0, lambda: "not a mapping", lambda: 1 / 0])
