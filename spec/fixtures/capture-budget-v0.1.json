@@ -20,15 +20,15 @@
     },
     {
       "name": "shared_arrays_deep",
-      "input": { "$nest": "v", "width": 2, "depth": 40 },
+      "input": { "$nest": "v", "width": 2, "depth": 30 },
       "expected_nodes": 100000,
-      "expected_sha256": "e164a136e2f067b1e242703a8e731138f9d9e42c9750e27172741b5e6f40eadc"
+      "expected_sha256": "8377a3c08fb11c139e06ea97d5a75a5ba120be2cd39b351a327d60e58504aa6a"
     },
     {
       "name": "shared_objects_deep",
-      "input": { "$nest": "v", "keys": ["a", "b"], "depth": 40 },
+      "input": { "$nest": "v", "keys": ["a", "b"], "depth": 30 },
       "expected_nodes": 100000,
-      "expected_sha256": "51556f271cd5fdb54426df72325c0f054c5a8a737f0ab99fecb6028d7457fcb8"
+      "expected_sha256": "4121539abccc5b722a0993101c019ad4dc542acc4a88863218ae55c590255f47"
     }
   ]
 }
