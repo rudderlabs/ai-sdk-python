@@ -1154,7 +1154,9 @@ def build_raw_streaming_interceptor(
             from ._core import _config, framework_stream
 
             manager = original(*args, **kwargs)
-            parsed = make_observer if kwargs.get("stream") is True and safe_call(framework_stream) else None
+            # None until the Agents integration is imported.
+            streamed = kwargs.get("stream") is True and framework_stream is not None
+            parsed = make_observer if streamed and safe_call(framework_stream) else None
             if not _config.emit_spans and parsed is None:
                 # Untracked, but a framework model call it belongs to still learns whose scope it runs in.
                 framework = safe_call(current_framework_call)

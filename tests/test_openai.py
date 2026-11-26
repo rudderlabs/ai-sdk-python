@@ -1415,3 +1415,18 @@ def test_end_before_consuming_provider_stream_records_empty_answer(analytics, cl
     assert p["response_status"] == (explicit_status or "cancelled")
     assert p["total_tokens"] == 0
     assert "response_text" not in p
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_raw_streaming_without_the_agents_integration_reports_no_error(analytics, client, monkeypatch, api):
+    from rudderstack.ai import _core
+
+    monkeypatch.setattr(_core, "framework_stream", None)  # rudderstack.ai.openai_agents never imported
+    errors = []
+    rudderstack.ai.configure(on_error=lambda error, info: errors.append(error))
+    resource = client.chat.completions if api == "chat" else client.responses
+    request = {"messages": [{"role": "user", "content": "hi"}]} if api == "chat" else {"input": "hi"}
+    with ai_interaction(user_id="u"):
+        with resource.with_streaming_response.create(model="gpt-test", stream=True, **request) as response:
+            list(response.iter_lines())
+    assert errors == []
