@@ -586,6 +586,40 @@ async def test_stateless_http_reads_the_protocol_version_header(local_analytics)
     assert (call["protocol_version"], call["tool_status"]) == ("2025-11-25", "success")
 
 
+@pytest.mark.parametrize(
+    ("header", "sent"),
+    [
+        ("jane.doe@example.com", None),
+        ("6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6", "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"),
+    ],
+)
+async def test_stateless_http_sends_a_client_session_header_only_when_it_is_an_id(
+    local_analytics, header, sent
+):
+    import httpx
+
+    server = FastMCP("stateless-session-mcp", stateless_http=True, json_response=True)
+
+    server.tool()(_shared_add)
+
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+        "mcp-session-id": header,
+    }
+    with serve_http(server.streamable_http_app()) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            for i in range(2):
+                params = {"name": "add", "arguments": {"a": 1, "b": 2}}
+                body = {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": params}
+                assert (await http.post("/mcp", json=body)).status_code == 200
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [c.get("mcp_session_id") for c in calls] == [sent, sent]
+    # In-process state still keys on the header, so the two calls are counted together.
+    assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 1)]
+
+
 async def test_a_server_without_listings_and_outside_a_request(local_analytics):
     server: Server[Any, Any] = Server("bare-mcp")
     with pytest.warns(DeprecationWarning, match="tasks"):
