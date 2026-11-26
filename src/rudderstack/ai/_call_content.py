@@ -184,7 +184,14 @@ class _Pass:
         if id(value) in self.memo:
             return self.memo[id(value)][1]
         if isinstance(value, Projection):
-            resolved = self.resolve(value.value, depth)
+            budget, self.budget = (
+                self.budget,
+                _Budget(),
+            )  # the source has its own; the root's pays for the projection
+            try:
+                resolved = self.resolve(value.value, depth)
+            finally:
+                self.budget = budget
             projected = (
                 value.fallback
                 if value.fallback is not _DROP and id(value.value) not in self.serialized
@@ -251,6 +258,8 @@ class _Pass:
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
+                if key in self.cut and _is_media(value):
+                    resolved = _without_payload(resolved)
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:
@@ -394,18 +403,20 @@ def _json_size(value: Any) -> int:
     Each object's size is computed once and added at every place it appears, so the total equals the
     serialized length while shared references cost what they hold, not what they expand to.
     """
-    sizes: dict[int, int] = {}
+    sizes: dict[int, tuple[Any, int]] = {}  # holds each object, so its id can't be reused meanwhile
     path: set[int] = set()
 
     def size(v: Any) -> int:
         key = id(v)
         if key in sizes:
-            return sizes[key]
+            return sizes[key][1]
         if v is _NULL:
             return 4
         if not isinstance(v, dict | list | tuple):
-            sizes[key] = len(json.dumps(v, ensure_ascii=False).encode())
-            return sizes[key]
+            n = len(json.dumps(v, ensure_ascii=False).encode())
+            if isinstance(v, str):
+                sizes[key] = (v, n)
+            return n
         if key in path:
             raise ValueError("Circular reference detected")
         path.add(key)
@@ -417,8 +428,8 @@ def _json_size(value: Any) -> int:
             for item in v:
                 n += 1 + size(item)
         path.discard(key)
-        sizes[key] = n if v else 2
-        return sizes[key]
+        sizes[key] = (v, n if n > 1 else 2)
+        return sizes[key][1]
 
     return size(value)
 
@@ -482,7 +493,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         out: dict[str, Any] = {}
         for k, v in value.items():
             if not budget.take():
-                break
+                return _without_payload(out) if _is_media(value) else out
             key = _key(k)
             if key is None:
                 continue
@@ -531,7 +542,7 @@ def _product_plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset
         out: dict[str, Any] = {}
         for k, v in value.items():
             if not budget.take():
-                break
+                return _without_payload(out) if _is_media(value) else out
             if isinstance(k, bool) or not isinstance(k, str | int):
                 return _DROP
             plain = _product_plain(v, budget, inner, depth + 1)
@@ -656,6 +667,17 @@ _MEDIA_TYPES = frozenset(
 
 def _is_byte(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
+
+
+def _is_media(v: Mapping[Any, Any]) -> bool:
+    """A mapping whose keys mark it as media, as :func:`byte_free` reads them."""
+    kind = v.get("type")
+    return any(k in v for k in _MEDIA_KEYS) or (isinstance(kind, str) and kind in _MEDIA_TYPES)
+
+
+def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
+    """A media mapping the budget cut: its marker may be among what was left out, so its payload goes too."""
+    return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
 
 
 def _is_bytes(v: Any) -> bool:

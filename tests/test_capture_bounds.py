@@ -20,12 +20,14 @@ from hypothesis import strategies as st
 import rudderstack.ai as ai
 from rudderstack.ai._call_content import (
     MAX_NODES,
+    Projection,
     _json_size,
     _plain_or_none,
     _product_plain_or_none,
     _tool_calls_of,
     capture_attributes,
     capture_properties,
+    capture_value,
     null_values,
     strip_binary,
 )
@@ -190,6 +192,34 @@ def test_a_serialized_result_is_sized_by_its_captured_copy() -> None:
 def test_tool_calls_without_arguments_keep_their_budget() -> None:
     calls = _tool_calls_of([{"name": "t"}] * 40_000)  # 80,001 values: within the budget
     assert len(calls) == 40_000
+
+
+class ToolUse:
+    def model_dump(self) -> dict[str, Any]:
+        return {"content": [{"input": {"vals": list(range(60_000))}}]}
+
+
+def test_a_projection_counts_only_what_it_projects() -> None:
+    out = capture_value(Projection(ToolUse(), lambda r: r["content"][0]["input"]))
+    assert len(out["vals"]) == 60_000  # within the budget, as before
+
+
+@pytest.mark.parametrize("padding", [["x"] * 100_000, [["x"] * 1_000] * 200], ids=["resolve", "copy"])
+def test_a_media_mapping_the_budget_cut_loses_its_payload(padding: list[Any]) -> None:
+    value = {"base64": "PAYLOAD", "padding": padding, "type": "image"}  # the marker comes after the cut
+    for out in (strip_binary(value), _product_plain_or_none(value)):
+        assert "base64" not in out and "padding" in out
+
+
+class FreshRows(list[Any]):
+    """Builds new rows on every iteration, so their ids can come round again."""
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter([["x" * (i % 7 + 1)] * (i % 5) for i in range(40)])
+
+
+def test_json_size_of_values_built_while_read() -> None:
+    assert _json_size(FreshRows()) == compact(list(FreshRows()))
 
 
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
