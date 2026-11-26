@@ -1042,8 +1042,7 @@ def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integ
 
     ``properties`` shrink into the room the rest leaves, then the app's ``context`` goes (our
     ``wrapperLibrary`` stays), then an outer ``wrapperLibrary`` nested in ours, else the event is dropped
-    (``False``). A message that can't be measured is
-    left to the client, as before.
+    (``False``). A message that can't be measured is left to the client, as before.
     """
     properties, context = message["properties"], message["context"]
     try:
@@ -1129,14 +1128,16 @@ def _emit(
         kwargs["timestamp"] = timestamp
     try:
         fitted = fit_properties(event, sampled)
+        properties = client_safe(event, fitted)
         message = {
             "event": event,
             "userId": user_id,
             "anonymousId": anonymous_id,
-            "properties": client_safe(event, fitted),
+            "properties": properties,
             "context": client_safe(event, wrapper_context(integration, context)),
         }
-        if not fit_message(event, message, fitted is sampled, integration):
+        # Sized before client_safe: only properties it left as they were are known to fit.
+        if not fit_message(event, message, fitted is sampled and properties is fitted, integration):
             return
         queued = analytics.track(
             user_id=user_id,

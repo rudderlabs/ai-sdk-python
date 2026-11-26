@@ -1,4 +1,4 @@
-"""An event stays within 32 KiB as the RudderStack client sends it (shared with the Node.js and Go SDKs)."""
+"""An event stays within 32 KiB as the RudderStack client sends it, by Node's measure (compact UTF-8 JSON)."""
 
 from __future__ import annotations
 
@@ -33,7 +33,22 @@ def test_an_answer_that_fits_is_sent_unchanged(analytics, kind):
     assert analytics.one("ai_response_received")["properties"]["response_text"] == ANSWERS[kind]
 
 
-def test_an_event_keeps_its_place_when_only_an_outer_wrapper_library_is_too_large(analytics):
+class LongOnceDecoded:
+    """Short as ``str()``, which sizes properties before ``client_safe``; long once decoded for the client."""
+
+    def __str__(self) -> str:
+        return "short"
+
+    def decode(self, *_: object) -> str:
+        return "d" * 33_000
+
+
+def test_a_value_that_grows_when_decoded_is_sized_as_sent(analytics):
+    start_interaction(user_id="u").end(extra_properties={"note": LongOnceDecoded()})
+    assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
+
+
+def test_an_outer_wrapper_library_too_large_is_left_out_and_the_event_kept(analytics):
     start_interaction(user_id="u", context={"wrapperLibrary": {"name": "outer", "note": "x" * 40000}}).end()
     for name in ("ai_user_prompt_created", "ai_response_received"):
         wrapper = analytics.one(name)["context"]["wrapperLibrary"]

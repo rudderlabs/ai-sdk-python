@@ -44,8 +44,8 @@ logger = logging.getLogger("rudderstack.ai.tracing")
 
 INTEGRATION = "tracing"
 DEFAULT_EVENT_NAME = "ai_otel_span"
-# 32 KiB is the Node.js and Go clients' per-message limit, applied here for parity; the headroom
-# covers what the RudderStack client adds after us (context.library, channel, integrations, sentAt, JSON whitespace).
+# 32 KiB is the Node.js and Go clients' per-message limit, applied here for parity; the headroom covers
+# what the RudderStack client adds after us (context.library, channel, integrations, sentAt, JSON whitespace).
 DEFAULT_MAX_EVENT_BYTES = 32_000
 _NS_PER_MS = 1_000_000
 
