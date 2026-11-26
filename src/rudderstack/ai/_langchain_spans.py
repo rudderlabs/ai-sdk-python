@@ -64,6 +64,7 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
             attrs["gen_ai.input.messages"] = args[1]
     info.span = _span.begin_integration(info.interaction, span_name, operation, parent, attrs)
     if info.span:
+        info.prior_active = _span._active.get()
         _span._active.set(info.span)
 
 
@@ -110,7 +111,8 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
     handle.set_attributes(attrs)
     _span.finish_integration(handle, error)
     if _span._active.get() is handle:
-        parent = handle.parent
-        while parent is not None and parent.ended:
-            parent = parent.parent
-        _span._active.set(parent)
+        # The span active at its start, not its framework parent: a late child's parent closed elsewhere.
+        prior = info.prior_active
+        while prior is not None and prior.ended:
+            prior = prior.parent
+        _span._active.set(prior)

@@ -345,6 +345,7 @@ class _RunInfo:
         "open_call",
         "owned",
         "parent_tool",
+        "prior_active",
         "provider",
         "seen",
         "span",
@@ -357,6 +358,7 @@ class _RunInfo:
 
     def __init__(self, interaction: Interaction, owned: bool) -> None:
         self.span: SpanHandle | None = None
+        self.prior_active: SpanHandle | None = None  # the SDK span active when its span started
         self.interaction = interaction
         self.owned = owned
         self.provider: str | None = None

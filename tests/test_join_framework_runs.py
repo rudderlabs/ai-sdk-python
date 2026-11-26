@@ -985,3 +985,19 @@ def test_r18_a_late_runs_calls_tokens_and_cost_sum_across_segments(
         assert (answer["userId"], answer["anonymousId"]) == ("owner", "anon")
         assert answer["properties"]["account_id"] == "tenant"
         assert answer["properties"]["conversation_id"] == "conversation"
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_span_after_a_framework_child_keeps_its_manual_parent(analytics: Any, closed: bool) -> None:
+    """A child run (a late one from a saved config included) ends inside manual span M: N still nests in M."""
+    ai.configure(emit_spans=True)
+    handler = RudderStackCallbackHandler()
+    owner = ai.start_interaction(user_id="owner")
+    config = _saved_config(handler, owner) if closed else {"callbacks": [handler]}
+    with owner.activate(), ai.span(name="M", operation="execute_tool"):
+        RunnableLambda(lambda x: x, name="child").invoke("x", config)
+        with ai.span(name="N", operation="execute_tool"):
+            pass
+    owner.end()
+    spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    assert spans["N"]["parent_span_id"] == spans["M"]["span_id"]
