@@ -15,7 +15,9 @@ ANSWERS = {"emoji": "😀" * 6000, "cjk": "漢" * 9000}
 
 def _wire_bytes(message: dict) -> int:
     message = {k: v for k, v in message.items() if k != "_write_key"}  # the mock's own tag
-    return len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode())
+    return len(
+        json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode(errors="backslashreplace")
+    )
 
 
 @pytest.mark.parametrize("kind", list(ANSWERS))
@@ -45,6 +47,12 @@ class LongOnceDecoded:
 
 def test_a_value_that_grows_when_decoded_is_sized_as_sent(analytics):
     start_interaction(user_id="u").end(extra_properties={"note": LongOnceDecoded()})
+    assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
+
+
+def test_a_lone_surrogate_does_not_exempt_an_event_from_the_budget(analytics):
+    # json.dumps keeps a lone surrogate (from surrogateescape decoding) that strict UTF-8 can't encode.
+    start_interaction(user_id="u").end(extra_properties={"note": "\ud800" + "y" * 40_000})
     assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
 
 

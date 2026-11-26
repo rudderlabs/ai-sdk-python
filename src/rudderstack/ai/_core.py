@@ -945,7 +945,9 @@ Measured as Node does (compact UTF-8 JSON); 512 bytes are kept for the fields ru
 
 def _properties_bytes(properties: Mapping[str, Any]) -> int:
     try:
-        return len(json.dumps(properties, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+        # backslashreplace: a lone surrogate counts as its 6-byte escape, as in Node, instead of raising
+        dumped = json.dumps(properties, ensure_ascii=False, separators=(",", ":"), default=str)
+        return len(dumped.encode(errors="backslashreplace"))
     except (TypeError, ValueError):
         return 0  # not serializable here (a cycle): left to the client, as before
 
@@ -1034,7 +1036,8 @@ def _client_form(value: Any) -> Any:
 
 
 def _message_bytes(message: Mapping[str, Any]) -> int:
-    return len(json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=_client_form).encode())
+    dumped = json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=_client_form)
+    return len(dumped.encode(errors="backslashreplace"))  # a lone surrogate counts as its escape, as in Node
 
 
 def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integration: str | None) -> bool:
@@ -1063,7 +1066,7 @@ def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integ
             message["properties"] = fit_properties(event, properties, MAX_MESSAGE_BYTES - 1 - rest)
             if _message_bytes(message) < MAX_MESSAGE_BYTES:
                 return True
-    except (TypeError, ValueError, RecursionError, KeyError):
+    except (TypeError, ValueError, RecursionError):
         message["properties"], message["context"] = properties, context
         return True
     _warn_emit("event_dropped_too_large", "%s was over 32 KiB after trimming; dropped it", event)
