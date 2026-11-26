@@ -2917,7 +2917,10 @@ class _Middleware:
         _put(props, "error_type", error)
         props["duration_ms"] = _ms(_now() - req.started)
         if result is not None:
-            props["result_size_bytes"] = _result_size(_mapping(result))
+            from ._call_content import TooLarge
+
+            with contextlib.suppress(TooLarge):  # past MAX_SOURCE_NODES: no size rather than no event
+                props["result_size_bytes"] = _result_size(_mapping(result))
         self._send("mcp_resource_read" if resource else "mcp_prompt_used", req, props)
 
     @guarded("mcp.watch_elicitation")

@@ -1380,6 +1380,21 @@ async def test_resource_names_normalized_once(local_analytics, mode, list_first)
 # --------------------------------------------------------------------------- resources and prompts
 
 
+async def test_a_resource_read_past_the_measure_limit_keeps_its_event(local_analytics, monkeypatch):
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 3)  # the same stop, reached sooner
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        await c.read_resource("config://app")
+        await c.get_prompt("audit_tracking_plan", {"plan": "p"})
+    [read] = props(local_analytics, "mcp_resource_read")
+    [used] = props(local_analytics, "mcp_prompt_used")
+    assert read["tool_status"] == used["tool_status"] == "success"
+    assert "result_size_bytes" not in read and "result_size_bytes" not in used
+
+
 @pytest.mark.parametrize("mode", ERAS)
 async def test_resource_read_and_prompt_used(local_analytics, mode):
     server = build_server()
