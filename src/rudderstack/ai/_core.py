@@ -4299,7 +4299,7 @@ class Interaction:
             byte_free,
             capture_properties,
             capture_value,
-            unbounded,
+            whole_budget,
         )
 
         with self._sdk_scope():
@@ -4307,7 +4307,9 @@ class Interaction:
             detached = capture_value(projection, capture=capture, budget=copied)
             # The size isn't captured content, so it is main's copy's, made without the budget once cut.
             whole = (
-                byte_free(_uncut(capture, projection), unbounded()) if capture.cut or copied.cut else detached
+                byte_free(_uncut(capture, projection), whole_budget())
+                if capture.cut or copied.cut
+                else detached
             )
             _, size = capture_properties({}, whole, True)
         call.captured_result = (detached, size)

@@ -147,6 +147,7 @@ WALKS: dict[str, Callable[[], Any]] = {
     "properties": lambda: capture_properties({"result": shared_dicts()}, shared_dicts(), True)[0],
     "odd_keys": lambda: strip_binary(OddKeys()),
     "result_size": lambda: capture_properties({}, shared_tuples(), True)[0],
+    "raw_generated_result": lambda: capture_properties({}, Fan(), True)[0],
     "shared_buffers": lambda: strip_binary([{"type": "Buffer", "data": [0] * 25_000}] * 70_000),
     "shared_buffer_data": lambda: strip_binary(_wrappers()),
     "tool_calls": lambda: _tool_calls_of([{"name": "t", "arguments": ["v"] * 90_000}] * 50, _plain_or_none),
@@ -428,18 +429,40 @@ def test_json_size_equals_the_compact_json_length(value: Any) -> None:
     assert _json_size(value) == compact(value)
 
 
-def test_classifier_inputs_are_whole_past_the_budget() -> None:
-    # Classifier and evaluator inputs aren't captured content, so the budget never shortens them.
-    from rudderstack.ai._call_content import capture_call_content
+def _deep_size(levels: int) -> int:
+    size = 2  # {}
+    for _ in range(levels):
+        size = 11 + 2 * size  # {"a":…,"b":…}
+    return size
 
-    seen: list[int] = []
-    messages = [{"role": "user", "content": str(i)} for i in range(40_000)]  # 120,001 values
-    capture_call_content(
-        messages,
-        None,
-        None,
-        lambda s: s,
-        resolved_content=lambda m, t: seen.append(len(m)),
-        store=False,
-    )
-    assert seen == [40_000]
+
+def test_an_mcp_result_is_sized_and_read_without_expanding_it() -> None:
+    from rudderstack.ai._call_content import _Budget, _Pass, byte_free
+    from rudderstack.ai.mcp import _content_types, _mapping, _paginated, _result_size, _signal_view
+
+    def run() -> tuple[int, list[str], bool]:
+        result = {
+            "content": [{"type": "text", "text": "x"}],
+            "structuredContent": {"deep": shared_dicts(), "nextCursor": "p2"},
+            "_meta": shared_dicts(),
+        }
+        capture, copied = _Pass(), _Budget()
+        whole = capture.resolve(result)  # shared, so this pass fits: only the copy is cut
+        byte_free(whole, copied)
+        assert copied.cut
+        view = _signal_view(whole)
+        return _result_size(_mapping(whole)), _content_types(view), _paginated(view)
+
+    size, types, paginated = bounded(run, mib=48)  # the budgeted copy itself
+    head = len('{"content":[{"type":"text","text":"x"}],"structuredContent":{"deep":')
+    assert size == head + _deep_size(40) + len(',"nextCursor":"p2"}}')
+    assert types == ["text", "structured"] and paginated
+
+
+def test_a_span_summary_never_copies_an_attribute_it_does_not_read() -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai._span_event import gen_ai_summary
+
+    span = SimpleNamespace(attributes={"app.deep": shared_dicts(), "gen_ai.usage.input_tokens": 7})
+    assert bounded(lambda: gen_ai_summary(span), mib=4)["input_tokens"] == 7

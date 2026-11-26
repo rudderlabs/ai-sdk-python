@@ -12,7 +12,6 @@ import inspect
 import json
 import logging
 import re
-import sys
 import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
@@ -159,7 +158,7 @@ class _Pass:
         self.budget = _Budget()
         self.sources: _Budget | None = None  # made when a root first projects
         self.nesting = 0
-        self.unbounded = False  # see :func:`_uncut`
+        self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
@@ -171,7 +170,7 @@ class _Pass:
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
-            self.budget = _Budget(sys.maxsize) if self.unbounded else _Budget()  # each root has its own
+            self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
             self.cut.clear()
         self.nesting += 1
@@ -196,7 +195,7 @@ class _Pass:
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
             if self.sources is None:
-                self.sources = _Budget(sys.maxsize if self.unbounded else MAX_SOURCE_NODES)
+                self.sources = _Budget(MAX_SOURCE_NODES)
             budget, self.budget = self.budget, self.sources
             try:
                 resolved = self.resolve(value.value, depth)
@@ -299,21 +298,31 @@ class _Pass:
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
-    """``value`` resolved without the budget, as main did, for fields that aren't captured content.
+    """``value`` resolved as main resolved it, for a field that isn't captured content (:func:`whole_budget`).
 
     The pass's memo and kept serializer outputs are reused, so this is a lookup when nothing was cut and
     no app serializer runs twice.
     """
-    capture.unbounded = True
+    capture.whole = True
     try:
         return capture.resolve(value)
     finally:
-        capture.unbounded = False
+        capture.whole = False
 
 
-def unbounded() -> _Budget:
-    """A copy budget that never cuts: main's copy, for fields that aren't captured content."""
-    return _Budget(sys.maxsize)
+def _whole_result(capture: _Pass, source: Any, result: Any) -> Any:
+    """The result as main resolved it, for its size, with the projection seed for ``result`` set aside."""
+    seeded = capture.memo.pop(id(result), None)
+    try:
+        return _uncut(capture, source)
+    finally:
+        if seeded is not None:
+            capture.memo[id(result)] = seeded
+
+
+def whole_budget() -> _Budget:
+    """The budget of a field that isn't captured content: it is main's value wherever main's work fits."""
+    return _Budget(MAX_SOURCE_NODES)
 
 
 def release_call_capture(details: dict[str, Any]) -> None:
@@ -380,8 +389,7 @@ def capture_properties(
     if stored_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, stored_result[0])
     resolved = capture.resolve(source) if has_result else None
-    # The size isn't captured content, so it is main's: of the whole value, resolved without the budget.
-    whole = _uncut(capture, source) if has_result and capture.cut else resolved
+    cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
@@ -400,7 +408,7 @@ def capture_properties(
     size = None
     if has_result:
         try:
-            measured = resolved if raw else whole
+            measured = resolved if raw or not cut else _whole_result(capture, source, result)
             size = len(measured.encode("utf-8")) if isinstance(measured, str) else _json_size(measured)
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
@@ -432,7 +440,7 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
     return value
 
 
-def _json_size(value: Any) -> int:
+def _json_size(value: Any, default: Callable[[Any], Any] | None = None) -> int:
     """UTF-8 bytes of ``value`` as compact JSON, :data:`_NULL` as ``null``; raises as ``json.dumps`` would.
 
     Each object's size is computed once and added at every place it appears, so the total equals the
@@ -448,7 +456,7 @@ def _json_size(value: Any) -> int:
         if v is _NULL:
             return 4
         if not isinstance(v, dict | list | tuple):
-            n = len(json.dumps(v, ensure_ascii=False).encode())
+            n = len(json.dumps(v, ensure_ascii=False, default=default).encode())
             if isinstance(v, str):
                 sizes[key] = (v, n)
             return n
@@ -816,20 +824,18 @@ def capture_call_content(
     capture: _Pass = (_call_details.get() or {}).get("content_capture") or _Pass(portable=_config.emit_spans)
     capture.portable = _config.emit_spans
 
-    def resolve(value: Any, whole: bool = False) -> Any:
+    def resolve(value: Any) -> Any:
         try:
-            return _uncut(capture, value) if whole else capture.resolve(value)
+            return capture.resolve(value)
         except Exception:
             logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
             return None
 
-    raw_messages, raw_text = input_messages, output_text
     input_messages, output_text, output_tool_calls = map(
         resolve, (input_messages, output_text, output_tool_calls)
     )
     if resolved_content is not None:
-        # Classifier and evaluator inputs aren't captured content: they get main's whole view.
-        resolved_content(resolve(raw_messages, True), resolve(raw_text, True))
+        resolved_content(input_messages, output_text)
     if not store:
         return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none

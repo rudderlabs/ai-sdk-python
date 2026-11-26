@@ -964,8 +964,30 @@ def _is_mcp_server(server: Any) -> bool:
 
 
 def _result_size(result: Mapping[str, Any]) -> int:
-    body = {k: v for k, v in result.items() if k != "_meta"}
-    return len(json.dumps(body, separators=(",", ":"), ensure_ascii=False, default=str).encode())
+    """Compact JSON bytes without ``_meta``; each object is sized once, however often it appears."""
+    from ._call_content import _json_size
+
+    return _json_size({k: v for k, v in result.items() if k != "_meta"}, str)
+
+
+def _signal_view(resolved: Any) -> dict[str, Any]:
+    """What content types and pagination read, as main's stripped copy has it; nothing else is copied."""
+    from ._call_content import _Budget, byte_free
+
+    top = _mapping(resolved)
+    content, structured = top.get("content"), top.get("structuredContent")
+    shown = byte_free(structured, _Budget(1))  # None exactly when main's copy has none
+    return {
+        "content": [{"type": byte_free(_mapping(b).get("type"))} for b in content]
+        if isinstance(content, list | tuple)
+        else byte_free(content),
+        "structuredContent": {
+            k: byte_free(_mapping(structured).get(k)) for k in ("nextCursor", "next_cursor")
+        }
+        if isinstance(shown, Mapping)
+        else shown,
+        "nextCursor": byte_free(top.get("nextCursor")),
+    }
 
 
 def _content_types(result: Mapping[str, Any]) -> list[str]:
@@ -2543,7 +2565,7 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import _Budget, _Pass, _uncut, byte_free, null_values, unbounded
+        from ._call_content import _Budget, _Pass, _uncut, byte_free, whole_budget
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
@@ -2557,8 +2579,8 @@ class _Middleware:
             detached = _mapping(byte_free(resolved, copied))
             cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
             whole = _uncut(capture, result if shown is None else shown) if cut else resolved
-            # Signals and rule inputs aren't captured content: main's copy, made without the budget once cut.
-            view = _mapping(byte_free(whole, unbounded())) if cut else detached
+            # Signals aren't captured content: once cut, main's view of just the fields they read.
+            view = _signal_view(whole) if cut else detached
         else:
             original = _mapping(result) if isinstance(result, Mapping) else vars(result)
             detached = {}
@@ -2574,11 +2596,7 @@ class _Middleware:
         if capture_result:
             # Measure before stripping; ordinary values retain base's exact sizing.
             size = _result_size(
-                _mapping(null_values(whole, unbounded()))
-                if capture.serialized
-                else original
-                if shown is None
-                else shown
+                _mapping(whole) if capture.serialized else original if shown is None else shown
             )
             props["result_size_bytes"] = size
             props["result_tokens_estimate"] = size // 4
@@ -2593,7 +2611,10 @@ class _Middleware:
             _rule_result(original),
             capture=capture,
             capture_result=capture_result,
-            delivered=_rule_result(view) if shown is not None else _SAME,
+            # Only a rule's properties read this, so main's full copy is made only when a rule runs.
+            delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
+            if shown is not None
+            else _SAME,
             timestamp=stamp,
         )
 
@@ -2729,7 +2750,7 @@ class _Middleware:
             shared = capture or _Pass()
             if delivered is not _SAME and result is not None:
                 # What the rule saw as the handler's result is captured as the client received it.
-                shared.memo[id(result)] = (result, shared.resolve(delivered))
+                shared.memo[id(result)] = (result, shared.resolve(delivered()))
             detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
