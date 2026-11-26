@@ -75,6 +75,15 @@ def _ssn(match: str) -> bool:
     return area not in ("000", "666") and area[0] != "9" and group != "00" and serial != "0000"
 
 
+def _card_trailing_group(match: str) -> bool:
+    """Ends in a space or hyphen and 1-2 digits, and what precedes that is a Luhn-valid 13+ digit number."""
+    m = re.search("[ -][0-9]{1,2}$", match)
+    if m is None:
+        return False
+    head = match[: m.start()]
+    return len(_digits(head)) >= 13 and _luhn(head)
+
+
 def _iban(match: str) -> bool:
     """15-34 alphanumerics and ISO 7064 mod-97 == 1."""
     compact = match.replace(" ", "")
@@ -90,6 +99,7 @@ _CHECKS: dict[str, Callable[[str], bool]] = {
     "phone": _phone,
     "ssn": _ssn,
     "iban": _iban,
+    "card_trailing_group": _card_trailing_group,
 }
 
 
@@ -160,21 +170,23 @@ RULES: tuple[Rule, ...] = (
         check="iban",
     ),
     _rule("us_ssn", r"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])", "ssn", check="ssn"),
-    _rule(
-        "card",
-        r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?:(?<![ -][0-9])(?<![ -][0-9]{2})|(?!/))(?![0-9])",
-        "card",
-        check="luhn",
-    ),
+    _rule("card", r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])", "card", check="luhn"),
     _rule(
         "phone",
         r"(?<![A-Za-z0-9+])(?<![0-9][ .-])(?:\+[0-9]{1,3}(?:[ .-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})){2,6}|(?:\([0-9]{2,4}\)[ .-]?|[0-9]{2,4}[ .-])[0-9]{3,4}[ .-][0-9]{3,4}|[0-9]{4,5}[ .-][0-9]{5,6})(?![0-9A-Za-z]|[ .-][0-9])",  # noqa: E501 - the shared source, verbatim
         "phone",
         check="phone",
     ),
-    # Runs last, so it only takes an SSN with a lone trailing hyphen that no earlier rule (phone, card) took.
+    # Runs after phone and card, so it only takes an SSN with a lone trailing hyphen they did not take.
     _rule(
         "us_ssn_trailing_hyphen", r"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?=-(?![0-9]))", "ssn", check="ssn"
+    ),
+    # Last, so a phone number keeps `[phone]`; takes a card whose last group is one or two digits.
+    _rule(
+        "card_trailing_group",
+        r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
+        "card",
+        check="card_trailing_group",
     ),
 )
 
