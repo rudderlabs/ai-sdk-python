@@ -18,6 +18,17 @@ LONG_PROMPT = (
     "Where is my order? " * 100 + "Reach me at jane.doe@example.com or +1 415 555 0100. " + "Thanks. " * 260
 )
 LONG_ANSWER = "Your order ships tomorrow. " * 150
+# Same shape as LONG_PROMPT for masking's folded view: CJK with fullwidth punctuation, emoji with ZWJ.
+CJK_TEXT = (
+    "我的订单在哪里？请尽快回复，谢谢。" * 100  # noqa: RUF001 - fullwidth punctuation is the point
+    + "Reach me at jane.doe@example.com or +1 415 555 0100. "
+    + "谢谢（再次）。" * 300  # noqa: RUF001
+)
+EMOJI_TEXT = (
+    "Where is my order? 👩\u200d💻👍🏽 " * 100
+    + "Reach me at jane.doe@example.com or +1 415 555 0100. "
+    + "Thanks 👨\u200d👩\u200d👧 " * 260
+)
 TOOLS = [
     {
         "type": "function",
@@ -104,10 +115,16 @@ def chat_stream_events(chunks: int) -> list[bytes]:
 
 
 def _handler(
-    *, stream_chunks: int, long_answer: bool, fail_every: int | None
+    *, stream_chunks: int, long_answer: bool | str, fail_every: int | None
 ) -> Callable[[httpx.Request], tuple[int, bytes | list[bytes]]]:
     """Reply with a tool call or text, stream on request, and rate-limit every ``fail_every`` calls."""
-    text = _completion(LONG_ANSWER if long_answer else "Your order ships tomorrow.")
+    text = _completion(
+        long_answer
+        if isinstance(long_answer, str)
+        else LONG_ANSWER
+        if long_answer
+        else "Your order ships tomorrow."
+    )
     stream = chat_stream_events(stream_chunks)
     requests = 0
 
@@ -131,7 +148,9 @@ def _response(status: int, body: bytes | list[bytes], stream: Any) -> httpx.Resp
     return httpx.Response(status, headers={"content-type": "application/json"}, content=body)
 
 
-def fake_openai(*, stream_chunks: int = 100, long_answer: bool = False, fail_every: int | None = None) -> Any:
+def fake_openai(
+    *, stream_chunks: int = 100, long_answer: bool | str = False, fail_every: int | None = None
+) -> Any:
     """An ``openai.OpenAI`` client whose transport answers in process."""
     from openai import OpenAI
 

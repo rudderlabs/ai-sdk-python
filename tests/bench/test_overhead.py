@@ -20,7 +20,7 @@ from mcp import Client
 
 import rudderstack.ai
 from conftest import reset
-from perf_fakes import CHAT_PARAMS, LONG_PROMPT, NullAnalytics, fake_openai, mcp_server
+from perf_fakes import CHAT_PARAMS, CJK_TEXT, EMOJI_TEXT, LONG_PROMPT, NullAnalytics, fake_openai, mcp_server
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.mcp import wrap_mcp_server
 from rudderstack.ai.openai import wrap_openai
@@ -65,11 +65,14 @@ def settings(
     )
 
 
-def openai_scenario(scenario_id: str, what: str, *, long: bool = False) -> Scenario:
-    raw = fake_openai(long_answer=long)
-    wrapped = wrap_openai(fake_openai(long_answer=long))
-    params = {**CHAT_PARAMS, "messages": [{"role": "user", "content": LONG_PROMPT}]} if long else CHAT_PARAMS
-    start = {**USER, "prompt_text": LONG_PROMPT} if long else USER
+def openai_scenario(scenario_id: str, what: str, *, long: bool = False, text: str | None = None) -> Scenario:
+    """``long``: the 4 KB prompt and answer; ``text``: that text as both prompt and answer instead."""
+    prompt = text or LONG_PROMPT
+    answer: bool | str = text or long
+    raw = fake_openai(long_answer=answer)
+    wrapped = wrap_openai(fake_openai(long_answer=answer))
+    params = {**CHAT_PARAMS, "messages": [{"role": "user", "content": prompt}]} if long else CHAT_PARAMS
+    start = {**USER, "prompt_text": prompt} if long else USER
 
     def sdk() -> None:
         with ai_interaction(**start):
@@ -125,6 +128,18 @@ def test_interaction_openai_content() -> None:
     settings(capture_content=True, emit_llm_calls=True)
     what = "4 KB prompt and answer, capture_content and emit_llm_calls on, all text masked"
     record(measure(openai_scenario("interaction/openai+content", what, long=True)))
+
+
+def test_interaction_openai_content_cjk() -> None:
+    settings(capture_content=True, emit_llm_calls=True)
+    what = "interaction/openai+content with CJK text with fullwidth punctuation"
+    record(measure(openai_scenario("interaction/openai+content-cjk", what, long=True, text=CJK_TEXT)))
+
+
+def test_interaction_openai_content_emoji() -> None:
+    settings(capture_content=True, emit_llm_calls=True)
+    what = "interaction/openai+content with emoji with ZWJ sequences"
+    record(measure(openai_scenario("interaction/openai+content-emoji", what, long=True, text=EMOJI_TEXT)))
 
 
 def test_interaction_openai_spans() -> None:
