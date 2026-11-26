@@ -1122,6 +1122,16 @@ def fit_response_properties(properties: dict[str, Any], custom: Iterable[str]) -
     return {k: v for k, v in fitted.items() if k not in set(custom) or k == "sample_rate"}
 
 
+def report_if_refused(queued: Any) -> bool:
+    """Report an event the client refused (rudder-sdk-python returns ``(False, msg)`` on a full queue)."""
+    global _unflushed
+    if isinstance(queued, tuple) and queued and queued[0] is False:
+        _unflushed = True  # a full queue still holds events for the exit flush
+        report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
+        return True
+    return False
+
+
 def _emit(
     analytics: AnalyticsClient | None,
     event: str,
@@ -1170,9 +1180,7 @@ def _emit(
     except Exception as exc:
         report("internal", "track", exc)
         return
-    # rudder-sdk-python returns (False, msg) when its queue is full and the event is dropped.
-    if isinstance(queued, tuple) and queued and queued[0] is False:
-        report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
+    if report_if_refused(queued):
         return
     global _unflushed
     _unflushed = True
