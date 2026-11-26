@@ -426,3 +426,20 @@ _values = st.recursive(
 @given(_values)
 def test_json_size_equals_the_compact_json_length(value: Any) -> None:
     assert _json_size(value) == compact(value)
+
+
+def test_classifier_inputs_are_whole_past_the_budget() -> None:
+    # Classifier and evaluator inputs aren't captured content, so the budget never shortens them.
+    from rudderstack.ai._call_content import capture_call_content
+
+    seen: list[int] = []
+    messages = [{"role": "user", "content": str(i)} for i in range(40_000)]  # 120,001 values
+    capture_call_content(
+        messages,
+        None,
+        None,
+        lambda s: s,
+        resolved_content=lambda m, t: seen.append(len(m)),
+        store=False,
+    )
+    assert seen == [40_000]

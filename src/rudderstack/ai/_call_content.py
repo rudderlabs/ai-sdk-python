@@ -816,9 +816,9 @@ def capture_call_content(
     capture: _Pass = (_call_details.get() or {}).get("content_capture") or _Pass(portable=_config.emit_spans)
     capture.portable = _config.emit_spans
 
-    def resolve(value: Any) -> Any:
+    def resolve(value: Any, whole: bool = False) -> Any:
         try:
-            return capture.resolve(value)
+            return _uncut(capture, value) if whole else capture.resolve(value)
         except Exception:
             logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
             return None
@@ -829,7 +829,7 @@ def capture_call_content(
     )
     if resolved_content is not None:
         # Classifier and evaluator inputs aren't captured content: they get main's whole view.
-        resolved_content(*(_uncut(capture, v) for v in (raw_messages, raw_text)))
+        resolved_content(resolve(raw_messages, True), resolve(raw_text, True))
     if not store:
         return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none
