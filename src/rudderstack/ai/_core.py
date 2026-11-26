@@ -2409,6 +2409,7 @@ class Interaction:
                 _warn_emit(
                     "invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction"
                 )
+                self._counted_tool_ids = None  # the rejected snapshot's IDs must not carry over
                 Interaction.__init__(self, **fresh_options)
                 return
             self._untracked = True

@@ -8,7 +8,7 @@ import time
 import pytest
 
 from conftest import continue_from_pause as continue_from_pause
-from rudderstack.ai import configure, start_interaction
+from rudderstack.ai import Interaction, configure, start_interaction
 
 MODES = ["in-process", "json"]
 
@@ -861,6 +861,23 @@ def test_a_restore_keeps_the_newest_counted_tool_ids_under_its_own_limit(analyti
         report_again(i, f"c{n}")
     i.end()
     assert tool_events_by_id(analytics, "Approved") == {"c1": 2, "c2": 1, "c3": 1}
+
+
+def test_a_restore_that_falls_back_forgets_the_rejected_snapshots_counted_tool_ids(analytics, monkeypatch):
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    snapshot = portable(first.pause())
+
+    def boom(self):
+        raise RuntimeError("restore failed")
+
+    monkeypatch.setattr(Interaction, "_restart_order", boom)
+    i = start_interaction(resume=snapshot)
+    monkeypatch.undo()
+    assert i.id != first.id
+    report_again(i)
+    i.end()
+    assert tool_counts(analytics)[-1] == 1
 
 
 @pytest.mark.parametrize("bad", [None, "c1", {"c1": 1}, [""], [1], ["c1", None]])
