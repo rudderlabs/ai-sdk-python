@@ -75,12 +75,13 @@ class _Budget:
         self.buffers: dict[int, bool] = {}
 
     def is_bytes(self, v: Any) -> bool:
-        """:func:`_is_bytes`, scanning a shared ``Buffer`` once rather than at every place it appears."""
-        if not isinstance(v, dict) or v.get("type") != "Buffer":
+        """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
+        data = v.get("data") if isinstance(v, dict) and v.get("type") == "Buffer" else None
+        if not isinstance(data, list):
             return _is_bytes(v)
-        if id(v) not in self.buffers:
-            self.buffers[id(v)] = _is_bytes(v)
-        return self.buffers[id(v)]
+        if id(data) not in self.buffers:
+            self.buffers[id(data)] = all(_is_byte(n) for n in data)
+        return self.buffers[id(data)]
 
     def take(self, values: int = 1) -> bool:
         """Count more values; ``False`` once they don't fit, so the walk stops and leaves the rest out."""
@@ -721,10 +722,12 @@ def _tool_calls_of(output_tool_calls: Any, plain: Callable[..., Any] = _plain_or
         return calls
     budget = _Budget()  # one for the field, so calls sharing a large argument can't multiply it
     for t in output_tool_calls:
-        if not budget.take(3):  # the call, its name and its arguments
+        if not budget.take():
             break
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
+        if not budget.take(1 if t.get("arguments") is None else 2):  # its name and any arguments
+            break
         arguments = plain(t.get("arguments"), budget)
         if arguments is None:
             calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})

@@ -130,6 +130,11 @@ def shared_dicts() -> dict[str, Any]:
     return value
 
 
+def _wrappers() -> list[dict[str, Any]]:
+    data = [0] * 25_000
+    return [{"type": "Buffer", "data": data} for _ in range(70_000)]  # distinct wrappers, one data list
+
+
 WALKS: dict[str, Callable[[], Any]] = {
     "shared": lambda: strip_binary(shared_graph()),
     "generated": lambda: strip_binary(Fan()),
@@ -140,6 +145,7 @@ WALKS: dict[str, Callable[[], Any]] = {
     "odd_keys": lambda: strip_binary(OddKeys()),
     "result_size": lambda: capture_properties({}, shared_tuples(), True)[0],
     "shared_buffers": lambda: strip_binary([{"type": "Buffer", "data": [0] * 25_000}] * 70_000),
+    "shared_buffer_data": lambda: strip_binary(_wrappers()),
     "tool_calls": lambda: _tool_calls_of([{"name": "t", "arguments": ["v"] * 90_000}] * 50, _plain_or_none),
     "product_tool_calls": lambda: _tool_calls_of(
         [{"name": "t", "arguments": ["v"] * 90_000}] * 50, _product_plain_or_none
@@ -179,6 +185,11 @@ def test_a_serialized_result_is_sized_by_its_captured_copy() -> None:
     capped = [[0] * 270] * 369  # the 100,000 values the budget keeps: the list and 369 full rows
     assert capture_properties({}, SharedDump(), True)[1] == compact(capped)
     assert capture_properties({}, [[0] * 270] * 1000, True)[1] == compact([[0] * 270] * 1000)
+
+
+def test_tool_calls_without_arguments_keep_their_budget() -> None:
+    calls = _tool_calls_of([{"name": "t"}] * 40_000)  # 80,001 values: within the budget
+    assert len(calls) == 40_000
 
 
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
