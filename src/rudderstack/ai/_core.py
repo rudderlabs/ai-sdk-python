@@ -943,10 +943,20 @@ Measured as Node does (compact UTF-8 JSON); 512 bytes are kept for the fields ru
 (type, messageId, timestamp, channel, integrations, context.library: about 220 bytes)."""
 
 
+def _sized_form(value: Any) -> Any:
+    """Built-in bytes as the decoded text the client sends (no app code runs); ``str()`` for the rest."""
+    if type(value) in (bytes, bytearray):
+        try:
+            return value.decode()
+        except UnicodeDecodeError:
+            pass
+    return str(value)
+
+
 def _properties_bytes(properties: Mapping[str, Any]) -> int:
     try:
         # backslashreplace: a lone surrogate counts as its 6-byte escape, as in Node, instead of raising
-        dumped = json.dumps(properties, ensure_ascii=False, separators=(",", ":"), default=str)
+        dumped = json.dumps(properties, ensure_ascii=False, separators=(",", ":"), default=_sized_form)
         return len(dumped.encode(errors="backslashreplace"))
     except (TypeError, ValueError):
         return 0  # not serializable here (a cycle): left to the client, as before
@@ -1045,7 +1055,8 @@ def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integ
 
     ``properties`` shrink into the room the rest leaves, then the app's ``context`` goes (our
     ``wrapperLibrary`` stays), then an outer ``wrapperLibrary`` nested in ours, else the event is dropped
-    (``False``). A message that can't be measured is left to the client, as before.
+    (``False``). A message that can't be measured is left to the client, as before; one known to be over
+    whose trimming fails is dropped.
     """
     properties, context = message["properties"], message["context"]
     try:
@@ -1055,6 +1066,9 @@ def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integ
             return True
         if _message_bytes(message) < MAX_MESSAGE_BYTES:
             return True
+    except (TypeError, ValueError, RecursionError):
+        return True
+    try:
         message["properties"] = fit_properties(event, properties, MAX_MESSAGE_BYTES - 1 - rest)
         if _message_bytes(message) < MAX_MESSAGE_BYTES:
             return True
@@ -1067,8 +1081,7 @@ def fit_message(event: str, message: dict[str, Any], properties_fit: bool, integ
             if _message_bytes(message) < MAX_MESSAGE_BYTES:
                 return True
     except (TypeError, ValueError, RecursionError):
-        message["properties"], message["context"] = properties, context
-        return True
+        pass  # trimming failed on a message known to be over: dropped, never sent oversized
     _warn_emit("event_dropped_too_large", "%s was over 32 KiB after trimming; dropped it", event)
     return False
 

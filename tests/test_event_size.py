@@ -7,6 +7,7 @@ import json
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from rudderstack.ai._core import _emit
 
 LIMIT = 32 * 1024
 BIG_CONTEXT = {"traits": {"bio": "x" * 9000}}
@@ -53,6 +54,27 @@ def test_a_value_that_grows_when_decoded_is_sized_as_sent(analytics):
 def test_a_lone_surrogate_does_not_exempt_an_event_from_the_budget(analytics):
     # json.dumps keeps a lone surrogate (from surrogateescape decoding) that strict UTF-8 can't encode.
     start_interaction(user_id="u").end(extra_properties={"note": "\ud800" + "y" * 40_000})
+    assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
+
+
+def test_control_bytes_are_sized_as_the_client_sends_them(analytics):
+    # str(b"\x00") is 4 characters; the client sends the decoded "\u0000", 6.
+    start_interaction(user_id="u").end(extra_properties={"note": b"\x00" * 5500})
+    assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
+
+
+def test_a_lone_surrogate_in_input_messages_is_trimmed_not_sent_oversized(analytics):
+    text = "y" * 25_000 + "\ud800"  # trimming starts at the end, so it meets the surrogate first
+    _emit(
+        analytics.client,
+        "size_probe",
+        "u",
+        None,
+        {"input_messages": [{"role": "user", "parts": [{"type": "text", "content": text}]}]},
+        integration=None,
+        context={"traits": {"bio": "x" * 10_000}},
+    )
+    assert analytics.named("size_probe")
     assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
 
 
