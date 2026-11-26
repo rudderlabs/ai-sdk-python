@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -57,9 +58,16 @@ def test_a_lone_surrogate_does_not_exempt_an_event_from_the_budget(analytics):
     assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
 
 
-def test_control_bytes_are_sized_as_the_client_sends_them(analytics):
+@pytest.mark.parametrize("note", [b"\x00" * 5500, {b"\x00" * 5500}], ids=["bytes", "set of bytes"])
+def test_control_bytes_are_sized_as_the_client_sends_them(analytics, note):
     # str(b"\x00") is 4 characters; the client sends the decoded "\u0000", 6.
-    start_interaction(user_id="u").end(extra_properties={"note": b"\x00" * 5500})
+    start_interaction(user_id="u").end(extra_properties={"note": note})
+    assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
+
+
+def test_decimals_are_sized_as_the_floats_the_client_sends(analytics):
+    # str(Decimal("1E+15")) is 5 characters; the client sends 1000000000000000.0, 18.
+    start_interaction(user_id="u").end(extra_properties={"note": [Decimal("1E+15")] * 3000})
     assert all(_wire_bytes(m) <= LIMIT for m in analytics.events), [_wire_bytes(m) for m in analytics.events]
 
 

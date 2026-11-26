@@ -944,12 +944,16 @@ Measured as Node does (compact UTF-8 JSON); 512 bytes are kept for the fields ru
 
 
 def _sized_form(value: Any) -> Any:
-    """Built-in bytes as the decoded text the client sends (no app code runs); ``str()`` for the rest."""
+    """Built-in bytes, Decimal and set as the client sends them (no app code runs); ``str()`` for the rest."""
     if type(value) in (bytes, bytearray):
         try:
             return value.decode()
         except UnicodeDecodeError:
             pass
+    if type(value) is Decimal:
+        return float(value)
+    if type(value) is set:
+        return list(value)  # the client sends a list, its items sized as above
     return str(value)
 
 
