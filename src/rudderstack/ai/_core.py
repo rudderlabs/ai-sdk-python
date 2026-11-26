@@ -2089,24 +2089,40 @@ _next_owner_order = 0
 
 @dataclass
 class _Paused:
-    """A pause's admission slot and identity, without retaining its interaction or request context."""
+    """What a pause leaves for a restore by its token, without retaining its interaction or its work."""
 
     interaction_id: str
     identity: tuple[str, str | None, str | None, str | None]
     interaction: weakref.ReferenceType[Interaction]
-    binding: _Continuation
+    binding: weakref.ReferenceType[_Continuation]
     owner_order: int
 
 
-# Keep the token and slot even when the app drops the object and keeps only its JSON snapshot.
-# A matching restore consumes the slot; a live object can also release it by resuming or ending.
+# Token to pause, oldest first. A live paused object counts toward admission through
+# ``_paused_interactions`` and its own restore always succeeds. Once it is collected the entry only lets a
+# restore find the work saved under the pause (alive while that work holds the binding); it counts
+# nowhere and is dropped when the work is gone or past ``max_open_interactions`` entries.
 _pause_slots: dict[str, _Paused] = {}
+
+
+def _prune_pause_slots_locked(cap: int) -> None:
+    """Drop collected pauses whose saved work is gone, then the oldest beyond ``cap``."""
+    collected = []
+    for token, slot in list(_pause_slots.items()):
+        if slot.interaction() is not None:
+            continue
+        if slot.binding() is None:
+            del _pause_slots[token]
+        else:
+            collected.append(token)
+    for token in collected[: max(0, len(collected) - cap)]:
+        del _pause_slots[token]
 
 
 class _Continuation:
     """The latest object continuing a run restored from a JSON snapshot in this process."""
 
-    __slots__ = ("current",)
+    __slots__ = ("__weakref__", "current")
 
     def __init__(self, current: Interaction) -> None:
         self.current = weakref.ref(current)
@@ -2193,51 +2209,45 @@ def _identity(interaction: Interaction) -> tuple[str, str | None, str | None, st
 
 
 def _register_interaction(interaction: Interaction, *, restored: bool, token: str | None = None) -> bool:
-    """Admit atomically; a restore takes a paused slot only when its identity match is unique."""
+    """Admit atomically; a restore takes its own live paused slot, else is admitted normally."""
     global _next_owner_order
     try:
         # Sweeps end interactions and emit events, so they must run outside the registry lock.
         _sweep_open()
         cap = _limits().max_open_interactions
         with _registry_lock:
-            full = len(_open_interactions) + len(_pause_slots) >= cap
+            full = len(_open_interactions) + len(_paused_interactions) >= cap
         if full:
             _sweep_open(force=True)
         with _registry_lock:
-            previous = None
-            slot = None
-            if restored:
-                slot = _pause_slots.get(token) if token else None
-                identity = _identity(interaction)
-                if slot is not None and slot.identity != identity:
-                    slot = None
-                if slot is not None:
-                    owner = slot.interaction()
-                    # Public IDs cannot prove which of several live objects produced the snapshot.
-                    others = [
-                        i
-                        for i in list(_open_interactions.values()) + list(_paused_interactions.values())
-                        if i is not owner and not i.ended and _identity(i) == identity
-                    ]
-                    if others or (owner is not None and not owner.paused):
-                        slot = None
-                    else:
-                        previous = owner
-            if slot is not None:
-                assert token is not None
-                _pause_slots.pop(token, None)
-                if previous is not None:
-                    _paused_interactions.pop(id(previous), None)
-                slot.binding.current = weakref.ref(interaction)
-                _continuations[interaction] = slot.binding
-                interaction._owner_order = slot.owner_order
-            elif len(_open_interactions) + len(_pause_slots) < cap:
+            slot = _pause_slots.get(token) if restored and token else None
+            if slot is not None and slot.identity != _identity(interaction):
+                slot = None  # another tenant's snapshot never takes a pause's registration
+            previous = slot.interaction() if slot is not None else None
+            if previous is not None and (not previous.paused or previous.ended):
+                slot, previous = None, None
+            if slot is not None and any(
+                i is not previous and not i.ended and _identity(i) == slot.identity
+                for i in (*_open_interactions.values(), *_paused_interactions.values())
+            ):
+                slot, previous = None, None  # public IDs cannot say which identical live object it was
+            if previous is not None:
+                _paused_interactions.pop(id(previous), None)
+                interaction._owner_order = previous._owner_order
+                admitted = True
+            elif len(_open_interactions) + len(_paused_interactions) < cap:
                 _next_owner_order += 1
                 interaction._owner_order = _next_owner_order
-                full = False
+                admitted = True
             else:
-                full = True
-            if slot is not None or not full:
+                admitted = False
+            if admitted:
+                if slot is not None and token is not None:
+                    _pause_slots.pop(token, None)
+                    binding = slot.binding()
+                    if binding is not None:  # its saved work continues in the restored run
+                        binding.current = weakref.ref(interaction)
+                        _continuations[interaction] = binding
                 _open_interactions[id(interaction)] = interaction
                 return True
         report_sdk(
@@ -4762,8 +4772,15 @@ class Interaction:
             if _open_interactions.pop(id(self), None) is self:
                 _paused_interactions[id(self)] = self
             _pause_slots[self._pause_token] = _Paused(
-                self.id, _identity(self), weakref.ref(self), continuation(self), self._owner_order
+                self.id,
+                _identity(self),
+                weakref.ref(self),
+                weakref.ref(continuation(self)),
+                self._owner_order,
             )
+            cap = _limits().max_open_interactions
+            if len(_pause_slots) > cap:
+                _prune_pause_slots_locked(cap)
         for pin in list(self._pins):
             pin.strong = None  # a dropped paused run may be collected; its spans follow the binding
         for stream in open_streams:

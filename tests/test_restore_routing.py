@@ -385,8 +385,7 @@ def test_collected_continuation_never_revives_the_superseded_pause(analytics, se
     assert len(calls) == 1 and calls[0]["properties"]["interaction_id"] != original.id
 
 
-@pytest.mark.parametrize("restore_elsewhere", [False, True])
-def test_collected_pause_keeps_only_its_token_and_slot(analytics, restore_elsewhere):
+def test_collected_pause_releases_its_slot_and_restores_under_normal_admission(analytics):
     import gc
     import weakref
 
@@ -394,41 +393,102 @@ def test_collected_pause_keeps_only_its_token_and_slot(analytics, restore_elsewh
     owner = ai.start_interaction(user_id="owner", interaction_id="shared", conversation_id="conversation")
     owner.record_call(provider="openai", model="gpt-test", input_tokens=10, output_tokens=4)
     snapshot = json.loads(json.dumps(owner.pause()))
+    # While the paused object is alive it counts, and nothing else is admitted.
+    assert ai.start_interaction(user_id="other")._untracked
     reference = weakref.ref(owner)
     del owner
     gc.collect()
     assert reference() is None
-    # Keeping only the serialized snapshot still reserves this pause's admission slot.
-    assert snapshot["pause_token"] in _core._pause_slots
-    assert ai.start_interaction(user_id="other", interaction_id="shared")._untracked
-    assert ai.start_interaction(resume={**snapshot, "interaction_id": "other"})._untracked
-    if restore_elsewhere:
-        script = """
-import json, sys
-import rudderstack.ai as ai
-ai.configure(limits={'max_open_interactions': 1})
-owner = ai.start_interaction(resume=json.loads(sys.stdin.read()))
-assert not owner._untracked and owner.user_id == 'owner'
-assert owner.conversation_id == 'conversation'
-assert owner.record_call(provider='openai', model='gpt-test', input_tokens=5, output_tokens=2)
-owner.end()
-assert not ai.start_interaction(user_id='next')._untracked
-"""
-        subprocess.run(
-            [sys.executable, "-c", script],
-            input=json.dumps(snapshot),
-            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        # A restore elsewhere cannot consume this process's slot; its own matching restore can.
-        assert ai.start_interaction(user_id="other")._untracked
+    # Collected: the slot is released, and the snapshot restores under normal admission.
+    other = ai.start_interaction(user_id="other")
+    assert not other._untracked
+    assert ai.start_interaction(resume=snapshot)._untracked
+    other.end()
     restored = ai.start_interaction(resume=snapshot)
     assert not restored._untracked and restored.user_id == "owner"
-    assert restored.conversation_id == "conversation"
     assert restored.record_call(provider="openai", model="gpt-test", input_tokens=5, output_tokens=2)
     restored.end()
     assert sum(e["properties"]["total_input_tokens"] for e in analytics.named("ai_response_received")) == 15
-    assert not _core._pause_slots
-    assert not ai.start_interaction(user_id="next")._untracked
+
+
+def test_dropped_pauses_release_slots_and_keep_the_token_map_bounded(analytics):
+    import gc
+
+    ai.configure(limits={"max_open_interactions": 100})
+    for _ in range(20_000):
+        ai.start_interaction(user_id="u", emit_prompt=False).pause()
+    gc.collect()
+    assert len(_core._pause_slots) <= 100
+    assert len(_core._open_interactions) + len(_core._paused_interactions) == 0
+    fresh = ai.start_interaction(user_id="fresh")
+    assert not fresh._untracked and fresh.record_call(provider="openai", model="gpt-test")
+    fresh.end()
+
+
+@pytest.mark.parametrize("evicted", [False, True])
+def test_collected_pause_token_continues_saved_work_until_evicted(analytics, make_client, evicted):
+    import gc
+    from concurrent.futures import ThreadPoolExecutor
+
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+    from test_join_framework_runs import _saved_config as saved_config
+
+    ai.configure(emit_llm_calls=True, limits={"max_open_interactions": 2})
+    tenant_b = make_client()
+    owner = ai.start_interaction(interaction_id="shared", user_id="tenant-a")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        config = pool.submit(saved_config, RudderStackCallbackHandler(), owner).result()
+    snapshot = json.loads(json.dumps(owner.pause()))
+    del owner
+    gc.collect()
+    if evicted:
+        # Later collected pauses, each holding saved work, push the first token out of the map.
+        keep = []
+        for n in range(3):
+            later = ai.start_interaction(user_id=f"later-{n}")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                keep.append(pool.submit(saved_config, RudderStackCallbackHandler(), later).result())
+            later.pause()
+            del later
+            gc.collect()
+        assert snapshot["pause_token"] not in _core._pause_slots
+    restored = ai.start_interaction(resume=snapshot)
+    # Another tenant's snapshot with the same public ID never reaches that work.
+    foreign = ai.start_interaction(resume={**snapshot, "user_id": "tenant-b"}, analytics=tenant_b.client)
+    FakeListChatModel(responses=["private-a"]).invoke("late", config)
+    foreign.end()
+    restored.end()
+    assert "private-a" not in str(tenant_b.events)
+    counted = sum(e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received"))
+    assert counted == (0 if evicted else 1)
+
+
+def test_live_paused_object_counts_and_restores_at_the_cap(analytics):
+    ai.configure(limits={"max_open_interactions": 1})
+    owner = ai.start_interaction(user_id="u", emit_prompt=False)
+    snapshot = json.loads(json.dumps(owner.pause()))
+    assert ai.start_interaction(user_id="other")._untracked
+    restored = ai.start_interaction(resume=snapshot)
+    assert not restored._untracked
+    restored.end()
+
+
+def test_snapshot_without_a_token_takes_no_paused_slot(analytics):
+    ai.configure(limits={"max_open_interactions": 3})
+    options = {"interaction_id": "same-id", "user_id": "u", "conversation_id": "c"}
+    first = ai.start_interaction(**options)
+    second = ai.start_interaction(**options)
+    snapshots = []
+    for owner in (first, second):
+        snapshot = json.loads(json.dumps(owner.pause()))
+        snapshot.pop("pause_token")
+        snapshots.append(snapshot)
+    restored = ai.start_interaction(resume=snapshots[0])
+    assert not restored._untracked
+    # Neither paused tenant lost its registration; the new run took a third slot.
+    assert first.paused and second.paused
+    assert id(first) in _core._paused_interactions and id(second) in _core._paused_interactions
+    assert ai.start_interaction(user_id="full")._untracked
+    restored.end()
