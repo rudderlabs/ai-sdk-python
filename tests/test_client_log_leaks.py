@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, tzinfo
@@ -272,28 +273,66 @@ def test_plain_fields_are_handed_over_as_they_are():
     assert client_safe("e", fields) is fields
 
 
-OVERSIZED: dict[str, Callable[[], Any]] = {
-    "action_details": lambda: track_action(
-        "feedback_given", interaction_id="i", conversation_id="c", action_details={"notes": SECRET * 1500}
+# case -> (event, outcome, run); the outcomes are shared with the Node.js and Go SDKs.
+OVERSIZED: dict[str, tuple[str, str, Callable[[], Any]]] = {
+    "action_details": (
+        "ai_user_action",
+        "dropped",  # nothing in it the SDK may trim, as in Node.js (Go also drops the details)
+        lambda: track_action(
+            "feedback_given", interaction_id="i", conversation_id="c", action_details={"notes": SECRET * 1500}
+        ),
     ),
-    "context": lambda: start_interaction(user_id="u", context={"traits": {"bio": SECRET * 1500}}).end(),
-    "user ID": lambda: track_action(
-        "copied_response", interaction_id="i", conversation_id="c", user_id=SECRET * 1300
+    "context": (
+        "ai_response_received",
+        "sent",  # without the app's context
+        lambda: start_interaction(user_id="u", context={"traits": {"bio": SECRET * 1500}}).end(),
     ),
-    "prompt text and context": lambda: start_interaction(
-        user_id="u", prompt_text=SECRET * 1100, context={"traits": {"plan": SECRET * 120}}
-    ).end(),
+    "user ID": (
+        "ai_user_action",
+        "dropped",
+        lambda: track_action(
+            "copied_response", interaction_id="i", conversation_id="c", user_id=SECRET * 1300
+        ),
+    ),
+    "text that fits once the context goes": (
+        "ai_response_received",
+        "sent",  # keeps its text
+        lambda: start_interaction(user_id="u", context={"traits": {"bio": SECRET * 1200}}).end(
+            response_text="a" * 8000
+        ),
+    ),
+    "prompt text and context": (
+        "ai_user_prompt_created",
+        "sent",  # without prompt_text
+        lambda: start_interaction(
+            user_id="u", prompt_text=SECRET * 1100, context={"traits": {"plan": SECRET * 120}}
+        ).end(),
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(OVERSIZED))
 def test_an_oversized_event_never_reaches_the_clients_log(analytics, monkeypatch, caplog, case):
+    event, outcome, run = OVERSIZED[case]
     configure(analytics=analytics.client, capture_content=True)
     monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
     caplog.set_level(logging.DEBUG, logger="rudderstack.ai")
-    OVERSIZED[case]()
-    analytics.server.reset()
+    run()
+    sent = analytics.named(event)
     assert "8812" not in _logged(caplog)
+    if outcome == "dropped":
+        assert not sent
+        assert f"{event} was over 32 KiB after trimming; dropped it" in caplog.text
+        return
+    message = sent[0]
+    wire = {k: v for k, v in message.items() if k != "_write_key"}  # the mock's own tag
+    assert len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode()) <= 32 * 1024
+    if case == "context":
+        assert "traits" not in message["context"]
+    if case == "text that fits once the context goes":
+        assert message["properties"]["response_text"] == "a" * 8000
+    if case == "prompt text and context":
+        assert "prompt_text" not in message["properties"]
 
 
 def test_a_decodable_value_is_sent_decoded(analytics):

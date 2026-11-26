@@ -275,7 +275,7 @@ For streaming, pass `run_config=RunConfig(streaming_mode=StreamingMode.SSE)` and
 | `export_all_spans` | `False` | Export every span, not only AI spans. |
 | `filter` | `None` | `(span) -> bool`; wins over `export_all_spans` and `is_ai_span`. |
 | `resolve_identity` | `None` | `(span) -> {"user_id": ..., "anonymous_id": ...}`; falls back to the default when it returns neither or raises. |
-| `max_event_bytes` | `32000` | Size limit per event. |
+| `max_event_bytes` | `32000` | Size limit per event. Values above 32000 are capped, as in the Node.js and Go SDKs. |
 | `event_name` | `"ai_otel_span"` | Track event name. |
 | `extra_properties` | `None` | A mapping or `(span) -> mapping`; never overrides the event's own properties. |
 | `processor` | `"batch"` | Processor/setup only. `"batch"` or `"simple"`. |
@@ -317,7 +317,7 @@ See [Span privacy](privacy.md#span-privacy).
 
 ## Size limits
 
-SDK spans and the exporter keep the event the SDK builds, including properties, track context and identity, within `max_event_bytes` (default 32,000 bytes). The analytics client may add its own small envelope fields (`type`, `channel`, `library`, `integrations`, timestamps); those additions are outside this budget. It measures the SDK event using the RudderStack Python client's JSON serialization and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
+SDK spans and the exporter keep the event the SDK builds, including properties, track context and identity, within `max_event_bytes` (default 32,000 bytes). The analytics client may add its own small envelope fields (`type`, `channel`, `library`, `integrations`, timestamps); those additions are outside this budget. It measures the SDK event as compact UTF-8 JSON, as the Node.js and Go SDKs do, so a span keeps the same content in each (the RudderStack Python client escapes non-ASCII text, so what it sends can be larger) and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
 
 ## Framework integration spans
 

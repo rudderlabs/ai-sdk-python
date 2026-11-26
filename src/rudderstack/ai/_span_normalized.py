@@ -11,6 +11,9 @@ from ._span_event import default_resolve_identity, message_size, summary_propert
 from ._span_otlp import encode_span
 from ._version import __version__
 
+_MAX_EVENT_BYTES = 32_000
+"""``max_event_bytes`` above this is capped, as in Node.js and Go."""
+
 
 def span_message(
     span: Any, *, max_event_bytes: int = 32_000, delivery_core: dict[str, Any] | None = None, **options: Any
@@ -20,6 +23,7 @@ def span_message(
     With ``delivery_core`` (an SDK span that replaced or covered an OTel span), an oversized message
     sheds optional fields instead of being dropped.
     """
+    max_event_bytes = min(max_event_bytes, _MAX_EVENT_BYTES)
     message = _build_message(span, **options)
     if not truncate_to_fit(message, max_event_bytes):
         if delivery_core is not None:
@@ -37,6 +41,7 @@ def span_message(
 
 def span_delivery_core(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> dict[str, Any] | None:
     """The mandatory core of ``span``'s message, if it fits with room for completion; else ``None``."""
+    max_event_bytes = min(max_event_bytes, _MAX_EVENT_BYTES)
     try:
         core = mandatory_span_core(_build_message(span, **options))
     except Exception:

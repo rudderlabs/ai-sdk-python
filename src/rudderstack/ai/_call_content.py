@@ -44,7 +44,8 @@ def parse_tool_value(value: Any) -> Any:
 
 
 def _bytes(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    dumped = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return len(dumped.encode(errors="backslashreplace"))  # a lone surrogate counts as its escape, as in Node
 
 
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
@@ -695,7 +696,7 @@ def _leaves(value: Any, out: list[_Leaf], system: bool, in_content: bool = False
 
 def _json_bytes(ch: str) -> int:
     """UTF-8 bytes one code point takes inside a compact JSON string (escapes counted)."""
-    return len(json.dumps(ch, ensure_ascii=False).encode()) - 2
+    return len(json.dumps(ch, ensure_ascii=False).encode(errors="backslashreplace")) - 2
 
 
 def _longest(pool: list[_Leaf]) -> _Leaf | None:
