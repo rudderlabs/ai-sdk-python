@@ -74,6 +74,7 @@ class _Budget:
 
     def __init__(self, values: int = MAX_NODES) -> None:
         self.left = values - 1
+        self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
 
     def is_bytes(self, v: Any) -> bool:
@@ -90,7 +91,7 @@ class _Budget:
     def take(self, values: int = 1) -> bool:
         """Count more values; ``False`` once they don't fit, so the walk stops and leaves the rest out."""
         if self.left < values:
-            self.left = 0
+            self.left, self.cut = 0, True
             return False
         self.left -= values
         return True
@@ -702,7 +703,7 @@ def _is_bytes(v: Any) -> bool:
     return False
 
 
-def byte_free(value: Any) -> Any:
+def byte_free(value: Any, budget: _Budget | None = None) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any) -> Any:
@@ -722,7 +723,7 @@ def byte_free(value: Any) -> Any:
             }
         return v
 
-    return walk(_plain_or_none(value))
+    return walk(_plain_or_none(value, budget))
 
 
 def strip_binary(value: Any) -> Any:

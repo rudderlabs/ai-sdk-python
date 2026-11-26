@@ -2543,7 +2543,7 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import _Pass, byte_free, null_values
+        from ._call_content import _Budget, _Pass, byte_free, null_values
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
@@ -2553,7 +2553,8 @@ class _Middleware:
         if capture_result:
             resolved = capture.resolve(result if shown is None else shown)
             original = _mapping(_wire(result)) if v1 else _mapping(result)
-            detached = _mapping(byte_free(resolved))
+            copied = _Budget()
+            detached = _mapping(byte_free(resolved, copied))
         else:
             original = _mapping(result) if isinstance(result, Mapping) else vars(result)
             detached = {}
@@ -2578,7 +2579,8 @@ class _Middleware:
             props["result_size_bytes"] = size
             props["result_tokens_estimate"] = size // 4
             # Once the budget cut the copy, read these signals from the whole result, as isError is.
-            signals = (_mapping(shown) if shown is not None else original) if capture.cut else detached
+            cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
+            signals = (_mapping(shown) if shown is not None else original) if cut else detached
             _put(props, "result_content_types", _content_types(signals))
             props["result_paginated"] = _paginated(signals)
         stamp = self._stamp(completed)

@@ -283,6 +283,15 @@ def test_a_shared_sequence_span_attribute_is_bounded() -> None:
     assert "finish_reasons" not in summary
 
 
+def test_the_copy_pass_reports_a_cut_the_resolve_pass_did_not_make() -> None:
+    from rudderstack.ai._call_content import _Budget, _Pass, byte_free
+
+    capture, copied = _Pass(), _Budget()
+    resolved = capture.resolve({"_meta": {"rows": [[0] * 270] * 1000}, "content": [{"type": "text"}]})
+    assert not capture.cut  # the rows are shared, so resolving them stays within the budget
+    assert "content" not in byte_free(resolved, copied) and copied.cut  # copying them does not
+
+
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
     value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
     assert len(_product_plain_or_none(value)) == MAX_NODES - 1
