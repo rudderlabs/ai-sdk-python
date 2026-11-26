@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import itertools
 import json
 import sys
 import time
@@ -18,6 +19,7 @@ import rudderstack.ai as ai
 from rudderstack.ai._call_content import (
     MAX_NODES,
     _product_plain_or_none,
+    capture_attributes,
     capture_properties,
     null_values,
     strip_binary,
@@ -96,6 +98,26 @@ def shared_graph() -> Graph:
     return graph
 
 
+class OddKeys(Mapping[Any, Any]):
+    """Endless tuple keys, which a portable capture leaves out."""
+
+    def __getitem__(self, key: Any) -> Any:
+        return key
+
+    def __iter__(self) -> Iterator[Any]:
+        return ((i,) for i in itertools.count())
+
+    def __len__(self) -> int:
+        return 10
+
+
+def shared_tuples() -> tuple[Any, ...]:
+    value: tuple[Any, ...] = ()
+    for _ in range(40):
+        value = (value, value)
+    return value
+
+
 def shared_dicts() -> dict[str, Any]:
     value: dict[str, Any] = {}
     for _ in range(40):
@@ -110,12 +132,39 @@ WALKS: dict[str, Callable[[], Any]] = {
     "product": lambda: _product_plain_or_none(shared_graph()),
     "null_values": lambda: null_values(shared_dicts()),
     "properties": lambda: capture_properties({"result": shared_dicts()}, shared_dicts(), True)[0],
+    "odd_keys": lambda: strip_binary(OddKeys()),
+    "result_size": lambda: capture_properties({}, shared_tuples(), True)[0],
+    "shared_buffers": lambda: strip_binary([{"type": "Buffer", "data": [0] * 25_000}] * 70_000),
 }
 
 
 @pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS.keys())
 def test_wide_deep_graph_keeps_at_most_max_nodes(walk: Callable[[], Any]) -> None:
     assert nodes(bounded(walk, mib=48)) <= MAX_NODES
+
+
+class Dumped:
+    calls = 0
+
+    def model_dump(self) -> dict[str, Any]:
+        Dumped.calls += 1
+        return {"text": "tail"}
+
+
+@pytest.mark.parametrize("make", [lambda: ["tail"], Dumped], ids=["list", "serializer"])
+def test_a_root_the_budget_cut_leaves_later_roots_whole(make: Callable[[], Any]) -> None:
+    Dumped.calls = 0
+    shared = make()
+    out = capture_attributes({"large": ["v"] * (MAX_NODES - 2) + [shared], "small": shared})
+    assert out["large"][-1] in ([], {})
+    assert out["small"] == ({"text": "tail"} if isinstance(shared, Dumped) else ["tail"])
+    assert Dumped.calls == (1 if isinstance(shared, Dumped) else 0)
+
+
+def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
+    value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
+    assert len(_product_plain_or_none(value)) == MAX_NODES - 1
+    assert _product_plain_or_none({"k": 1, (1,): "odd"}) is None
 
 
 @pytest.mark.parametrize("emit_spans", [False, True])

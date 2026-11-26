@@ -72,6 +72,15 @@ class _Budget:
 
     def __init__(self) -> None:
         self.left = MAX_NODES - 1
+        self.buffers: dict[int, bool] = {}
+
+    def is_bytes(self, v: Any) -> bool:
+        """:func:`_is_bytes`, scanning a shared ``Buffer`` once rather than at every place it appears."""
+        if not isinstance(v, dict) or v.get("type") != "Buffer":
+            return _is_bytes(v)
+        if id(v) not in self.buffers:
+            self.buffers[id(v)] = _is_bytes(v)
+        return self.buffers[id(v)]
 
     def take(self) -> bool:
         """Count one more value; ``False`` once spent, so the walk stops and leaves the rest out."""
@@ -141,15 +150,19 @@ class _Pass:
         self.serialized: set[int] = set()
         self.budget = _Budget()
         self.nesting = 0
+        self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
+        self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
         self.memo.clear()
         self.serialized.clear()
+        self.dumped.clear()
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
             self.budget = _Budget()  # each root the report captures has its own
+            self.cut.clear()
         self.nesting += 1
         try:
             return self._resolve(value, depth)
@@ -197,7 +210,9 @@ class _Pass:
                 token = _running.set((*_running.get(), marker))
                 try:
                     options: dict[str, Any] = {"by_alias": True, "exclude_none": True} if self.aliases else {}
-                    if callable(dump):
+                    if key in self.dumped:
+                        state = self.dumped[key][1]
+                    elif callable(dump):
                         options.update(mode="python", warnings=False)
                         try:
                             parameters: Mapping[str, inspect.Parameter] = inspect.signature(dump).parameters
@@ -211,6 +226,8 @@ class _Pass:
                     else:
                         state = value.dict(**options)
                     resolved = self.resolve(state, depth)
+                    if key in self.cut:
+                        self.dumped[key] = (value, state)
                     if resolved is _DROP or resolved is None:
                         resolved = _NULL
                 except BaseException:
@@ -221,13 +238,14 @@ class _Pass:
             elif isinstance(value, Mapping):
                 resolved = {}
                 for k, v in value.items():
+                    if not self.budget.take():
+                        self.cut.update(self.path)
+                        break
                     if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
                         return _DROP
                     key_text = _key(k) if self.portable else str(k)
                     if key_text is None:
                         continue
-                    if not self.budget.take():
-                        break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
@@ -235,6 +253,7 @@ class _Pass:
                 resolved = []
                 for v in value:
                     if not self.budget.take():
+                        self.cut.update(self.path)
                         break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
@@ -249,7 +268,8 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
-            self.memo[key] = (value, resolved)
+            if key not in self.cut:
+                self.memo[key] = (value, resolved)
             return resolved
         finally:
             self.path.remove(key)
@@ -358,7 +378,7 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
                 break
             out[k] = null_values(v, budget)
         return out
-    if isinstance(value, list):
+    if isinstance(value, list | tuple):  # JSON encodes a tuple as an array, so sizing walks it too
         out_list = []
         for v in value:
             if not budget.take():
@@ -409,15 +429,15 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         return _DROP
     inner = path | {id(value)}
     if isinstance(value, Mapping):
-        if _is_bytes(value):
+        if budget.is_bytes(value):
             return _DROP
         out: dict[str, Any] = {}
         for k, v in value.items():
+            if not budget.take():
+                break
             key = _key(k)
             if key is None:
                 continue
-            if not budget.take():
-                break
             plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
@@ -427,7 +447,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         for item in value:
             if not budget.take():
                 break
-            if _is_bytes(item) or id(item) in inner:
+            if budget.is_bytes(item) or id(item) in inner:
                 continue
             plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
@@ -462,10 +482,10 @@ def _product_plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if isinstance(k, bool) or not isinstance(k, str | int):
-                return _DROP
             if not budget.take():
                 break
+            if isinstance(k, bool) or not isinstance(k, str | int):
+                return _DROP
             plain = _product_plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[str(k)] = plain
