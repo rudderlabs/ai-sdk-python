@@ -348,12 +348,15 @@ def capture_properties(
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
-    if unchanged and stored_result is _DROP and id(result) not in capture.serialized:
+    raw = unchanged and stored_result is _DROP and id(result) not in capture.serialized
+    if raw:
         resolved = result  # Preserve base sizing for values without app serializers.
     size = None
     if has_result:
         try:
-            size = len(resolved.encode("utf-8")) if isinstance(resolved, str) else _json_size(resolved)
+            # A raw result is sized whole; a serialized one by its captured copy, within the budget.
+            measured = resolved if raw else null_values(resolved)
+            size = len(measured.encode("utf-8")) if isinstance(measured, str) else _json_size(measured)
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:

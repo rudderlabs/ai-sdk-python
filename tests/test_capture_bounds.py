@@ -170,6 +170,17 @@ def test_a_root_the_budget_cut_leaves_later_roots_whole(make: Callable[[], Any])
     assert Dumped.calls == (1 if isinstance(shared, Dumped) else 0)
 
 
+class SharedDump:
+    def model_dump(self) -> list[Any]:
+        return [[0] * 270] * 1000  # one list at 1,000 places: 271,001 values once expanded
+
+
+def test_a_serialized_result_is_sized_by_its_captured_copy() -> None:
+    capped = [[0] * 270] * 369  # the 100,000 values the budget keeps: the list and 369 full rows
+    assert capture_properties({}, SharedDump(), True)[1] == compact(capped)
+    assert capture_properties({}, [[0] * 270] * 1000, True)[1] == compact([[0] * 270] * 1000)
+
+
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
     value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
     assert len(_product_plain_or_none(value)) == MAX_NODES - 1
