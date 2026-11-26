@@ -1038,7 +1038,7 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
             return complete(interaction, **call)
 
     def complete(interaction: Any, **call: Any) -> Any:
-        from ._core import _call_details, _text_or_none, call_details
+        from ._core import _call_details, _text_or_none, call_details, safe_call
         from ._providers import routed_model, router_vendor
 
         details = dict(_call_details.get() or {})
@@ -1048,12 +1048,13 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
             handle = None
         token = _completing.set(handle)
         try:
+            framework = details.get("framework_call") if wrapper else None
+            if framework is not None and call.get("agent_name") is None:
+                # The framework's agent making the call: named and priced for it from the first report.
+                call["agent_name"] = safe_call(framework.agent_name)
             with call_details(details):
                 recorded = fn(interaction, **call)
-            framework = details.get("framework_call") if wrapper else None
             if framework is not None:
-                from ._core import safe_call
-
                 # A framework records this model call too: it counts it here, where the wrapper did, once.
                 safe_call(
                     framework.recorded,
@@ -1065,7 +1066,6 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
             return recorded
         finally:
             _completing.reset(token)
-            from ._core import safe_call
 
             def finish() -> None:
                 model = _text_or_none(call.get("model"))

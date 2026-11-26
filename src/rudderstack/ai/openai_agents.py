@@ -490,6 +490,11 @@ class _ModelCall:
         self.hooks = hooks
         self.top_level = False
 
+    def agent_name(self) -> str | None:
+        # The run's own call in flight; the trace processor names a nested run's calls when they end.
+        key = self.hooks._in_flight_key() if self.top_level else None
+        return _text(get(self.hooks._in_flight.get(key), "name")) if key is not None else None
+
     def requested_model(self, model: str | None) -> None:
         model = _text(model)
         if self.top_level and (key := self.hooks._in_flight_key()) is not None and model is not None:

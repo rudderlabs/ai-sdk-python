@@ -2214,3 +2214,56 @@ async def test_streamed_nested_run_keeps_its_model_and_id_without_sensitive_trac
     )
     assert sub["model"] == "gpt-test"
     assert sub.get("response_id")
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_wrapped_call_is_priced_with_the_agent_that_made_it(
+    analytics: Recorder, server: Any, streamed: bool
+) -> None:
+    import rudderstack.ai as ai
+
+    seen: list[str | None] = []
+
+    def credits(call: Any) -> float:
+        seen.append(call.agent_name)
+        return 100.0 if call.agent_name == "premium" else 1.0
+
+    ai.configure(emit_llm_calls=True, credits=credits)
+    client, model = _provider_model(server, wrapped=True, use_responses=True)
+    owner = ai.start_interaction(user_id="u")
+    try:
+        await _run(Agent(name="premium", model=model), "hello", owner, streamed=streamed)
+    finally:
+        await client.close()
+    owner.end()
+    event = analytics.one("ai_llm_response_received")["properties"]
+    assert (event["agent_name"], event["credits"]) == ("premium", 100.0)
+    assert "premium" in seen
+
+
+async def test_nested_wrapped_call_is_repriced_for_its_agent(analytics: Recorder, server: Any) -> None:
+    from agents import Runner
+
+    import rudderstack.ai as ai
+
+    def credits(call: Any) -> float:
+        return 100.0 if call.agent_name == "premium" else 1.0
+
+    ai.configure(emit_llm_calls=True, credits=credits)
+    client, model = _provider_model(server, wrapped=True, use_responses=True)
+
+    @function_tool
+    async def ask() -> str:
+        """Ask the premium agent."""
+        await Runner.run(Agent(name="premium", model=model), "question")
+        return "ok"
+
+    outer = Agent(name="outer", model=ScriptedModel(call("o1", "ask", "t1"), message("o2")), tools=[ask])
+    owner = ai.start_interaction(user_id="u")
+    try:
+        await _run(outer, "hello", owner, streamed=False)
+    finally:
+        await client.close()
+    owner.end()
+    # The trace processor names the nested call after the wrapper reported it: repriced then.
+    assert analytics.one("ai_response_received")["properties"]["total_credits"] == 102.0

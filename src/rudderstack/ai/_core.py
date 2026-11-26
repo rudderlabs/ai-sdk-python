@@ -1383,6 +1383,9 @@ class FrameworkCall(Protocol):
     def requested_model(self, model: str | None) -> None:
         """The raw provider request's model, used when a custom framework model has no name."""
 
+    def agent_name(self) -> str | None:
+        """The framework agent making this call, when known before the framework reports it."""
+
     def recorded(
         self, interaction: Interaction, provider: str | None, model: str | None, response_id: str | None
     ) -> None:
@@ -2866,10 +2869,11 @@ class Interaction:
         if not agent_name:
             return
         key = (router_vendor(_text_or_none(provider), _text_or_none(model)) or "", response_id)
-        with self._lock:
+        with self._pricing_lock() as notices:
             for seen in self._calls:
                 if (seen.provider or "", seen.response_id) == key:
-                    seen.agent_name = seen.agent_name or agent_name
+                    # As a repeat report would: restamped and repriced for its agent.
+                    self._enrich_repeat(seen, notices, agent_name, None, None, None, None)
                     return
 
     @guarded("interaction.flush_prompt")
