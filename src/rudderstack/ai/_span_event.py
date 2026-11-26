@@ -239,6 +239,7 @@ def truncate_to_fit(message: JsonDict, max_bytes: int) -> bool:
     size = message_size(message)
     candidates = _string_values(otlp)
     suffix_bytes = _utf8_len(TRUNCATION_SUFFIX)
+    truncated = False
     for _ in range(_MAX_TRUNCATION_ROUNDS):
         if size <= max_bytes or not candidates:
             break
@@ -253,6 +254,8 @@ def truncate_to_fit(message: JsonDict, max_bytes: int) -> bool:
             candidates = [c for c in candidates if c is not longest]
             continue
         longest["stringValue"] = shortened
-        message["properties"]["truncated"] = True
+        truncated = True
         size = message_size(message)
+    if truncated:  # set after sizing, as Node.js does, so both cut at the same byte
+        message["properties"]["truncated"] = True
     return size <= max_bytes

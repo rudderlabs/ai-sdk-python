@@ -214,6 +214,18 @@ def test_non_ascii_span_within_nodes_budget_keeps_its_content() -> None:
     assert _attr_strings(message)["gen_ai.output.messages"] == text
 
 
+def test_truncation_sizes_the_message_before_marking_it_truncated() -> None:
+    # Node.js sets truncated after truncating; sizing with it set saves a byte and keeps one more.
+    exporter = RudderStackSpanExporter(_Recorder(), capture_content=True, max_event_bytes=8_000)
+    message = exporter.to_message(
+        _readable(attributes={**GEN_AI_ATTRS, "a": "a" * 20_000, "b": "b" * 20_000})
+    )
+    assert message is not None
+    assert message["properties"]["truncated"] is True
+    message["properties"]["truncated"] = False
+    assert message_size(message) <= 8_000
+
+
 def test_unfittable_span_is_dropped_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
     recorder = _Recorder()
     exporter = RudderStackSpanExporter(recorder, max_event_bytes=100)

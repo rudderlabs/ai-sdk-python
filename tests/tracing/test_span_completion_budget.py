@@ -197,7 +197,8 @@ def test_completion_timestamp_after_mandatory_enrichment(analytics: Any, inner: 
     provider.shutdown()
 
 
-# Measured as Node.js does. Node's test fits 30,200 too; Python's wrapped-call span message is larger.
+# Measured as Node.js does. Node's test fits 30,200 too; Python's wrapped-call span message is larger
+# (SDK-7238).
 @pytest.mark.parametrize("size", [30_000, 30_100, 30_400])
 @pytest.mark.parametrize("inner", [False, True])
 @pytest.mark.parametrize("kind", ["wrapper", "integration"])
