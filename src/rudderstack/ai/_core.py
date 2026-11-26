@@ -2226,11 +2226,6 @@ def _register_interaction(interaction: Interaction, *, restored: bool, token: st
             previous = slot.interaction() if slot is not None else None
             if previous is not None and (not previous.paused or previous.ended):
                 slot, previous = None, None
-            if slot is not None and any(
-                i is not previous and not i.ended and _identity(i) == slot.identity
-                for i in (*_open_interactions.values(), *_paused_interactions.values())
-            ):
-                slot, previous = None, None  # public IDs cannot say which identical live object it was
             if previous is not None:
                 _paused_interactions.pop(id(previous), None)
                 interaction._owner_order = previous._owner_order

@@ -35,6 +35,9 @@ def test_identical_snapshot_clients(analytics, make_client, processor, emit_span
     b = ai.start_interaction(**options, analytics=cb.client)
     snapshot_b = json.loads(json.dumps(b.pause()))
     orders = a._owner_order, b._owner_order
+    # Token-less snapshots (old ones, storage that drops unknown keys) keep the ambiguity rule.
+    snapshot_a.pop("pause_token")
+    snapshot_b.pop("pause_token")
     restored = ai.start_interaction(
         resume=snapshot_a if restore == "a" else snapshot_b,
         analytics=ca.client if restore == "a" else cb.client,
@@ -275,3 +278,60 @@ def test_late_route_drops_duplicate_live_owners(analytics, make_client, processo
     assert "B_PRIVATE" not in json.dumps(clients[0].events)
     assert not clients[1].named("ai_llm_response_received")
     assert "B_PRIVATE" not in json.dumps(clients[1].events)
+
+
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("capacity", [2, 3])
+def test_tokened_restore_takes_only_its_own_slot_among_identical_twins(
+    analytics, make_client, processor, emit_spans, capacity
+):
+    ai.configure(
+        emit_spans=emit_spans,
+        emit_llm_calls=True,
+        capture_content=True,
+        redact=False,
+        limits={"max_open_interactions": capacity},
+    )
+    ca, cb = make_client(), make_client()
+    options = {
+        "interaction_id": "same-id",
+        "user_id": "user-1",
+        "anonymous_id": "anon-1",
+        "conversation_id": "conversation-1",
+    }
+    a = ai.start_interaction(**options, analytics=ca.client)
+    snapshot_a = json.loads(json.dumps(a.pause()))
+    b = ai.start_interaction(**options, analytics=cb.client)
+    b.pause()
+    assert snapshot_a["pause_token"]
+    order_b = b._owner_order
+    restored = ai.start_interaction(resume=snapshot_a, analytics=ca.client)
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(analytics.client, processor=processor, product_events=True)
+    )
+    try:
+        assert not restored._untracked
+        with ai._core._registry_lock:
+            assert id(a) not in ai._core._paused_interactions  # A's slot was taken
+            assert ai._core._paused_interactions.get(id(b)) is b  # B keeps its own
+            assert ai._core._open_interactions.get(id(restored)) is restored
+            assert b._owner_order == order_b
+            assert len(ai._core._open_interactions) + len(ai._core._paused_interactions) == 2
+        Context().run(next_detached_span(provider.get_tracer("snapshot"), b, CHAT))
+        assert provider.force_flush()
+        assert "B_PRIVATE" not in json.dumps(ca.events)
+        assert "B_PRIVATE" not in json.dumps(cb.events)
+        assert not ca.named("ai_llm_response_received")
+        assert not cb.named("ai_llm_response_received")
+        assert b.paused
+        restored.end()
+        b.end()
+        assert len(ca.named("ai_response_received")) == 2  # pause segment + final
+        assert len(cb.named("ai_response_received")) == 2  # pause segment + final
+    finally:
+        a.end()
+        b.end()
+        restored.end()
+        provider.shutdown()

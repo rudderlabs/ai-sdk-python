@@ -130,6 +130,7 @@ def test_duplicate_id_tenant_transition_matrix(
         else:
             snapshot = json.loads(json.dumps(owners[changed].pause()))
             if transition == "restored":
+                snapshot.pop("pause_token")  # token-less: identical twins stay ambiguous
                 revived = ai.start_interaction(resume=snapshot, analytics=clients[changed].client)
                 # An open or paused identical original prevents takeover of either registration.
                 assert id(owners[changed]) in ai._core._paused_interactions

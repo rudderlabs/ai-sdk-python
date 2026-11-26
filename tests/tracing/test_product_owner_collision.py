@@ -34,6 +34,9 @@ def test_ambiguous_start_cannot_redirect_after_its_tenant_ends(
     snapshot_a = json.loads(json.dumps(a.pause()))
     b = ai.start_interaction(**IDENTITY, analytics=cb.client)
     snapshot_b = json.loads(json.dumps(b.pause()))
+    # Token-less snapshots (old ones, storage that drops unknown keys) keep the ambiguity rule.
+    snapshot_a.pop("pause_token")
+    snapshot_b.pop("pause_token")
     provider = TracerProvider()
     provider.add_span_processor(
         create_span_processor(analytics.client, processor=processor, product_events=True)
@@ -116,6 +119,8 @@ def test_original_snapshot_collision_is_privacy_safe(analytics, make_client, pro
     sa = json.loads(json.dumps(a.pause()))
     b = ai.start_interaction(**IDENTITY, analytics=cb.client)
     sb = json.loads(json.dumps(b.pause()))
+    sa.pop("pause_token")  # token-less: identical twins stay ambiguous
+    sb.pop("pause_token")
     revived = ai.start_interaction(
         resume=sa if restore == "a" else sb,
         analytics=ca.client if restore == "a" else cb.client,
