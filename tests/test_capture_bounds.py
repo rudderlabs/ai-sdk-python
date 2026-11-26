@@ -479,3 +479,31 @@ def test_a_classifier_sees_the_newest_messages_past_the_budget(analytics: Any) -
         interaction.record_call(provider="openai", model="m", input_messages=messages, output_text="done")
     assert ai.flush(5)
     assert [m["content"] for m in seen[0].history[-2:]] == ["m39997", "m39998"]  # m39999 is the prompt
+
+
+def test_a_streamed_delta_view_keeps_its_text_past_the_budget(analytics: Any) -> None:
+    # The stream reads text from this view, so a large field before the text can't hide it.
+    from rudderstack.ai._intercept import BaseStreamObserver
+
+    class Delta:
+        def model_dump(self) -> dict[str, Any]:
+            return {"padding": [0] * 100_005, "content": "tail"}
+
+    ai.configure(emit_llm_calls=True, capture_content=True)
+    with ai.ai_interaction(user_id="u") as interaction:
+        observer = BaseStreamObserver(interaction, False, "m", "openai")
+        assert observer.shown(Delta())["content"] == "tail"
+
+
+class EndlessList(list[int]):
+    """Non-empty, but iterating it never ends."""
+
+    def __iter__(self) -> Iterator[int]:
+        return itertools.count()
+
+
+def test_an_endless_raw_result_is_not_sized(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rudderstack.ai._call_content as call_content
+
+    monkeypatch.setattr(call_content, "MAX_SOURCE_NODES", 10_000)  # the same stop, reached sooner
+    assert bounded(lambda: capture_properties({}, EndlessList([1]), True)[1], mib=48) is None

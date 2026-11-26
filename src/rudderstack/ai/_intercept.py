@@ -955,12 +955,15 @@ class BaseStreamObserver(StreamObserver):
         interaction = self.interaction
         if holder is None or not (interaction.captures_wrapper_content or interaction._wants_text):
             return holder
-        from ._call_content import _DROP, _Pass, null_values
+        from ._call_content import _DROP, _Pass, _uncut, null_values, whole_budget
 
         with interaction._sdk_scope():
             capture = _Pass()
-            resolved = capture.resolve(holder)
-        return null_values(resolved) if capture.serialized and resolved is not _DROP else holder
+            # The text and arguments are read from this view, so it is read whole, as main read it.
+            resolved = _uncut(capture, holder)
+        return (
+            null_values(resolved, whole_budget()) if capture.serialized and resolved is not _DROP else holder
+        )
 
     def capture_args(self) -> list[Any]:
         """Each tool call's arguments for captured content: the serializer's view where it has one."""

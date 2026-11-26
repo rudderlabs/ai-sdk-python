@@ -409,7 +409,12 @@ def capture_properties(
     if has_result:
         try:
             measured = resolved if raw or not cut else _whole_result(capture, source, result)
-            size = len(measured.encode("utf-8")) if isinstance(measured, str) else _json_size(measured)
+            # Stops past MAX_SOURCE_NODES, so an endless iterable can't keep it running: no size then.
+            size = (
+                len(measured.encode("utf-8"))
+                if isinstance(measured, str)
+                else _json_size(measured, limit=MAX_SOURCE_NODES)
+            )
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
@@ -440,7 +445,7 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
     return value
 
 
-def _json_size(value: Any, default: Callable[[Any], Any] | None = None) -> int:
+def _json_size(value: Any, default: Callable[[Any], Any] | None = None, limit: int | None = None) -> int:
     """UTF-8 bytes of ``value`` as compact JSON, :data:`_NULL` as ``null``; raises as ``json.dumps`` would.
 
     Each object's size is computed once and added at every place it appears, so the total equals the
@@ -449,7 +454,12 @@ def _json_size(value: Any, default: Callable[[Any], Any] | None = None) -> int:
     sizes: dict[int, tuple[Any, int]] = {}  # holds each object, so its id can't be reused meanwhile
     path: set[int] = set()
 
+    visits = [0]
+
     def size(v: Any) -> int:
+        visits[0] += 1
+        if limit is not None and visits[0] > limit:
+            raise ValueError("too large to measure")
         key = id(v)
         if key in sizes:
             return sizes[key][1]
