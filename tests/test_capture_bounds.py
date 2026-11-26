@@ -14,10 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 import rudderstack.ai as ai
 from rudderstack.ai._call_content import (
     MAX_NODES,
+    _json_size,
     _product_plain_or_none,
     capture_attributes,
     capture_properties,
@@ -266,3 +269,46 @@ def test_capture_budget_fixture(case: dict[str, Any]) -> None:
         assert nodes(out) == case["expected_nodes"]
         text = json.dumps(out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         assert hashlib.sha256(text.encode()).hexdigest() == case["expected_sha256"]
+
+
+@pytest.mark.parametrize("case", BUDGET["result_size_cases"], ids=lambda c: c["name"])
+def test_result_size_fixture(analytics: Any, case: dict[str, Any]) -> None:
+    ai.configure(event_rules={"tools": {"lookup": "looked_up"}})
+    with ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["1"], tool_names=["lookup"])
+        interaction.record_tool_result("1", result=build(case["input"]))
+    assert analytics.one("looked_up")["properties"]["result_size_bytes"] == case["result_size_bytes"]
+
+
+def compact(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def test_json_size_adds_a_shared_value_at_every_place() -> None:
+    shared = {"k": "vé", "n": [1, 2.5, None]}
+    value = {"a": shared, "b": [shared, shared, (shared,)], 1: shared}
+    assert _json_size(value) == compact(value)
+    deep = shared_dicts()
+    assert _json_size(deep) == 13 * 2**40 - 11  # level n is 11 + 2 * level n-1 bytes, from {} at 2
+
+
+def test_json_size_raises_where_json_does() -> None:
+    cycle: list[Any] = []
+    cycle.append(cycle)
+    for value in (cycle, {(1,): 1}, [b"x"], {"d": time}):
+        with pytest.raises((ValueError, TypeError)):
+            _json_size(value)
+
+
+_leaves = st.none() | st.booleans() | st.integers() | st.floats() | st.text()
+_keys = st.text() | st.integers() | st.floats() | st.booleans() | st.none()
+_values = st.recursive(
+    _leaves,
+    lambda inner: st.lists(inner) | st.tuples(inner, inner) | st.dictionaries(_keys, inner),
+    max_leaves=40,
+)
+
+
+@given(_values)
+def test_json_size_equals_the_compact_json_length(value: Any) -> None:
+    assert _json_size(value) == compact(value)

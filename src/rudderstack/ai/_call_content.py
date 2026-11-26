@@ -352,12 +352,7 @@ def capture_properties(
     size = None
     if has_result:
         try:
-            text = (
-                resolved
-                if isinstance(resolved, str)
-                else json.dumps(null_values(resolved), ensure_ascii=False, separators=(",", ":"))
-            )
-            size = len(text.encode("utf-8"))
+            size = len(resolved.encode("utf-8")) if isinstance(resolved, str) else _json_size(resolved)
         except Exception:
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
@@ -378,7 +373,7 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
                 break
             out[k] = null_values(v, budget)
         return out
-    if isinstance(value, list | tuple):  # JSON encodes a tuple as an array, so sizing walks it too
+    if isinstance(value, list):
         out_list = []
         for v in value:
             if not budget.take():
@@ -386,6 +381,54 @@ def null_values(value: Any, budget: _Budget | None = None) -> Any:
             out_list.append(null_values(v, budget))
         return out_list
     return value
+
+
+def _json_size(value: Any) -> int:
+    """UTF-8 bytes of ``value`` as compact JSON, :data:`_NULL` as ``null``; raises as ``json.dumps`` would.
+
+    Each object's size is computed once and added at every place it appears, so the total equals the
+    serialized length while shared references cost what they hold, not what they expand to.
+    """
+    sizes: dict[int, int] = {}
+    path: set[int] = set()
+
+    def size(v: Any) -> int:
+        key = id(v)
+        if key in sizes:
+            return sizes[key]
+        if v is _NULL:
+            return 4
+        if not isinstance(v, dict | list | tuple):
+            sizes[key] = len(json.dumps(v, ensure_ascii=False).encode())
+            return sizes[key]
+        if key in path:
+            raise ValueError("Circular reference detected")
+        path.add(key)
+        n = 1  # "{" or "[" here; each entry adds its separator, and the last one stands for the closer
+        if isinstance(v, dict):
+            for k, item in v.items():
+                n += len(json.dumps(_json_key(k), ensure_ascii=False).encode()) + 2 + size(item)
+        else:
+            for item in v:
+                n += 1 + size(item)
+        path.discard(key)
+        sizes[key] = n if v else 2
+        return sizes[key]
+
+    return size(value)
+
+
+def _json_key(k: Any) -> str:
+    """A mapping key as ``json.dumps`` spells it."""
+    if isinstance(k, str):
+        return k
+    if isinstance(k, float):
+        return json.dumps(k)
+    if k is True or k is False or k is None:
+        return json.dumps(k)
+    if isinstance(k, int):
+        return int.__repr__(k)
+    raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
 
 
 def _object_state(value: Any) -> Any:
