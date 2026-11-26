@@ -181,8 +181,12 @@ def summary_properties(span: Any) -> JsonDict:
 
 
 def message_size(message: JsonDict) -> int:
-    """Bytes of the JSON the RudderStack Python client sends (``json.dumps`` defaults: non-ASCII escaped)."""
-    return len(json.dumps(message).encode())
+    """Compact UTF-8 JSON bytes, as the Node.js SDK measures, so a span keeps the same content in every SDK.
+
+    The RudderStack Python client escapes non-ASCII text, so what it sends can be larger.
+    """
+    dumped = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+    return len(dumped.encode(errors="backslashreplace"))  # a lone surrogate counts as its escape
 
 
 def _utf8_len(value: str) -> int:

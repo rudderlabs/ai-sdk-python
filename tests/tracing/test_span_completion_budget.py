@@ -197,8 +197,8 @@ def test_completion_timestamp_after_mandatory_enrichment(analytics: Any, inner: 
     provider.shutdown()
 
 
-# Python measures its client's own serialisation: it admits a smaller context than Node at the boundary.
-@pytest.mark.parametrize("size", [29_950, 30_000, 30_300])
+# Measured as Node.js does. Node's test fits 30,200 too; Python's wrapped-call span message is larger.
+@pytest.mark.parametrize("size", [30_000, 30_100, 30_400])
 @pytest.mark.parametrize("inner", [False, True])
 @pytest.mark.parametrize("kind", ["wrapper", "integration"])
 def test_destination_boundary(analytics: Any, kind: str, inner: bool, size: int) -> None:
@@ -255,7 +255,7 @@ def test_destination_boundary(analytics: Any, kind: str, inner: bool, size: int)
                 call(interaction)
     assert called == [1]
     properties = one_span(analytics, provider)["properties"]
-    if size == 30_300:
+    if size == 30_400:
         assert properties["span_name"] == ("inner" if inner else "outer")
         provider.shutdown()
         return

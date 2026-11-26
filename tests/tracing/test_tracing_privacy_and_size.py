@@ -183,18 +183,35 @@ class _Recorder:
         pass
 
 
-def test_message_size_is_what_the_rudderstack_client_sends() -> None:
-    message = {"a": "é", "b": [1, 2]}
-    assert message_size(message) == len(json.dumps(message, cls=DatetimeSerializer).encode())
+def _node_bytes(message: dict[str, Any]) -> int:
+    """The Node.js SDK's measure: compact UTF-8 JSON."""
+    return len(
+        json.dumps(message, cls=DatetimeSerializer, ensure_ascii=False, separators=(",", ":")).encode()
+    )
 
 
-def test_non_ascii_span_fits_as_the_client_serialises_it() -> None:
+def test_message_size_is_measured_as_node_measures_it() -> None:
+    message = {"a": "\u00e9", "b": [1, 2]}
+    assert message_size(message) == _node_bytes(message)
+
+
+def test_oversized_non_ascii_span_fits_by_nodes_measure() -> None:
     exporter = RudderStackSpanExporter(_Recorder(), capture_content=True)
     span = _readable(attributes={**GEN_AI_ATTRS, "gen_ai.output.messages": "\u6f22" * 16_000})
     message = exporter.to_message(span)
     assert message is not None
     assert message["properties"]["truncated"] is True
-    assert len(json.dumps(message, cls=DatetimeSerializer).encode()) <= 32_000
+    assert _node_bytes(message) <= 32_000
+
+
+def test_non_ascii_span_within_nodes_budget_keeps_its_content() -> None:
+    # 24,000 bytes as UTF-8 (Node.js keeps it whole); 48,000 once the client escapes it.
+    text = "\u6f22" * 8_000
+    exporter = RudderStackSpanExporter(_Recorder(), capture_content=True)
+    message = exporter.to_message(_readable(attributes={**GEN_AI_ATTRS, "gen_ai.output.messages": text}))
+    assert message is not None
+    assert message["properties"]["truncated"] is False
+    assert _attr_strings(message)["gen_ai.output.messages"] == text
 
 
 def test_unfittable_span_is_dropped_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:

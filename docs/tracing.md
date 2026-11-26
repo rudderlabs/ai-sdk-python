@@ -317,7 +317,7 @@ See [Span privacy](privacy.md#span-privacy).
 
 ## Size limits
 
-SDK spans and the exporter keep the event the SDK builds, including properties, track context and identity, within `max_event_bytes` (default 32,000 bytes). The analytics client may add its own small envelope fields (`type`, `channel`, `library`, `integrations`, timestamps); those additions are outside this budget. It measures the SDK event using the RudderStack Python client's JSON serialization and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
+SDK spans and the exporter keep the event the SDK builds, including properties, track context and identity, within `max_event_bytes` (default 32,000 bytes). The analytics client may add its own small envelope fields (`type`, `channel`, `library`, `integrations`, timestamps); those additions are outside this budget. It measures the SDK event as compact UTF-8 JSON, as the Node.js and Go SDKs do, so a span keeps the same content in each (the RudderStack Python client escapes non-ASCII text, so what it sends can be larger) and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
 
 ## Framework integration spans
 

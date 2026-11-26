@@ -73,7 +73,7 @@ class RudderStackSpanExporter(SpanExporter):
         resolve_identity: Maps a span to ``{"user_id", "anonymous_id"}``. When it returns
             neither (or raises), :func:`default_resolve_identity` is used; without any id the
             trace id is the anonymousId.
-        max_event_bytes: Size limit per event, measured as the RudderStack client serialises it.
+        max_event_bytes: Size limit per event, measured as compact UTF-8 JSON, as the Node.js SDK does.
             The longest attribute strings are truncated to fit and the event gets ``truncated: true``;
             a span that still does not fit is dropped with a warning.
         event_name: Track event name.
