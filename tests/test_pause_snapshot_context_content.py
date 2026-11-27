@@ -748,3 +748,53 @@ def test_an_unserializable_app_session_id_is_not_replaced_by_the_cookie_session(
     with ai_interaction(resume=snapshot):
         pass
     assert all("sessionId" not in e["context"] for e in analytics.events[seen:])
+
+
+OTHER_COOKIES = {"rl_session": '{"id":1760342499999}'}
+
+
+def nested_action_context(analytics, open_parent, open_child):
+    """The context a helper sends inside a fresh child run opened under the parent."""
+    with open_parent():
+        with open_child() as child:
+            seen = len(analytics.events)
+            track_action("copied_response", interaction_id=child.id, conversation_id=child.conversation_id)
+    return app_context([e for e in analytics.events[seen:] if e["event"] == "ai_user_action"][-1])
+
+
+def restored_parent(analytics):
+    with ai_interaction(user_id="u", emit_prompt=False, context={"app": "a"}, cookies=COOKIES) as run:
+        snapshot = json.loads(json.dumps(run.pause()))
+        run.resume()
+    return lambda: ai_interaction(resume=snapshot)
+
+
+def live_parent():
+    return lambda: ai_interaction(user_id="u", emit_prompt=False, context={"app": "a"}, cookies=COOKIES)
+
+
+def test_a_fresh_nested_task_under_a_restored_run_sends_what_it_sends_under_a_live_one(analytics):
+    def child():
+        return ai_task("child")
+
+    expected = nested_action_context(analytics, live_parent(), child)
+    assert "sessionId" not in expected
+    assert nested_action_context(analytics, restored_parent(analytics), child) == expected
+
+
+def test_a_fresh_nested_interaction_under_a_restored_run_sends_its_own_cookie_session(analytics):
+    def child():
+        return ai_interaction(
+            user_id="c", emit_prompt=False, cookies=OTHER_COOKIES, identity_from_cookies=True
+        )
+
+    expected = nested_action_context(analytics, live_parent(), child)
+    assert expected["sessionId"] == 1760342499999
+    assert nested_action_context(analytics, restored_parent(analytics), child) == expected
+
+
+def test_a_fresh_nested_interaction_without_cookies_under_a_restored_run_sends_no_session(analytics):
+    def child():
+        return ai_interaction(user_id="c", emit_prompt=False)
+
+    assert "sessionId" not in nested_action_context(analytics, restored_parent(analytics), child)

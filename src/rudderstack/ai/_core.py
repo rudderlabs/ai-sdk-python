@@ -6532,7 +6532,10 @@ def ai_interaction(
         "identity_from_cookies": identity_from_cookies,
         "surface": surface,
     }
-    body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
+    # The session is this run's own (a restored run's), never the enclosing run's.
+    body = replace(
+        _ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None}, session_id=None
+    )
     if interaction._resumed:
         body = replace(
             body,
@@ -6649,11 +6652,13 @@ class AITask:
             agent_version=interaction.agent_version,
             variant=interaction.variant,
             surface=interaction.surface,
+            session_id=interaction.session_id if interaction._resumed else None,
         )
-        if interaction._resumed:
-            body = replace(body, session_id=interaction.session_id)
-            if (restored_context := _restored_body_context(interaction, body)) is not None:
-                body = replace(body, context=restored_context)
+        if (
+            interaction._resumed
+            and (restored_context := _restored_body_context(interaction, body)) is not None
+        ):
+            body = replace(body, context=restored_context)
         return _TaskRun(interaction, body, chained)
 
     def _close(self, run: _TaskRun, exc: BaseException | None) -> bool:
