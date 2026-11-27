@@ -7,7 +7,7 @@ import time
 import pytest
 
 from rudderstack.ai import configure, flush, start_interaction
-from rudderstack.ai._proxy import AsyncStreamProxy, StreamObserver, SyncStreamProxy
+from rudderstack.ai._proxy import AsyncStreamProxy, StreamObserver, SyncStreamProxy, _StreamProxyBase
 from rudderstack.ai._span import begin_wrapper
 from test_paused_call_delivery import Recorder
 
@@ -20,14 +20,14 @@ def test_flush_waits_for_successful_completion(monkeypatch, asynchronous):
     started = time.time_ns()
     handle = begin_wrapper(interaction, started, provider="openai", model="gpt-4o")
     entered, release = threading.Event(), threading.Event()
-    untrack = interaction.untrack_stream
+    finish_once = _StreamProxyBase._finish_once
 
-    def scheduled_untrack(stream):
-        untrack(stream)
+    def scheduled_finish(stream, *args):
         entered.set()
         assert release.wait(5)
+        finish_once(stream, *args)
 
-    monkeypatch.setattr(interaction, "untrack_stream", scheduled_untrack)
+    monkeypatch.setattr(_StreamProxyBase, "_finish_once", scheduled_finish)
 
     class Observer(StreamObserver):
         def __init__(self):

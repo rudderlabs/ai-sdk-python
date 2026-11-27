@@ -292,6 +292,8 @@ See [Pauses and resumes](#pauses-and-resumes) for response-ID-dependent cross-pa
 
 User hooks and analytics client methods can re-enter tracking from another thread or goroutine.
 
+A wrapped stream that another thread is still reporting when `end()` or `pause()` runs reports first. `end()` and `pause()` wait for it only while that report runs, at most 5 s in total, also on an event-loop thread. Off the event loop, `pause()` can wait 5 s for pricing and then 5 s for streams. Known limits: a report that blocks on the thread running `end()` or `pause()` (a callback that hands either to another thread and joins it, or that waits on the event loop calling it) waits out the 5 s. A call not yet recorded by then is dropped after `end()`; after `pause()`, it is a new call that resumes the run in the next segment. Ends by the SDK (TTL expiry, `shutdown()`) do not wait, so such a call can still be dropped there.
+
 ### Middleware entry points
 
 | Name | Signature |
