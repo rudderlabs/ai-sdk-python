@@ -131,6 +131,13 @@ def reset() -> None:
     _core._open_interactions.clear()
     _core._pause_slots.clear()
     _core._paused_interactions.clear()  # uncollected paused runs (3.14 GC) would eat the next test's cap
+    # Held originals and retirements an earlier test left must not make a later test's span ambiguous.
+    _core._superseded.clear()
+    _core._refused.clear()
+    _core._watched.clear()
+    _core._collected.clear()
+    _core._retired.clear()
+    _core._retired_floor = 0
     _span._pending_wrappers.clear()
     # A client an earlier test remembered (one whose flush raises, say) must not answer a later flush().
     _core._clients.clear()

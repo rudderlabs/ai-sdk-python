@@ -144,10 +144,10 @@ def test_duplicate_id_tenant_transition_matrix(
         elif classification == "late-id":
             pending.set_attribute("rudderstack.interaction_id", "shared")
         pending.end()
+        # A detached late-ID span open across the end is dropped, even when it is the survivor's work:
+        # whether its ID was set before or after the end is not observable.
         expected = (routing == "ambient" and not owners[tenant].ended) or (
-            routing == "detached"
-            and transition == "ended"
-            and (phase == "after" or classification == "late-id")
+            routing == "detached" and transition == "ended" and phase == "after"
         )
         for owner in owners.values():
             owner.end()

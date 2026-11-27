@@ -83,8 +83,9 @@ def record_span(
     """Record a finished LLM-call or tool span into the open interaction it names.
 
     Use the owner retained at span start when supplied; a changed ID never redirects it. Spans without
-    a start-time ID may resolve a late ID at end only to a unique live owner. Set ``resolve_owner=False``
-    when the processor has already decided ownership, including an unresolved start-time ID.
+    a start-time ID may resolve a late ID at end only to a unique live owner, and the processor also
+    drops one whose ID retired while it was open. Set ``resolve_owner=False`` when the processor has
+    already decided ownership, including an unresolved start-time ID.
     Other spans, and spans of unknown or ended interactions, are ignored.
     """
     role = span_role(span)
