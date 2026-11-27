@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import functools
 import hashlib
 import itertools
 import json
@@ -42,8 +43,33 @@ def nodes(value: Any) -> int:
     return 1
 
 
+RUNAWAY = 20  # baselines; every run here takes at most 5
+
+
+@functools.cache
+def baseline(traced: bool) -> float:
+    """Seconds to capture MAX_NODES plain values, best of three, timed as :func:`bounded` times a run.
+
+    A slow runtime, coverage or a busy runner slows this as much as the run it is compared with.
+    """
+    value = [[i] for i in range(MAX_NODES // 2 - 1)]  # 99,999 values: nothing is cut
+    times = []
+    for _ in range(3):
+        if traced:
+            tracemalloc.start()
+        started = time.perf_counter()
+        try:
+            strip_binary(value)
+        finally:
+            if traced:
+                tracemalloc.stop()
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
 def bounded(run: Callable[[], Any], *, mib: int) -> Any:
-    """Within ``mib`` of traced memory; the time cap is loose, only there to fail a runaway."""
+    """Within ``mib`` of traced memory; the time cap, RUNAWAY baselines, is loose: it only fails a runaway."""
+    limit = RUNAWAY * baseline(traced=True)
     tracemalloc.start()
     started = time.perf_counter()
     try:
@@ -51,7 +77,7 @@ def bounded(run: Callable[[], Any], *, mib: int) -> Any:
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert time.perf_counter() - started < 30
+    assert time.perf_counter() - started < limit
     assert peak < mib * 2**20
     return result
 
@@ -79,7 +105,10 @@ class Graph:
 class Fan(Mapping[int, Any]):
     """Builds a new child on every read, so no two reads share an object."""
 
+    reads = 0
+
     def __getitem__(self, key: int) -> Any:
+        Fan.reads += 1
         return Fan()
 
     def __iter__(self) -> Iterator[int]:
@@ -92,7 +121,10 @@ class Fan(Mapping[int, Any]):
 class Endless(Sequence[int]):
     """Claims ten items but never raises IndexError, so iteration never ends on its own."""
 
+    reads = 0
+
     def __getitem__(self, index: Any) -> Any:
+        Endless.reads += 1
         return index
 
     def __len__(self) -> int:
@@ -109,7 +141,10 @@ def shared_graph() -> Graph:
 class OddKeys(Mapping[Any, Any]):
     """Endless tuple keys, which a portable capture leaves out."""
 
+    reads = 0
+
     def __getitem__(self, key: Any) -> Any:
+        OddKeys.reads += 1
         return key
 
     def __iter__(self) -> Iterator[Any]:
@@ -159,7 +194,10 @@ WALKS: dict[str, Callable[[], Any]] = {
 
 @pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS.keys())
 def test_wide_deep_graph_keeps_at_most_max_nodes(walk: Callable[[], Any]) -> None:
+    Fan.reads = Endless.reads = OddKeys.reads = 0
     assert nodes(bounded(walk, mib=48)) <= MAX_NODES
+    # Each read of a generated value is kept by the budget or ends the loop of a container that was kept.
+    assert Fan.reads + Endless.reads + OddKeys.reads <= 2 * MAX_NODES
 
 
 class Dumped:
@@ -289,11 +327,12 @@ def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
 def test_wide_deep_graph_in_call_content_is_bounded(analytics: Any, emit_spans: bool) -> None:
     ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
     interaction = ai.start_interaction(user_id="u", emit_prompt=False)
+    limit = RUNAWAY * baseline(traced=False)
     started = time.perf_counter()  # memory is covered per walk above; tracemalloc here only slows it
     interaction.record_call(
         provider="openai", model="m", output_tool_calls=[{"name": "lookup", "arguments": shared_graph()}]
     )
-    assert time.perf_counter() - started < 30
+    assert time.perf_counter() - started < limit
     interaction.end()
     assert analytics.named("ai_llm_response_received")
 
