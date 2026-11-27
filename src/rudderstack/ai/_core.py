@@ -46,7 +46,16 @@ from ._capture import (
 )
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
-from ._errors import OnError, RudderStackAIError, guard, guarded, report, report_sdk, set_handler
+from ._errors import (
+    OnError,
+    RudderStackAIError,
+    defer_reports,
+    guard,
+    guarded,
+    report,
+    report_sdk,
+    set_handler,
+)
 from ._json_safe import client_safe
 from ._pricing import (
     CreditCall,
@@ -2095,10 +2104,32 @@ _superseded: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDi
 # detached span naming their ID could be their work, so it reaches no tracked same-ID run either.
 _refused: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDictionary()
 # Tick of each ID's latest retirement (an end, or a collection), oldest first, for spans that get their
-# ID late. Trimmed silently past max_map_entries: a missing ID may have retired up to the floor.
+# ID late. Past max_map_entries a missing ID may have retired up to the floor.
 _retire_tick = 0
-_retired: OrderedDict[str, int] = OrderedDict()
+_retired: dict[str, int] = {}
 _retired_floor = 0
+# Until the first late-ID span starts, no retirement can affect an owner lookup. Start watches then,
+# including already-live runs, rather than allocating one for every run in apps without such spans.
+_watching = False
+
+
+def _collected_run(ref: weakref.ReferenceType[Interaction]) -> None:
+    # Takes no lock (a collection can run on a thread holding it): it only queues.
+    if isinstance(ref, _RunRef):
+        _collected.append((ref.key, ref.interaction_id, ref))
+
+
+class _RunRef(weakref.ref["Interaction"]):
+    """Collection metadata on the weak reference, without a callback closure per run."""
+
+    __slots__ = ("interaction_id", "key")
+
+    def __new__(cls, interaction: Interaction) -> _RunRef:
+        return super().__new__(cls, interaction, _collected_run)
+
+    def __init__(self, interaction: Interaction) -> None:
+        self.key = id(interaction)
+        self.interaction_id = interaction.id
 
 
 class _Watch:
@@ -2107,10 +2138,8 @@ class _Watch:
     __slots__ = ("binding", "id", "ref")
 
     def __init__(self, interaction: Interaction) -> None:
-        key, interaction_id = id(interaction), interaction.id
-        self.id = interaction_id
-        # Takes no lock (a collection can run on a thread holding it): it only queues.
-        self.ref = weakref.ref(interaction, lambda ref: _collected.append((key, interaction_id, ref)))
+        self.id = interaction.id
+        self.ref: weakref.ReferenceType[Interaction] = _RunRef(interaction)
         # While a restore supersedes the object: the run's binding, whose current object carries on.
         self.binding: weakref.ReferenceType[_Continuation] | None = None
 
@@ -2119,34 +2148,53 @@ _watched: dict[int, _Watch] = {}
 _collected: deque[tuple[int, str, weakref.ReferenceType[Interaction]]] = deque()
 
 
-def _retire_locked(interaction_id: str, binding: weakref.ReferenceType[_Continuation] | None) -> None:
+def _retire_locked(interaction_id: str, binding: weakref.ReferenceType[_Continuation] | None) -> int | None:
     """Tick a retirement, except a superseded original leaving while its restored run goes on."""
     global _retire_tick, _retired_floor
     run = binding() if binding is not None else None
     current = run.current() if run is not None else None
     if current is not None and not current.ended:
-        return
+        return None
     _retire_tick += 1
     _retired.pop(interaction_id, None)
     _retired[interaction_id] = _retire_tick
-    while len(_retired) > _limits().max_map_entries:
-        _retired_floor = _retired.popitem(last=False)[1]
+    cap = _limits().max_map_entries
+    evicted = len(_retired) > cap
+    while len(_retired) > cap:
+        _retired_floor = _retired.pop(next(iter(_retired)))
+    return cap if evicted else None
 
 
-def _drain_collected_locked() -> None:
+def _report_retired_eviction(cap: int | None) -> None:
+    if cap is not None:
+        report_sdk(
+            "limit_reached",
+            "interaction.retired",
+            f"interaction.retired reached limits.max_map_entries ({cap}); dropped its oldest",
+        )
+
+
+def _drain_collected_locked() -> int | None:
+    evicted = None
     while _collected:
         key, interaction_id, ref = _collected.popleft()
         watch = _watched.get(key)
         if watch is not None and watch.ref is ref:
             del _watched[key]
-            _retire_locked(interaction_id, watch.binding)
+            cap = _retire_locked(interaction_id, watch.binding)
         else:
-            _retire_locked(interaction_id, None)
+            cap = _retire_locked(interaction_id, None)
+        if cap is not None:
+            evicted = cap
+    return evicted
 
 
-def _watch_locked(interaction: Interaction) -> None:
-    _drain_collected_locked()  # a reused id() must not hide the collected object's retirement
+def _watch_locked(interaction: Interaction) -> int | None:
+    if not _watching:
+        return None
+    evicted = _drain_collected_locked()  # a reused id() must not hide the collected object's retirement
     _watched[id(interaction)] = _Watch(interaction)
+    return evicted
 
 
 @dataclass
@@ -2309,7 +2357,7 @@ def _register_interaction(interaction: Interaction, *, restored: bool, token: st
             else:
                 admitted = False
                 _refused[id(interaction)] = interaction
-                _watch_locked(interaction)
+                evicted = _watch_locked(interaction)
             if admitted:
                 if slot is not None and token is not None:
                     _pause_slots.pop(token, None)
@@ -2318,8 +2366,10 @@ def _register_interaction(interaction: Interaction, *, restored: bool, token: st
                         binding.current = weakref.ref(interaction)
                         _continuations[interaction] = binding
                 _open_interactions[id(interaction)] = interaction
-                _watch_locked(interaction)
-                return True
+                evicted = _watch_locked(interaction)
+        _report_retired_eviction(evicted)
+        if admitted:
+            return True
         report_sdk(
             "limit_reached",
             "maxOpenInteractions",
@@ -2334,8 +2384,18 @@ def _register_interaction(interaction: Interaction, *, restored: bool, token: st
 
 def registry_mark() -> int:
     """The retirement tick now, for a span that starts with no interaction ID (internal)."""
-    with _registry_lock:
-        _drain_collected_locked()
+    global _watching
+    with defer_reports(), _registry_lock:
+        if not _watching:
+            _watching = True
+            for registry in (_open_interactions, _paused_interactions, _superseded, _refused):
+                for interaction in list(registry.values()):
+                    watch = _Watch(interaction)
+                    if registry is _superseded:
+                        binding = _continuations.get(interaction)
+                        watch.binding = weakref.ref(binding) if binding is not None else None
+                    _watched[id(interaction)] = watch
+        _report_retired_eviction(_drain_collected_locked())
         return _retire_tick
 
 
@@ -2347,9 +2407,9 @@ def product_span_owner(interaction_id: str, since: int | None = None) -> Interac
     ended is mid-end: it keeps the ID ambiguous until it leaves. With ``since`` (``registry_mark()``
     when a span with no ID started), nothing with the ID may have retired since.
     """
-    with _registry_lock:
+    with defer_reports(), _registry_lock:
         if since is not None:
-            _drain_collected_locked()
+            _report_retired_eviction(_drain_collected_locked())
             if _retired.get(interaction_id, _retired_floor) > since:
                 return None
             # Collected, its callback not run yet (the collector clears weakrefs first): it left.
@@ -5021,6 +5081,7 @@ class Interaction:
 
     def _unregister(self) -> None:
         """Remove only this object's entries; its end is a retirement for late span IDs."""
+        evicted = None
         with _registry_lock:
             _open_interactions.pop(id(self), None)
             _paused_interactions.pop(id(self), None)
@@ -5032,7 +5093,8 @@ class Interaction:
             watch = _watched.get(id(self))
             if watch is not None and watch.ref() is self:
                 del _watched[id(self)]
-                _retire_locked(self.id, watch.binding)
+                evicted = _retire_locked(self.id, watch.binding)
+        _report_retired_eviction(evicted)
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -5481,7 +5543,6 @@ class Interaction:
                 self._pause_count += 1
             else:
                 self._ended = True
-                self._unregister()
                 if self._paused_at is not None:  # ended while paused: the final segment starts now
                     self._restart()
                     # Never resumed: a tool the pause still waits on never ran, so nothing counts it.

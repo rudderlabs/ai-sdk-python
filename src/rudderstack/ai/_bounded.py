@@ -22,7 +22,9 @@ class Limits:
         max_calls_per_interaction: Model calls, and tool calls, stored per interaction; past it only the
             totals grow.
         max_map_entries: Entries in each integration map (MCP, OpenAI Agents, Claude Agent SDK, LangChain,
-            tracing, remembered clients); past it the oldest go.
+            tracing, remembered clients); past it the oldest go. The retirement log keeps each ID's
+            last end, up to this many IDs. A span that gets its interaction ID late is dropped if
+            interactions with more than this many different IDs end while it is open.
     """
 
     max_open_interactions: int = 10_000
