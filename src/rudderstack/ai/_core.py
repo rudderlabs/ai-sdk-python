@@ -2091,6 +2091,9 @@ _next_owner_order = 0
 # Paused originals a token restore took over while the app still holds them: uncounted, and seen only
 # by product lookup, so a same-ID tenant never inherits their detached spans.
 _superseded: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDictionary()
+# Runs refused at max_open_interactions (untracked): no slot and never an owner, but while they run a
+# detached span naming their ID could be their work, so it reaches no tracked same-ID run either.
+_refused: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDictionary()
 # Tick of each ID's latest retirement (an end, or a collection), oldest first, for spans that get their
 # ID late. Trimmed silently past max_map_entries: a missing ID may have retired up to the floor.
 _retire_tick = 0
@@ -2305,6 +2308,8 @@ def _register_interaction(interaction: Interaction, *, restored: bool, token: st
                 admitted = True
             else:
                 admitted = False
+                _refused[id(interaction)] = interaction
+                _watch_locked(interaction)
             if admitted:
                 if slot is not None and token is not None:
                     _pause_slots.pop(token, None)
@@ -2356,6 +2361,8 @@ def product_span_owner(interaction_id: str, since: int | None = None) -> Interac
         for held in list(_superseded.values()):
             if held.id == interaction_id and not held.ended and continued_interaction(held) is not owners[0]:
                 return None
+        if any(i.id == interaction_id and not i.ended for i in list(_refused.values())):
+            return None
         return owners[0]
 
 
@@ -5014,6 +5021,7 @@ class Interaction:
             _open_interactions.pop(id(self), None)
             _paused_interactions.pop(id(self), None)
             _superseded.pop(id(self), None)
+            _refused.pop(id(self), None)
             slot = _pause_slots.get(self._pause_token or "")
             if slot is not None and slot.interaction() is self:
                 _pause_slots.pop(self._pause_token or "", None)
@@ -5351,6 +5359,7 @@ class Interaction:
         """
         if self._untracked:
             self._ending = self._ended = True
+            self._unregister()  # a run refused at the cap leaves product lookup
             return None
         return self._end_safely(
             status,

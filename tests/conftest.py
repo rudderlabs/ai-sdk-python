@@ -133,6 +133,7 @@ def reset() -> None:
     _core._paused_interactions.clear()  # uncollected paused runs (3.14 GC) would eat the next test's cap
     # Held originals and retirements an earlier test left must not make a later test's span ambiguous.
     _core._superseded.clear()
+    _core._refused.clear()
     _core._watched.clear()
     _core._collected.clear()
     _core._retired.clear()
