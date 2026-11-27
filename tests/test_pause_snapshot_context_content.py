@@ -4,6 +4,7 @@ The shared fixtures cover the portable cases; these cover what they cannot expre
 """
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -17,6 +18,7 @@ from rudderstack.ai import (
     ai_interaction,
     ai_task,
     configure,
+    current_context,
     join_interaction,
     start_interaction,
     track_action,
@@ -578,7 +580,9 @@ def test_the_restoring_contexts_live_object_wins_at_every_send(analytics):
     with ai_interaction(resume=snapshot, context=live) as other:
         live["late"] = True
         send_helpers(other)
-        helper = [e for e in analytics.events if e["event"] == "ai_user_action"][-1]
+        actions = [e for e in analytics.events if e["event"] == "ai_user_action"]
+        assert "late" not in app_context(actions[-2])  # the body's context is taken when it starts
+        helper = actions[-1]  # through join: the run's live context
         assert app_context(helper)["late"] is True
         assert app_context(helper)["shared"] == "live now"
         assert app_context(helper)["snap_only"] == "s"
@@ -663,3 +667,84 @@ def test_no_context_is_written_when_every_value_is_dropped(analytics):
     snapshot = interaction.pause()
     assert snapshot is not None
     assert "context" not in snapshot
+
+
+class CountingMapping(Mapping):
+    def __init__(self, data):
+        self.data = data
+        self.reads = 0
+
+    def __getitem__(self, key):
+        self.reads += 1
+        return self.data[key]
+
+    def __iter__(self):
+        return iter(self.data)
+
+    def __len__(self):
+        return len(self.data)
+
+
+def test_the_live_merge_reads_linearly_per_send(analytics):
+    configure(emit_llm_calls=True)
+    snapshot = restoring_snapshot({f"s{i}": i for i in range(1000)})
+    live = CountingMapping({f"l{i}": i for i in range(1000)})
+    restored = start_interaction(resume=snapshot, context=live)
+    live.reads = 0
+    restored.record_call(provider="openai", model="gpt-4.1", input_tokens=1)
+    assert live.reads <= len(live.data) + 5
+    assert len(app_context(analytics.named("ai_llm_response_received")[-1])) >= 2000
+
+
+def test_a_nested_task_in_a_restored_body_does_not_send_the_cookie_session(analytics):
+    with ai_interaction(user_id="u", emit_prompt=False, context={"app": "a"}, cookies=COOKIES) as run:
+        snapshot = json.loads(json.dumps(run.pause()))
+        run.resume()
+        with ai_task("child"):
+            pass
+        track_action("copied_response", interaction_id=run.id, conversation_id=run.conversation_id)
+    in_process = {e["event"]: app_context(e) for e in analytics.events if e["event"] == "ai_user_action"}
+    child_in_process = app_context(by_task(analytics)[-1])
+    seen = len(analytics.events)
+    with ai_interaction(resume=snapshot) as restored:
+        assert type(current_context().context) is dict
+        assert json.dumps(current_context().context) == '{"app": "a"}'
+        current_context().context["k"] = 1
+        with ai_task("child"):
+            pass
+        track_action("copied_response", interaction_id=restored.id, conversation_id=restored.conversation_id)
+    new = analytics.events[seen:]
+    child = app_context([e for e in new if e["properties"].get("task_name") == "child"][-1])
+    action = app_context([e for e in new if e["event"] == "ai_user_action"][-1])
+    assert child_in_process == {"app": "a"}
+    assert child == {"app": "a", "k": 1}
+    assert action == {**in_process["ai_user_action"], "k": 1}
+    assert action["sessionId"] == 1760342400123
+
+
+def by_task(analytics):
+    return [e for e in analytics.events if e["properties"].get("task_name") == "child"]
+
+
+def test_an_empty_live_context_is_read_at_every_send(analytics):
+    configure(emit_llm_calls=True)
+    snapshot = restoring_snapshot({"a": 1})
+    live: dict = {}
+    restored = start_interaction(resume=snapshot, context=live)
+    live["b"] = 2
+    restored.record_call(provider="openai", model="gpt-4.1", input_tokens=1)
+    assert app_context(analytics.named("ai_llm_response_received")[-1])["b"] == 2
+
+
+def test_an_unserializable_app_session_id_is_not_replaced_by_the_cookie_session(analytics):
+    with ai_interaction(
+        user_id="u", emit_prompt=False, context={"sessionId": object()}, cookies=COOKIES
+    ) as run:
+        snapshot = json.loads(json.dumps(run.pause()))
+        run.resume()
+    assert "sessionId" not in analytics.events[-1]["context"]
+    assert "session_id" not in snapshot
+    seen = len(analytics.events)
+    with ai_interaction(resume=snapshot):
+        pass
+    assert all("sessionId" not in e["context"] for e in analytics.events[seen:])
