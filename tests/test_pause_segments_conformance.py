@@ -15,6 +15,12 @@ FIXTURE = json.loads(
 )
 
 
+def assert_keys(got, want):
+    """Each key of ``want`` deep-equals ``got``'s; ``None`` means the key is absent."""
+    assert {k: got.get(k) for k in want} == want
+    assert not [k for k, v in want.items() if v is None and k in got]
+
+
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
 def test_pause_segments(analytics, monkeypatch, case):
     config = case["config"]
@@ -70,7 +76,9 @@ def test_pause_segments(analytics, monkeypatch, case):
         ),
     )
     hooks = []
-    current = start_interaction(user_id="u", emit_prompt=False)
+    current = start_interaction(
+        user_id="u", emit_prompt=False, context=config.get("context"), cookies=config.get("cookies")
+    )
 
     def watch(interaction):
         send = interaction._send
@@ -103,6 +111,8 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "input_tokens": step.get("input_tokens", 0),
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
                     "ended_ns": step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
+                    "input_messages": step.get("input_messages"),
+                    "output_tool_calls": step.get("output_tool_calls"),
                 }
                 if "span_id" in step:
                     fields["span_source"] = {
@@ -173,13 +183,25 @@ def test_pause_segments(analytics, monkeypatch, case):
                     assert not current.paused
                 if step.get("json") and snapshot is not None:
                     stored = json.loads(json.dumps(snapshot))
+                    assert_keys(stored, step.get("snapshot_match", {}))
+                    if "pending_call_match" in step:
+                        assert len(stored["pending_calls"]) == 1
+                        assert_keys(stored["pending_calls"][0], step["pending_call_match"])
                     if "pending_call_overrides" in step or "pending_call_omit" in step:
                         assert len(stored["pending_calls"]) == 1
                         pending = stored["pending_calls"][0]
                         pending.update(step.get("pending_call_overrides", {}))
                         for key in step.get("pending_call_omit", []):
                             pending.pop(key, None)
-                    current = watch(start_interaction(resume=stored))
+                    for key in step.get("snapshot_omit", []):
+                        stored.pop(key, None)
+                    current = watch(
+                        start_interaction(
+                            resume=stored,
+                            context=step.get("resume_context"),
+                            capture_content=step.get("resume_capture_content"),
+                        )
+                    )
             elif op == "resume":
                 current.resume()
             else:
@@ -195,6 +217,16 @@ def test_pause_segments(analytics, monkeypatch, case):
     assert [e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received")] == expected[
         "call_events"
     ]
+    for name, key, section in (
+        ("ai_response_received", "segment_contexts", "context"),
+        ("ai_llm_response_received", "call_event_contexts", "context"),
+        ("ai_llm_response_received", "call_event_properties", "properties"),
+    ):
+        if key in expected:
+            sent = analytics.named(name)
+            assert len(sent) == len(expected[key])
+            for event, want in zip(sent, expected[key], strict=True):
+                assert_keys(event.get(section) or {}, want)
     assert errors == expected.get("errors", [])
     if "error_reasons" in expected:
         assert error_reasons == expected["error_reasons"]

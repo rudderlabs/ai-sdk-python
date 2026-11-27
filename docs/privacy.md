@@ -73,7 +73,7 @@ Provider content projections and classifier/evaluator text read the resolved vie
 
 See [callback safety](api.md#callback-safety).
 
-Known restore limit: JSON restore drops captured content from calls still waiting for a twin; in-process resume retains it.
+With content capture on, a pause snapshot carries the stored content of a call whose event is still pending (already masked, as that event sends it): treat persisted snapshots as personal data. Whatever the capture settings, a snapshot also stores the message context and the session ID.
 
 Known counter limits: serializers an app serializer calls itself, including nested Pydantic dumps, are outside the SDK's count.
 

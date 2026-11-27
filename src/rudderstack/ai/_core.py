@@ -998,7 +998,7 @@ def _properties_bytes(properties: Mapping[str, Any]) -> int:
 
 
 def fit_properties(
-    event: str, properties: dict[str, Any], budget: int = MAX_PROPERTIES_BYTES
+    event: str, properties: dict[str, Any], budget: int = MAX_PROPERTIES_BYTES, *, warn: bool = True
 ) -> dict[str, Any]:
     """``properties`` within ``budget`` bytes, :data:`MAX_PROPERTIES_BYTES` by default (internal).
 
@@ -1016,7 +1016,9 @@ def fit_properties(
 
     def trimmed() -> dict[str, Any]:
         # A smaller budget is the room the rest of the message leaves: the limit hit is the message's.
-        if budget == MAX_PROPERTIES_BYTES:
+        if not warn:
+            pass
+        elif budget == MAX_PROPERTIES_BYTES:
             _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, budget)
         else:
             _warn_emit("event_too_large", "%s was over 32 KiB; trimmed it", event)
@@ -1242,6 +1244,8 @@ class AIContext:
     """Where the user met the AI (``web``, ``slack``...), on every event."""
     request_state: RequestState | None = None
     """Set by the request middleware: whether the client went away."""
+    session_id: int | None = None
+    """Set inside a restored run's body: the snapshot's session, for helpers (the cookies are not read)."""
 
 
 class RequestState:
@@ -1290,6 +1294,11 @@ def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping
     if session_id is None or (context and "sessionId" in context):
         return context
     return {**(context or {}), "sessionId": session_id}
+
+
+def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
+    """The session a helper sends: a restored run's, else the request cookies'."""
+    return ctx.session_id if ctx.session_id is not None else cookie.session_id
 
 
 _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
@@ -1930,6 +1939,66 @@ _RESUMED_FIELDS = (
     "confidence",
 )
 
+# The client sets ``library`` on every event, so it is never written to or read from a snapshot. An app-set
+# ``wrapperLibrary`` (an outer layer's) is app data: it nests inside this SDK's own on each event.
+_SDK_CONTEXT_KEYS = ("library",)
+# The Node.js and Go clients' per-message limit, measured as compact UTF-8 JSON.
+_MAX_SNAPSHOT_CONTEXT_BYTES = 32 * 1024
+# A pending call's stored content, under its call event's keys.
+_PENDING_CONTENT_KEYS = ("input_messages", "input_truncated", "output_text", "output_tool_calls")
+
+
+def _detached(value: Any) -> Any:
+    """A deep copy of a plain JSON value in strict JSON form: NaN and Infinity become ``None``."""
+    return json.loads(json.dumps(value), parse_constant=lambda _: None)
+
+
+class _RestoredContext(Mapping[str, Any]):
+    """A restored run's message context: the restoring call's live object over the snapshot's.
+
+    Read at each send (:meth:`merged`), so later changes to the live object reach the run's events as they
+    would in process.
+    """
+
+    __slots__ = ("_live", "_stored")
+
+    def __init__(self, stored: Mapping[str, Any], live: Mapping[str, Any]) -> None:
+        self._stored = stored
+        self._live = live
+
+    def merged(self) -> dict[str, Any]:
+        """One pass over the live context, then the stored keys it lacks."""
+        live = self._live.merged() if isinstance(self._live, _RestoredContext) else self._live
+        out = dict(live)
+        for key, value in self._stored.items():
+            if key not in out:
+                out[key] = value
+        return out
+
+    def __getitem__(self, key: str) -> Any:
+        return self.merged()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.merged())
+
+    def __len__(self) -> int:
+        return len(self.merged())
+
+
+def _current_context(context: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """The context as it is now: a restored one merged once."""
+    return context.merged() if isinstance(context, _RestoredContext) else context
+
+
+def _restored_body_context(interaction: Interaction, body: AIContext) -> Mapping[str, Any] | None:
+    """What the helpers in a restored run's body send: the run's own app context, merged at each send.
+
+    ``None`` when the body's own context is the same. The cookie session is not in it: it travels in the
+    body's ``session_id``, so a nested task never sees it.
+    """
+    context = interaction._track_context
+    return None if context is body.context else context
+
 
 def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
     """The ``resume`` snapshot when it is one; ``None`` (with a warning) when it is not."""
@@ -1965,6 +2034,17 @@ def _snapshot_integer(value: Any) -> bool:
         and not isinstance(value, bool)
         and 0 <= value <= 9007199254740991
         and int(value) == value
+    )
+
+
+def _messages_valid(messages: Any) -> bool:
+    """``input_messages`` as the event schema has it: a string role and parts with a string type."""
+    return isinstance(messages, list) and all(
+        isinstance(m, Mapping)
+        and isinstance(m.get("role"), str)
+        and isinstance(m.get("parts"), list)
+        and all(isinstance(part, Mapping) and isinstance(part.get("type"), str) for part in m["parts"])
+        for m in messages
     )
 
 
@@ -2029,6 +2109,23 @@ def _pending_snapshot_valid(
             return False
         if any(key in p and not isinstance(p[key], bool) for key in flags):
             return False
+        # Stored call content keeps its call event's types; JSON null is malformed, as for other fields.
+        if fields is _PENDING_CALL_FIELDS and not (
+            ("output_text" not in p or isinstance(p["output_text"], str))
+            and ("input_truncated" not in p or isinstance(p["input_truncated"], bool))
+            and ("input_messages" not in p or _messages_valid(p["input_messages"]))
+            and (
+                "output_tool_calls" not in p
+                or (
+                    isinstance(p["output_tool_calls"], list)
+                    and all(
+                        isinstance(v, Mapping) and isinstance(v.get("name"), str)
+                        for v in p["output_tool_calls"]
+                    )
+                )
+            )
+        ):
+            return False
         if "rule_outcome" in p:
             outcome = p["rule_outcome"]
             if (
@@ -2046,6 +2143,12 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
     for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
         if key in snapshot and not _snapshot_integer(snapshot[key]):
             return False
+    if "context" in snapshot and not isinstance(snapshot["context"], Mapping):
+        return False
+    if "session_id" in snapshot and not (
+        _snapshot_integer(snapshot["session_id"]) and snapshot["session_id"] > 0
+    ):
+        return False
     counted = snapshot.get("counted_tool_ids", ())
     if "counted_tool_ids" in snapshot and not (
         isinstance(counted, list) and all(isinstance(i, str) and i for i in counted)
@@ -2583,6 +2686,8 @@ class Interaction:
     # Set only by a pause or a first pinned span. Class-level defaults keep them out of every
     # instance's __dict__, which sits one attribute under a size step that doubles its memory.
     _pause_token: str | None = None
+    _pause_context: Any = _UNSET  # the snapshot context's JSON form, taken at the pause that pauses
+    _pause_hides_session = False  # the app's own sessionId has no form in the snapshot
     _pins: weakref.WeakSet[SpanPin] | None = None
     _start_context: AIContext | None = None
 
@@ -2744,7 +2849,22 @@ class Interaction:
                 self.confidence = cast(
                     "Confidence | None", self.confidence if self.confidence in _CONFIDENCES else None
                 )
-                self.session_id = None
+                # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
+                stored = snapshot.get("context")
+                kept = (
+                    _detached({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS})
+                    if stored
+                    else {}
+                )
+                if kept:
+                    # Merged at every use, not now: the restoring call's context object can change.
+                    self._track_context = (
+                        _RestoredContext(kept, self._track_context)
+                        if self._track_context is not None
+                        else kept
+                    )
+                session = snapshot.get("session_id")
+                self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
             if snapshot is not None:
                 self._restore_pending(snapshot)
@@ -2907,7 +3027,7 @@ class Interaction:
     @property
     def _message_context(self) -> Mapping[str, Any] | None:
         """The message ``context`` of every event of this run: its own, with the cookie session."""
-        return _with_session(self._track_context, self.session_id)
+        return _with_session(_current_context(self._track_context), self.session_id)
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
@@ -4057,6 +4177,14 @@ class Interaction:
         self._end_safely("incomplete", sdk_reason=reason)
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
+        props = self._llm_call_properties(call, response_id)
+        content, call.content = call.content, None
+        if content:
+            props.update(content)
+        self._send("ai_llm_response_received", props)
+
+    def _llm_call_properties(self, call: _Call, response_id: str | None) -> dict[str, Any]:
+        """The call event's properties without its content; reads the call, changes nothing."""
         props = self._base_properties()
         props.update(
             {
@@ -4092,10 +4220,7 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         if call.call_index is not None:
             props["call_index"] = call.call_index
-        content, call.content = call.content, None
-        if content:
-            props.update(content)
-        self._send("ai_llm_response_received", props)
+        return props
 
     @guarded("interaction.note_outcome")
     def note_outcome(
@@ -4936,6 +5061,45 @@ class Interaction:
                 with self._lock:
                     snapshot = self._snapshot()
                     self._pausing = False
+        return self._with_message_context(snapshot, fresh=finish is not None)
+
+    def _with_message_context(self, snapshot: dict[str, Any], *, fresh: bool) -> dict[str, Any]:
+        """Add the app context and cookie session.
+
+        Outside the lock, in an SDK callback scope: the JSON form runs app code. It is taken at the pause
+        that pauses and reused by a repeated pause, which then runs none.
+        """
+        if fresh or self._pause_context is _UNSET:
+            form = None
+            hides_session = False
+            try:
+                with self._sdk_scope():
+                    app = {
+                        k: v
+                        for k, v in (_current_context(self._track_context) or {}).items()
+                        if k not in _SDK_CONTEXT_KEYS
+                    }
+                    if app:
+                        hides_session = "sessionId" in app
+                        # In the JSON form the client sends it, so the snapshot always serializes.
+                        safe = client_safe("pause snapshot", app)
+                        text = json.dumps(
+                            safe, default=_client_form, ensure_ascii=False, separators=(",", ":")
+                        )
+                        # No event can carry a larger one: it is dropped at emit anyway.
+                        if len(text.encode(errors="backslashreplace")) < _MAX_SNAPSHOT_CONTEXT_BYTES:
+                            form = _detached(json.loads(text, parse_constant=lambda _: None)) or None
+            except Exception:
+                logger.debug(
+                    "rudderstack.ai: pause snapshot left out a context with no JSON form", exc_info=True
+                )
+            self._pause_context = form
+            self._pause_hides_session = hides_session and not (form and "sessionId" in form)
+        if self._pause_context is not None:
+            snapshot["context"] = _detached(self._pause_context)
+        # An app sessionId the snapshot leaves out must not give way to the cookie session (as in Node).
+        if self.session_id is not None and not self._pause_hides_session:
+            snapshot["session_id"] = self.session_id
         return snapshot
 
     def _prepare_pending_tool_rules(self, *, settled_only: bool = False) -> dict[str, Any]:
@@ -5169,6 +5333,12 @@ class Interaction:
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
+            # Stored content is sent as it was captured, only when this interaction captures call content.
+            if call.call_event_pending and p.get("history_only") is not True and self.captures_call_content:
+                content = {k: _detached(p[k]) for k in _PENDING_CONTENT_KEYS if p.get(k, False) is not False}
+                if "input_messages" not in content:
+                    content.pop("input_truncated", None)  # the flag describes the messages
+                call.content = content or None
             if call.error_type and not call.credits_explicit:
                 call.credits = None
             sequence = p.get("report_sequence")
@@ -5351,6 +5521,17 @@ class Interaction:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
             if call.span_source is not None:
                 p["span_source"] = call.span_source
+            # Only an unsent event's content: a twin merged into a sent call can still bring some.
+            if call.call_event_pending and call.content:
+                # As its event would send it, fitted to the event size limit; nothing of the call changes.
+                fitted = fit_properties(
+                    "ai_llm_response_received",
+                    {**self._llm_call_properties(call, call.response_id), **call.content},
+                    warn=False,
+                )
+                p.update({k: _detached(v) for k in _PENDING_CONTENT_KEYS if (v := fitted.get(k)) is not None})
+                if "input_messages" not in p:
+                    p.pop("input_truncated", None)
             if not _config.emit_llm_calls:
                 p.pop("call_index", None)
             if call is self._last_call:
@@ -6350,7 +6531,10 @@ def ai_interaction(
         "identity_from_cookies": identity_from_cookies,
         "surface": surface,
     }
-    body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
+    # The session is this run's own (a restored run's), never the enclosing run's.
+    body = replace(
+        _ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None}, session_id=None
+    )
     if interaction._resumed:
         body = replace(
             body,
@@ -6370,7 +6554,11 @@ def ai_interaction(
             },
             cookies=None,
             identity_from_cookies=False,
+            session_id=interaction.session_id,
         )
+        # The helpers in the body send the run's own context, which a snapshot's context and session shape.
+        if (restored_context := _restored_body_context(interaction, body)) is not None:
+            body = replace(body, context=restored_context)
     with _run_context(interaction, body), interaction.activate():
         try:
             yield interaction
@@ -6463,7 +6651,13 @@ class AITask:
             agent_version=interaction.agent_version,
             variant=interaction.variant,
             surface=interaction.surface,
+            session_id=interaction.session_id if interaction._resumed else None,
         )
+        if (
+            interaction._resumed
+            and (restored_context := _restored_body_context(interaction, body)) is not None
+        ):
+            body = replace(body, context=restored_context)
         return _TaskRun(interaction, body, chained)
 
     def _close(self, run: _TaskRun, exc: BaseException | None) -> bool:
@@ -6871,7 +7065,10 @@ def track_action(
             anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             props,
             integration=MANUAL,
-            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+            context=_with_session(
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
+            ),
         )
     except Exception as exc:
         report("internal", "track_action", exc)
@@ -6967,7 +7164,10 @@ def track_score(
             anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             {**base, **props},
             integration=MANUAL,
-            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+            context=_with_session(
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
+            ),
         )
     except Exception as exc:
         report("internal", "track_score", exc)
@@ -7104,7 +7304,10 @@ def track_classification(
             anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             {**base, **props},
             integration=MANUAL,
-            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+            context=_with_session(
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
+            ),
         )
     except Exception as exc:
         report("internal", "track_classification", exc)
@@ -7597,7 +7800,10 @@ def track_limit_reached(
             anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             props,
             integration=MANUAL,
-            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+            context=_with_session(
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
+            ),
         )
     except Exception as exc:
         report("internal", "track_limit_reached", exc)
