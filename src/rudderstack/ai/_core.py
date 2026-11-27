@@ -70,8 +70,10 @@ from ._version import __version__
 logger = logging.getLogger("rudderstack.ai")
 
 _PAUSE_PRICING_WAIT_S = 5.0
-_STREAM_FINISH_WAIT_S = 5.0
 """Private bound for pause waiting on pricing, in seconds."""
+
+_STREAM_FINISH_WAIT_S = 5.0
+"""Private bound for end and pause waiting on streams other threads are reporting, in seconds."""
 
 SPEC_VERSION = "0.4.0"
 """Version of the AI events spec the emitted events follow."""
@@ -179,19 +181,21 @@ class _OpenStream(Protocol):
     def finish_cancelled(self) -> None: ...
 
 
-def _finish_streams(streams: list[_OpenStream], where: str) -> None:
-    """Report open streams as cancelled, then wait (bounded) for any another thread is still reporting."""
+def _finish_streams(streams: list[_OpenStream], where: str, *, wait: bool = True) -> None:
+    """Report open streams as cancelled, then wait (bounded) for those other threads are still reporting."""
     for stream in streams:
         try:
             stream.finish_cancelled()
         except Exception as exc:
             report("internal", where, exc)
+    if not wait:
+        return
     deadline = time.monotonic() + _STREAM_FINISH_WAIT_S
     for stream in streams:
-        wait = getattr(stream, "wait_for_finish", None)
-        if wait is not None:
+        wait_for_finish = getattr(stream, "wait_for_finish", None)
+        if wait_for_finish is not None:
             try:
-                wait(max(0.0, deadline - time.monotonic()))
+                wait_for_finish(max(0.0, deadline - time.monotonic()))
             except Exception as exc:
                 report("internal", where, exc)
 
@@ -4687,7 +4691,8 @@ class Interaction:
         nothing. Same-caller SDK callbacks return None with on_error kind pause_refused and
         reason in_callback, preserving credits. Other threads wait for pricing for at most 5 s;
         expiry refuses with pricing_in_flight. A loop-thread caller refuses immediately rather
-        than blocking the event loop. on_error and application code remain eligible.
+        than blocking the event loop. on_error and application code remain eligible. A wrapped
+        stream another thread is still reporting is waited for, at most 5 s, as in :meth:`end`.
 
         Args:
             reason: What the run waits for: ``approval``, ``human_input``, ``deferred_tool``,
@@ -5250,6 +5255,9 @@ class Interaction:
     ) -> dict[str, Any] | None:
         """Emit the segment response. A paused end can resume; a final end is idempotent.
 
+        A wrapped stream another thread is still reporting reports first: ``end`` waits for it,
+        only while that report runs and at most 5 s in total, also on an event-loop thread.
+
         Args:
             status: Override the status. By default the last call decides: a failed retry
                 followed by success is ``success``; a failed final call is ``error`` or ``timeout``;
@@ -5370,7 +5378,8 @@ class Interaction:
             self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
             return self._paused_properties
         # Finalize open streams before marking ended so their calls are still recorded.
-        _finish_streams(open_streams, "interaction.end.stream")
+        # SDK-initiated ends (shutdown, TTL) run inline in other work, so they never wait.
+        _finish_streams(open_streams, "interaction.end.stream", wait=sdk_reason is None)
         with self._lock:
             # A stream finalizer can supply the first pause hint. Reserve a pause before ending.
             hint = self._outcome_hint

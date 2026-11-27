@@ -7,19 +7,27 @@ import time
 import pytest
 
 from rudderstack.ai import configure, flush, start_interaction
-from rudderstack.ai._proxy import AsyncStreamProxy, StreamObserver, SyncStreamProxy
+from rudderstack.ai._proxy import AsyncStreamProxy, StreamObserver, SyncStreamProxy, _StreamProxyBase
 from rudderstack.ai._span import begin_wrapper
 from test_paused_call_delivery import Recorder
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_flush_waits_for_successful_completion(asynchronous):
+def test_flush_waits_for_successful_completion(monkeypatch, asynchronous):
     recorder = Recorder()
     configure(analytics=recorder, emit_spans=True, emit_llm_calls=True)
     interaction = start_interaction(user_id="u", emit_prompt=False)
     started = time.time_ns()
     handle = begin_wrapper(interaction, started, provider="openai", model="gpt-4o")
     entered, release = threading.Event(), threading.Event()
+    finish_once = _StreamProxyBase._finish_once
+
+    def scheduled_finish(stream, *args):
+        entered.set()
+        assert release.wait(5)
+        finish_once(stream, *args)
+
+    monkeypatch.setattr(_StreamProxyBase, "_finish_once", scheduled_finish)
 
     class Observer(StreamObserver):
         def __init__(self):
@@ -27,8 +35,6 @@ def test_flush_waits_for_successful_completion(asynchronous):
 
         def finish(self, status, exc):
             assert status is None and exc is None
-            entered.set()
-            assert release.wait(5)
             interaction.record_call(
                 provider="openai",
                 model="gpt-4o",

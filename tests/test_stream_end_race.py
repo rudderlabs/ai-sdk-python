@@ -7,14 +7,20 @@ import pytest
 
 from rudderstack.ai import _core, configure, register_price, start_interaction
 from rudderstack.ai._proxy import AsyncStreamProxy, SyncStreamProxy
+from rudderstack.ai._span import begin_wrapper
 
 CALL = {"provider": "openai", "model": "gpt-4o", "started_ns": 100_000_000, "ended_ns": 110_000_000}
 
 
-def held_stream(interaction, reporting, release, proxy=SyncStreamProxy):
+def held_stream(interaction, reporting, release, proxy=SyncStreamProxy, spans=False):
     class Observer:
         def __init__(self):
             self.details = {}
+            if spans:
+                started = CALL["started_ns"]
+                self.details["wrapper_span"] = begin_wrapper(
+                    interaction, started, provider="openai", model="gpt-4o"
+                )
 
         def finish(self, status, exc):
             reporting.set()
@@ -30,8 +36,8 @@ def closer(stream):
     return stream.close
 
 
-def with_twin():
-    configure(emit_llm_calls=True)
+def with_twin(spans=False):
+    configure(emit_llm_calls=True, emit_spans=spans)
     register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)
     interaction = start_interaction(user_id="u", emit_prompt=False)
     interaction.record_span_call(**CALL, input_tokens=10)  # the priced tracing twin
@@ -65,12 +71,15 @@ def test_a_cancelled_finish_before_end_or_pause_keeps_the_twin_unbilled(analytic
     assert_unbilled(analytics, lifecycle)
 
 
+@pytest.mark.parametrize("spans", [False, True])
 @pytest.mark.parametrize("lifecycle", ["end", "pause"])
 @pytest.mark.parametrize("proxy", [SyncStreamProxy, AsyncStreamProxy])
-def test_end_or_pause_waits_for_another_threads_cancelled_finish(analytics, monkeypatch, proxy, lifecycle):
-    interaction = with_twin()
+def test_end_or_pause_waits_for_another_threads_cancelled_finish(
+    analytics, monkeypatch, proxy, lifecycle, spans
+):
+    interaction = with_twin(spans)
     reporting, release, progressed = threading.Event(), threading.Event(), threading.Event()
-    stream = held_stream(interaction, reporting, release, proxy)
+    stream = held_stream(interaction, reporting, release, proxy, spans)
     finalize = stream.finish_cancelled
 
     def reached():
@@ -142,3 +151,47 @@ def test_end_or_pause_stops_waiting_for_a_stuck_finish_after_the_cap(analytics, 
         finisher.join(10)
         other.join(10)
     assert not finisher.is_alive()
+
+
+def test_a_report_handing_end_to_another_thread_waits_out_the_cap(analytics, monkeypatch):
+    assert _core._STREAM_FINISH_WAIT_S == 5.0  # Go's Close cap
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 0.2)
+    interaction = with_twin()
+
+    class Observer:
+        def __init__(self):
+            self.details = {}
+
+        def finish(self, status, exc):
+            interaction.record_call(**CALL, error_type=status)
+            ender = threading.Thread(target=interaction.end)
+            ender.start()
+            ender.join()  # end() waits on this report, which waits on end(): only the cap ends it
+
+    stream = SyncStreamProxy(iter([]), Observer(), interaction)
+    finisher = threading.Thread(target=stream.close, daemon=True)
+    finisher.start()
+    finisher.join(10)
+    assert not finisher.is_alive()
+    assert_unbilled(analytics, "end")
+
+
+@pytest.mark.parametrize("reason", ["shutdown", "ttl_expired"])
+def test_sdk_ends_do_not_wait_for_another_threads_report(analytics, monkeypatch, reason):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
+    interaction = with_twin()
+    interaction._started -= 10**6  # past any TTL
+    reporting, release = threading.Event(), threading.Event()
+    stream = held_stream(interaction, reporting, release)
+    finisher = threading.Thread(target=stream.close)
+    finisher.start()
+    assert reporting.wait(10)
+    ender = threading.Thread(target=interaction._end_by_sdk, args=(reason,))
+    try:
+        ender.start()
+        ender.join(2)
+        assert not ender.is_alive() and interaction.ended
+    finally:
+        release.set()
+        finisher.join(10)
+        ender.join(10)
