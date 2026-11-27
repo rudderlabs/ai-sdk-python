@@ -1930,6 +1930,13 @@ _RESUMED_FIELDS = (
     "confidence",
 )
 
+# Message context keys the SDK and the client set themselves: never written to or read from a snapshot.
+_SDK_CONTEXT_KEYS = ("library", "wrapperLibrary")
+# The Node.js and Go clients' per-message limit, measured as compact UTF-8 JSON.
+_MAX_SNAPSHOT_CONTEXT_BYTES = 32 * 1024
+# A pending call's stored content, under its call event's keys.
+_PENDING_CONTENT_KEYS = ("input_messages", "input_truncated", "output_text", "output_tool_calls")
+
 
 def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
     """The ``resume`` snapshot when it is one; ``None`` (with a warning) when it is not."""
@@ -2029,6 +2036,16 @@ def _pending_snapshot_valid(
             return False
         if any(key in p and not isinstance(p[key], bool) for key in flags):
             return False
+        # Stored call content keeps its call event's types; JSON null is malformed, as for other fields.
+        if fields is _PENDING_CALL_FIELDS and not (
+            ("output_text" not in p or isinstance(p["output_text"], str))
+            and ("input_truncated" not in p or isinstance(p["input_truncated"], bool))
+            and all(
+                key not in p or (isinstance(p[key], list) and all(isinstance(v, Mapping) for v in p[key]))
+                for key in ("input_messages", "output_tool_calls")
+            )
+        ):
+            return False
         if "rule_outcome" in p:
             outcome = p["rule_outcome"]
             if (
@@ -2046,6 +2063,12 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
     for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
         if key in snapshot and not _snapshot_integer(snapshot[key]):
             return False
+    if "context" in snapshot and not isinstance(snapshot["context"], Mapping):
+        return False
+    if "session_id" in snapshot and not (
+        _snapshot_integer(snapshot["session_id"]) and snapshot["session_id"] > 0
+    ):
+        return False
     counted = snapshot.get("counted_tool_ids", ())
     if "counted_tool_ids" in snapshot and not (
         isinstance(counted, list) and all(isinstance(i, str) and i for i in counted)
@@ -2744,7 +2767,13 @@ class Interaction:
                 self.confidence = cast(
                     "Confidence | None", self.confidence if self.confidence in _CONFIDENCES else None
                 )
-                self.session_id = None
+                # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
+                stored = snapshot.get("context")
+                kept = {k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS} if stored else {}
+                if kept:
+                    self._track_context = {**kept, **(self._track_context or {})}
+                session = snapshot.get("session_id")
+                self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
             if snapshot is not None:
                 self._restore_pending(snapshot)
@@ -4936,6 +4965,23 @@ class Interaction:
                 with self._lock:
                     snapshot = self._snapshot()
                     self._pausing = False
+        return self._with_message_context(snapshot)
+
+    def _with_message_context(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Add the app context and cookie session; outside the lock, since the JSON form runs app code."""
+        try:
+            app = {k: v for k, v in (self._track_context or {}).items() if k not in _SDK_CONTEXT_KEYS}
+            if app:
+                # Detached, in the JSON form the client sends it, so the snapshot always serializes.
+                safe = client_safe("pause snapshot", app)
+                text = json.dumps(safe, default=_client_form, ensure_ascii=False, separators=(",", ":"))
+                # No event can carry a larger one: it is dropped at emit anyway.
+                if len(text.encode(errors="backslashreplace")) < _MAX_SNAPSHOT_CONTEXT_BYTES:
+                    snapshot["context"] = json.loads(text)
+        except Exception:
+            logger.debug("rudderstack.ai: pause snapshot left out a context with no JSON form", exc_info=True)
+        if self.session_id is not None:
+            snapshot["session_id"] = self.session_id
         return snapshot
 
     def _prepare_pending_tool_rules(self, *, settled_only: bool = False) -> dict[str, Any]:
@@ -5169,6 +5215,10 @@ class Interaction:
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
+            # Stored content is sent as it was captured, only when this interaction captures call content.
+            if call.call_event_pending and p.get("history_only") is not True and self.captures_call_content:
+                content = {k: p[k] for k in _PENDING_CONTENT_KEYS if p.get(k, False) is not False}
+                call.content = content or None
             if call.error_type and not call.credits_explicit:
                 call.credits = None
             sequence = p.get("report_sequence")
@@ -5351,6 +5401,9 @@ class Interaction:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
             if call.span_source is not None:
                 p["span_source"] = call.span_source
+            # Only an unsent event's content: a twin merged into a sent call can still bring some.
+            if call.call_event_pending and call.content:
+                p.update({k: v for k in _PENDING_CONTENT_KEYS if (v := call.content.get(k)) is not None})
             if not _config.emit_llm_calls:
                 p.pop("call_index", None)
             if call is self._last_call:
