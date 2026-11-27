@@ -859,6 +859,7 @@ def test_tool_output_failure_fixture_from_spans(analytics, tracer, case):
                 "gen_ai.tool.call.id": "call-1",
                 "gen_ai.tool.call.result": output if isinstance(output, str) else json.dumps(output),
             },
+            error=case.get("framework_failure", False),
         )
     expected = case["expected"]
     event = analytics.one("lookup_done")["properties"]

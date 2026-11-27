@@ -4370,9 +4370,7 @@ class Interaction:
             },
         }
         # Freeze the vendor category without parsing tool output again.
-        if call.error_type == "api_error" and (
-            call.output_error or (isinstance(call.result, Mapping) and call.result.get("successful") is False)
-        ):
+        if _vendor_failure_merged(call):
             outcome["error_type"] = "api_error"
         if result_size is not None:
             outcome["result_size_bytes"] = result_size

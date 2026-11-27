@@ -30,6 +30,8 @@ FIXTURE["cases"] += [
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_fixture_langchain_results(analytics, case, wrapped):
+    if case.get("framework_failure") and not wrapped:
+        pytest.skip("a bare tool result carries no failure flag")
     seen = []
     rudderstack.ai.configure(
         tool_breakdown=True,
@@ -45,7 +47,13 @@ def test_fixture_langchain_results(analytics, case, wrapped):
         run_id = uuid4()
         handler.on_tool_start({"name": "lookup"}, "{}", run_id=run_id)
         handler.on_tool_end(
-            ToolMessage(content=content, tool_call_id="call-1") if wrapped else output,
+            ToolMessage(
+                content=content,
+                tool_call_id="call-1",
+                status="error" if case.get("framework_failure") else "success",
+            )
+            if wrapped
+            else output,
             run_id=run_id,
         )
     expected = case["expected"]
@@ -66,7 +74,7 @@ def test_fixture_shared_helper(case):
     from rudderstack.ai._tool_results import tool_result_outcome
 
     output = case["output"]
-    outcome = tool_result_outcome(result=output, error=False, duration_ms=12)
+    outcome = tool_result_outcome(result=output, error=case.get("framework_failure", False), duration_ms=12)
     assert outcome["error"] is case["expected"]["error"]
     assert outcome.get("error_type") == case["expected"].get("error_type")
     assert outcome["result"] is output
@@ -121,6 +129,9 @@ def test_fixture_provider_results(analytics, monkeypatch, path, case):
     from rudderstack.ai.google_genai import _record_function_responses
     from rudderstack.ai.openai import _record_chat_tool_results, _record_response_tool_results
 
+    failed = case.get("framework_failure", False)
+    if failed and path in {"chat", "responses"}:
+        pytest.skip("OpenAI tool outputs carry no failure flag")
     seen = []
     rudderstack.ai.configure(
         tool_breakdown=True,
@@ -156,7 +167,16 @@ def test_fixture_provider_results(analytics, monkeypatch, path, case):
                 interaction,
                 {
                     "messages": [
-                        {"content": [{"type": "tool_result", "tool_use_id": "call-1", "content": output}]}
+                        {
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": "call-1",
+                                    "content": output,
+                                    "is_error": failed,
+                                }
+                            ]
+                        }
                     ]
                 },
             )
@@ -170,7 +190,7 @@ def test_fixture_provider_results(analytics, monkeypatch, path, case):
                                 {
                                     "toolResult": {
                                         "toolUseId": "call-1",
-                                        "status": "success",
+                                        "status": "error" if failed else "success",
                                         "content": [
                                             {
                                                 "text": output
@@ -187,12 +207,23 @@ def test_fixture_provider_results(analytics, monkeypatch, path, case):
             )
         elif path == "gemini":
             _record_function_responses(
-                interaction, [{"function_response": {"id": "call-1", "response": {"output": output}}}]
+                interaction,
+                # Google's failure convention is an error key in the response.
+                [
+                    {
+                        "function_response": {
+                            "id": "call-1",
+                            "response": {"error" if failed else "output": output},
+                        }
+                    }
+                ],
             )
         else:
             recorder = _Recorder()
             recorder.tool_started["call-1"] = time.monotonic_ns()
-            recorder._tool_result(interaction, ToolResultBlock(tool_use_id="call-1", content=output))
+            recorder._tool_result(
+                interaction, ToolResultBlock(tool_use_id="call-1", content=output, is_error=failed)
+            )
     event = analytics.one("lookup_done")["properties"]
     expected = dict(case["expected"])
     if case["name"] == "oversized object string" and path != "gemini":
