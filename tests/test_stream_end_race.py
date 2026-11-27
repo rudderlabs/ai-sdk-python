@@ -130,9 +130,15 @@ def test_end_or_pause_stops_waiting_for_a_stuck_finish_after_the_cap(analytics, 
     finisher = threading.Thread(target=stream.close)
     finisher.start()
     assert reporting.wait(10)
+    results = []
+    other = threading.Thread(target=lambda: results.append(getattr(interaction, lifecycle)()))
     try:
-        assert getattr(interaction, lifecycle)() is not None
+        other.start()
+        other.join(2)  # the report stays blocked for 10 s, so only the cap lets it return in time
+        assert not other.is_alive() and finisher.is_alive()
+        assert results[0] is not None
     finally:
         release.set()
         finisher.join(10)
+        other.join(10)
     assert not finisher.is_alive()
