@@ -28,6 +28,7 @@ from .._core import (
     current_context,
     open_interaction,
     product_span_owner,
+    registry_mark,
     tracking_suppressed,
 )
 from .._errors import guard, report
@@ -126,8 +127,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Ownership cannot be evicted or collected before end: a reused ID could name another tenant.
-        # None pins an unresolved start-time ID; absence permits a genuinely late ID.
+        # None pins an unresolved start-time ID; absence permits a late ID, checked against ``_marks``.
         self._owners: dict[tuple[int, int], SpanPin | None] = {}
+        # Registry mark when a span with no ID or owner started: its late ID resolves only if nothing
+        # with that ID ended or was collected since. Kept until end, like ``_owners``.
+        self._marks: dict[tuple[int, int], int] = {}
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -189,6 +193,10 @@ class RudderStackSpanProcessor(SpanProcessor):
                     self._owners[_key(span)] = SpanPin(owner) if owner is not None else None
                 if owner is not None and owner is interaction and span_role(span) is not None:
                     interaction.resume()
+            else:
+                mark = registry_mark()
+                with self._lock:
+                    self._marks[_key(span)] = mark
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)
@@ -251,12 +259,13 @@ class RudderStackSpanProcessor(SpanProcessor):
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 pinned = key in self._owners
                 origin = self._owners.pop(key, None)
+                mark = self._marks.pop(key, None)  # None: start not seen here, resolved as before
                 # A JSON restore in this process continues a paused owner; its run is not revived beside it.
                 owner = origin.resolve() if origin is not None else None
             if self._product_events and not pinned:
                 interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
                 if interaction_id is not None:
-                    owner = product_span_owner(interaction_id)
+                    owner = product_span_owner(interaction_id, since=mark)
             dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
