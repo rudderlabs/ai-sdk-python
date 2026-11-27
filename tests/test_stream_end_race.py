@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+import rudderstack.ai
 from rudderstack.ai import _core, configure, register_price, start_interaction
 from rudderstack.ai._proxy import AsyncStreamProxy, SyncStreamProxy
 from rudderstack.ai._span import begin_wrapper
@@ -176,6 +177,29 @@ def test_a_report_handing_end_to_another_thread_waits_out_the_cap(analytics, mon
     assert_unbilled(analytics, "end")
 
 
+def test_end_waits_at_most_the_cap_in_total_for_several_streams(analytics, monkeypatch):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 0.2)
+    interaction = with_twin()
+    release, timeouts, finishers = threading.Event(), [], []
+    for _ in range(2):
+        reporting = threading.Event()
+        stream = held_stream(interaction, reporting, release)
+        wait_for_finish = stream.wait_for_finish
+        monkeypatch.setattr(
+            stream, "wait_for_finish", lambda t, w=wait_for_finish: (timeouts.append(t), w(t))
+        )
+        finishers.append(threading.Thread(target=stream.close))
+        finishers[-1].start()
+        assert reporting.wait(10)
+    try:
+        interaction.end()
+    finally:
+        release.set()
+        for finisher in finishers:
+            finisher.join(10)
+    assert len(timeouts) == 2 and timeouts[1] < 0.1  # the first stuck report used up the shared deadline
+
+
 @pytest.mark.parametrize("reason", ["shutdown", "ttl_expired"])
 def test_sdk_ends_do_not_wait_for_another_threads_report(analytics, monkeypatch, reason):
     monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
@@ -186,7 +210,12 @@ def test_sdk_ends_do_not_wait_for_another_threads_report(analytics, monkeypatch,
     finisher = threading.Thread(target=stream.close)
     finisher.start()
     assert reporting.wait(10)
-    ender = threading.Thread(target=interaction._end_by_sdk, args=(reason,))
+    sdk_end = (
+        (lambda: rudderstack.ai.shutdown(1))
+        if reason == "shutdown"
+        else lambda: _core._sweep_open(force=True)
+    )
+    ender = threading.Thread(target=sdk_end)
     try:
         ender.start()
         ender.join(2)

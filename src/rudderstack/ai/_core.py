@@ -182,7 +182,7 @@ class _OpenStream(Protocol):
 
 
 def _finish_streams(streams: list[_OpenStream], where: str, *, wait: bool = True) -> None:
-    """Report open streams as cancelled, then wait (bounded) for those other threads are still reporting."""
+    """Report open streams as cancelled, then wait (bounded; skipped without ``wait``) for any reporting."""
     for stream in streams:
         try:
             stream.finish_cancelled()
