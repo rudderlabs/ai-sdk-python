@@ -998,7 +998,7 @@ def _properties_bytes(properties: Mapping[str, Any]) -> int:
 
 
 def fit_properties(
-    event: str, properties: dict[str, Any], budget: int = MAX_PROPERTIES_BYTES
+    event: str, properties: dict[str, Any], budget: int = MAX_PROPERTIES_BYTES, *, warn: bool = True
 ) -> dict[str, Any]:
     """``properties`` within ``budget`` bytes, :data:`MAX_PROPERTIES_BYTES` by default (internal).
 
@@ -1016,7 +1016,9 @@ def fit_properties(
 
     def trimmed() -> dict[str, Any]:
         # A smaller budget is the room the rest of the message leaves: the limit hit is the message's.
-        if budget == MAX_PROPERTIES_BYTES:
+        if not warn:
+            pass
+        elif budget == MAX_PROPERTIES_BYTES:
             _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, budget)
         else:
             _warn_emit("event_too_large", "%s was over 32 KiB; trimmed it", event)
@@ -1930,12 +1932,71 @@ _RESUMED_FIELDS = (
     "confidence",
 )
 
-# Message context keys the SDK and the client set themselves: never written to or read from a snapshot.
-_SDK_CONTEXT_KEYS = ("library", "wrapperLibrary")
+# The client sets ``library`` on every event, so it is never written to or read from a snapshot. An app-set
+# ``wrapperLibrary`` (an outer layer's) is app data: it nests inside this SDK's own on each event.
+_SDK_CONTEXT_KEYS = ("library",)
 # The Node.js and Go clients' per-message limit, measured as compact UTF-8 JSON.
 _MAX_SNAPSHOT_CONTEXT_BYTES = 32 * 1024
 # A pending call's stored content, under its call event's keys.
 _PENDING_CONTENT_KEYS = ("input_messages", "input_truncated", "output_text", "output_tool_calls")
+
+
+def _detached(value: Any) -> Any:
+    """A deep copy of a plain JSON value in strict JSON form: NaN and Infinity become ``None``."""
+    return json.loads(json.dumps(value), parse_constant=lambda _: None)
+
+
+class _RestoredContext(Mapping[str, Any]):
+    """A restored run's message context: the restoring call's live object over the snapshot's.
+
+    Read on every use, so later changes to the live object reach the run's events as they would in process.
+    """
+
+    __slots__ = ("_live", "_stored")
+
+    def __init__(self, stored: Mapping[str, Any], live: Mapping[str, Any]) -> None:
+        self._stored = stored
+        self._live = live
+
+    def _merged(self) -> dict[str, Any]:
+        return {**self._stored, **self._live}
+
+    def __getitem__(self, key: str) -> Any:
+        return self._merged()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._merged())
+
+    def __len__(self) -> int:
+        return len(self._merged())
+
+
+class _RunContext(Mapping[str, Any]):
+    """The message context of a restored run, as its own events send it, for the body's helpers."""
+
+    __slots__ = ("_interaction",)
+
+    def __init__(self, interaction: Interaction) -> None:
+        self._interaction = interaction
+
+    def _current(self) -> Mapping[str, Any]:
+        return self._interaction._message_context or {}
+
+    def __getitem__(self, key: str) -> Any:
+        return self._current()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._current())
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+
+def _restored_body_context(interaction: Interaction, body: AIContext) -> Mapping[str, Any] | None:
+    """What the helpers in a restored run's body send; ``None`` when the body's own context is the same."""
+    if interaction.session_id is None and interaction._track_context is body.context:
+        return None
+    return _RunContext(interaction)
 
 
 def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
@@ -1972,6 +2033,17 @@ def _snapshot_integer(value: Any) -> bool:
         and not isinstance(value, bool)
         and 0 <= value <= 9007199254740991
         and int(value) == value
+    )
+
+
+def _messages_valid(messages: Any) -> bool:
+    """``input_messages`` as the event schema has it: a string role and parts with a string type."""
+    return isinstance(messages, list) and all(
+        isinstance(m, Mapping)
+        and isinstance(m.get("role"), str)
+        and isinstance(m.get("parts"), list)
+        and all(isinstance(part, Mapping) and isinstance(part.get("type"), str) for part in m["parts"])
+        for m in messages
     )
 
 
@@ -2040,9 +2112,16 @@ def _pending_snapshot_valid(
         if fields is _PENDING_CALL_FIELDS and not (
             ("output_text" not in p or isinstance(p["output_text"], str))
             and ("input_truncated" not in p or isinstance(p["input_truncated"], bool))
-            and all(
-                key not in p or (isinstance(p[key], list) and all(isinstance(v, Mapping) for v in p[key]))
-                for key in ("input_messages", "output_tool_calls")
+            and ("input_messages" not in p or _messages_valid(p["input_messages"]))
+            and (
+                "output_tool_calls" not in p
+                or (
+                    isinstance(p["output_tool_calls"], list)
+                    and all(
+                        isinstance(v, Mapping) and isinstance(v.get("name"), str)
+                        for v in p["output_tool_calls"]
+                    )
+                )
             )
         ):
             return False
@@ -2769,9 +2848,16 @@ class Interaction:
                 )
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
-                kept = {k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS} if stored else {}
+                kept = (
+                    _detached({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS})
+                    if stored
+                    else {}
+                )
                 if kept:
-                    self._track_context = {**kept, **(self._track_context or {})}
+                    # Merged at every use, not now: the restoring call's context object can change.
+                    self._track_context = (
+                        _RestoredContext(kept, self._track_context) if self._track_context else kept
+                    )
                 session = snapshot.get("session_id")
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
@@ -2849,6 +2935,8 @@ class Interaction:
         self._pause_count = 0
         self._paused_ms = 0.0
         self._resumed = False  # continued from a ``resume`` snapshot
+        # The snapshot context's JSON form, taken once at the pause that pauses (``_UNSET`` before it).
+        self._pause_context: Any = _UNSET
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
@@ -4086,6 +4174,14 @@ class Interaction:
         self._end_safely("incomplete", sdk_reason=reason)
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
+        props = self._llm_call_properties(call, response_id)
+        content, call.content = call.content, None
+        if content:
+            props.update(content)
+        self._send("ai_llm_response_received", props)
+
+    def _llm_call_properties(self, call: _Call, response_id: str | None) -> dict[str, Any]:
+        """The call event's properties without its content; reads the call, changes nothing."""
         props = self._base_properties()
         props.update(
             {
@@ -4121,10 +4217,7 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         if call.call_index is not None:
             props["call_index"] = call.call_index
-        content, call.content = call.content, None
-        if content:
-            props.update(content)
-        self._send("ai_llm_response_received", props)
+        return props
 
     @guarded("interaction.note_outcome")
     def note_outcome(
@@ -4965,21 +5058,35 @@ class Interaction:
                 with self._lock:
                     snapshot = self._snapshot()
                     self._pausing = False
-        return self._with_message_context(snapshot)
+        return self._with_message_context(snapshot, fresh=finish is not None)
 
-    def _with_message_context(self, snapshot: dict[str, Any]) -> dict[str, Any]:
-        """Add the app context and cookie session; outside the lock, since the JSON form runs app code."""
-        try:
-            app = {k: v for k, v in (self._track_context or {}).items() if k not in _SDK_CONTEXT_KEYS}
-            if app:
-                # Detached, in the JSON form the client sends it, so the snapshot always serializes.
-                safe = client_safe("pause snapshot", app)
-                text = json.dumps(safe, default=_client_form, ensure_ascii=False, separators=(",", ":"))
-                # No event can carry a larger one: it is dropped at emit anyway.
-                if len(text.encode(errors="backslashreplace")) < _MAX_SNAPSHOT_CONTEXT_BYTES:
-                    snapshot["context"] = json.loads(text)
-        except Exception:
-            logger.debug("rudderstack.ai: pause snapshot left out a context with no JSON form", exc_info=True)
+    def _with_message_context(self, snapshot: dict[str, Any], *, fresh: bool) -> dict[str, Any]:
+        """Add the app context and cookie session.
+
+        Outside the lock, in an SDK callback scope: the JSON form runs app code. It is taken at the pause
+        that pauses and reused by a repeated pause, which then runs none.
+        """
+        if fresh or self._pause_context is _UNSET:
+            form = None
+            try:
+                with self._sdk_scope():
+                    app = {k: v for k, v in (self._track_context or {}).items() if k not in _SDK_CONTEXT_KEYS}
+                    if app:
+                        # In the JSON form the client sends it, so the snapshot always serializes.
+                        safe = client_safe("pause snapshot", app)
+                        text = json.dumps(
+                            safe, default=_client_form, ensure_ascii=False, separators=(",", ":")
+                        )
+                        # No event can carry a larger one: it is dropped at emit anyway.
+                        if len(text.encode(errors="backslashreplace")) < _MAX_SNAPSHOT_CONTEXT_BYTES:
+                            form = _detached(json.loads(text, parse_constant=lambda _: None)) or None
+            except Exception:
+                logger.debug(
+                    "rudderstack.ai: pause snapshot left out a context with no JSON form", exc_info=True
+                )
+            self._pause_context = form
+        if self._pause_context is not None:
+            snapshot["context"] = _detached(self._pause_context)
         if self.session_id is not None:
             snapshot["session_id"] = self.session_id
         return snapshot
@@ -5217,7 +5324,9 @@ class Interaction:
             call = _Call(**restored)
             # Stored content is sent as it was captured, only when this interaction captures call content.
             if call.call_event_pending and p.get("history_only") is not True and self.captures_call_content:
-                content = {k: p[k] for k in _PENDING_CONTENT_KEYS if p.get(k, False) is not False}
+                content = {k: _detached(p[k]) for k in _PENDING_CONTENT_KEYS if p.get(k, False) is not False}
+                if "input_messages" not in content:
+                    content.pop("input_truncated", None)  # the flag describes the messages
                 call.content = content or None
             if call.error_type and not call.credits_explicit:
                 call.credits = None
@@ -5403,7 +5512,15 @@ class Interaction:
                 p["span_source"] = call.span_source
             # Only an unsent event's content: a twin merged into a sent call can still bring some.
             if call.call_event_pending and call.content:
-                p.update({k: v for k in _PENDING_CONTENT_KEYS if (v := call.content.get(k)) is not None})
+                # As its event would send it, fitted to the event size limit; nothing of the call changes.
+                fitted = fit_properties(
+                    "ai_llm_response_received",
+                    {**self._llm_call_properties(call, call.response_id), **call.content},
+                    warn=False,
+                )
+                p.update({k: _detached(v) for k in _PENDING_CONTENT_KEYS if (v := fitted.get(k)) is not None})
+                if "input_messages" not in p:
+                    p.pop("input_truncated", None)
             if not _config.emit_llm_calls:
                 p.pop("call_index", None)
             if call is self._last_call:
@@ -6424,6 +6541,9 @@ def ai_interaction(
             cookies=None,
             identity_from_cookies=False,
         )
+        # The helpers in the body send the run's own context, which a snapshot's context and session shape.
+        if (restored_context := _restored_body_context(interaction, body)) is not None:
+            body = replace(body, context=restored_context)
     with _run_context(interaction, body), interaction.activate():
         try:
             yield interaction
@@ -6517,6 +6637,11 @@ class AITask:
             variant=interaction.variant,
             surface=interaction.surface,
         )
+        if (
+            interaction._resumed
+            and (restored_context := _restored_body_context(interaction, body)) is not None
+        ):
+            body = replace(body, context=restored_context)
         return _TaskRun(interaction, body, chained)
 
     def _close(self, run: _TaskRun, exc: BaseException | None) -> bool:
