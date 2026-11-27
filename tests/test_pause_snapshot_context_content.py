@@ -278,7 +278,7 @@ def test_a_snapshot_without_the_new_keys_restores_as_before(analytics, monkeypat
     assert not [k for k in CONTENT_KEYS if k in call["properties"]]
 
 
-# ----------------------------------------------------------------------------- review round 1
+# ----------------------------------------------------------------------------- restore edge cases
 
 
 class NullClient:
