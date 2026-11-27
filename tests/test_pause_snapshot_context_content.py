@@ -582,7 +582,7 @@ def test_the_restoring_contexts_live_object_wins_at_every_send(analytics):
         live["late"] = True
         send_helpers(other)
         actions = [e for e in analytics.events if e["event"] == "ai_user_action"]
-        assert "late" not in app_context(actions[-2])  # the body's context is taken when it starts
+        assert app_context(actions[-2])["late"] is True  # the body's helpers read it at each send
         helper = actions[-1]  # through join: the run's live context
         assert app_context(helper)["late"] is True
         assert app_context(helper)["shared"] == "live now"
@@ -799,3 +799,16 @@ def test_a_fresh_nested_interaction_without_cookies_under_a_restored_run_sends_n
         return ai_interaction(user_id="c", emit_prompt=False)
 
     assert "sessionId" not in nested_action_context(analytics, restored_parent(analytics), child)
+
+
+def test_helpers_in_a_restored_body_read_the_live_context_at_each_send(analytics):
+    snapshot = restoring_snapshot({"snap": "s", "app": "snap"})
+    live = {"app": "before"}
+    with ai_interaction(resume=snapshot, context=live) as restored:
+        live["app"] = "after"
+        track_action("copied_response", interaction_id=restored.id, conversation_id=restored.conversation_id)
+    with ai_context(context=live), ai_task("job", resume=snapshot) as task:
+        live["app"] = "later"
+        track_action("copied_response", interaction_id=task.id, conversation_id=task.conversation_id)
+    sent = [app_context(e) for e in analytics.named("ai_user_action")]
+    assert [(c["app"], c["snap"]) for c in sent] == [("after", "s"), ("later", "s")]

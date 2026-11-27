@@ -260,7 +260,7 @@ def _capture_context(interaction: Any, value: Any) -> Any:
 
 def _destination(interaction: Any) -> Any:
     """Identity, analytics client and message context a span started now would be sent with."""
-    from ._core import AIContext, _config, _cookie_identity, _cookie_user, current_context
+    from ._core import AIContext, _config, _cookie_identity, _cookie_user, _current_context, current_context
 
     scope = current_context() or AIContext()
     cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
@@ -276,7 +276,7 @@ def _destination(interaction: Any) -> Any:
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
         # An interaction's spans carry its session like its other events.
         track_context=_capture_context(
-            interaction, interaction._message_context if interaction else scope.context
+            interaction, interaction._message_context if interaction else _current_context(scope.context)
         ),
     )
 

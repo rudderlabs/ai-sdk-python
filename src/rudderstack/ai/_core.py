@@ -1968,7 +1968,8 @@ class _RestoredContext(Mapping[str, Any]):
 
     def merged(self) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        out = dict(self._live)
+        live = self._live.merged() if isinstance(self._live, _RestoredContext) else self._live
+        out = dict(live)
         for key, value in self._stored.items():
             if key not in out:
                 out[key] = value
@@ -1990,14 +1991,15 @@ def _current_context(context: Mapping[str, Any] | None) -> Mapping[str, Any] | N
 
 
 def _restored_body_context(interaction: Interaction, body: AIContext) -> Mapping[str, Any] | None:
-    """What the helpers in a restored run's body send: the merged app context, taken now, as a plain dict.
+    """What the helpers in a restored run's body send: the run's app context, merged at each send.
 
     ``None`` when the body's own context is the same. The cookie session is not in it: it travels in the
     body's ``session_id``, so a nested task never sees it.
     """
-    if interaction._track_context is body.context:
+    context = interaction._track_context
+    if context is body.context:
         return None
-    return dict(_current_context(interaction._track_context) or {})
+    return context if isinstance(context, _RestoredContext) else dict(context or {})
 
 
 def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
@@ -7066,7 +7068,8 @@ def track_action(
             props,
             integration=MANUAL,
             context=_with_session(
-                context if context is not None else ctx.context, _helper_session(ctx, cookie)
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
             ),
         )
     except Exception as exc:
@@ -7164,7 +7167,8 @@ def track_score(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                context if context is not None else ctx.context, _helper_session(ctx, cookie)
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
             ),
         )
     except Exception as exc:
@@ -7303,7 +7307,8 @@ def track_classification(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                context if context is not None else ctx.context, _helper_session(ctx, cookie)
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
             ),
         )
     except Exception as exc:
@@ -7798,7 +7803,8 @@ def track_limit_reached(
             props,
             integration=MANUAL,
             context=_with_session(
-                context if context is not None else ctx.context, _helper_session(ctx, cookie)
+                _current_context(context if context is not None else ctx.context),
+                _helper_session(ctx, cookie),
             ),
         )
     except Exception as exc:
