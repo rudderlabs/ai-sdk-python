@@ -14,6 +14,48 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.16.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.15.0...v0.16.0) (2026-11-27)
+
+
+### Features
+
+* add join_interaction for work that loses the SDK's context ([#123](https://github.com/rudderlabs/ai-sdk-python/issues/123)) ([9b984a9](https://github.com/rudderlabs/ai-sdk-python/commit/9b984a9cfd904f86c0e94f07902a1aa4d2774cae))
+
+
+### Bug Fixes
+
+* **capture:** bound the content walker's total work [SDK-7232] ([#142](https://github.com/rudderlabs/ai-sdk-python/issues/142)) ([664856a](https://github.com/rudderlabs/ai-sdk-python/commit/664856af37f6cfc1625cce8b7c73d87a2a49cc15))
+* **core:** keep each AI event within 32 KiB as Node does [SDK-7229] ([#145](https://github.com/rudderlabs/ai-sdk-python/issues/145)) ([aeffbc0](https://github.com/rudderlabs/ai-sdk-python/commit/aeffbc05b4f88728232f4ae0d3c35bec3ca4b561))
+* **core:** keep unencodable values out of the client's log [SDK-7221] ([#139](https://github.com/rudderlabs/ai-sdk-python/issues/139)) ([d863571](https://github.com/rudderlabs/ai-sdk-python/commit/d863571128700b839717d6e34da337ab7590f937))
+* **core:** log invalid option values by type only [SDK-7015] ([#138](https://github.com/rudderlabs/ai-sdk-python/issues/138)) ([ce8305b](https://github.com/rudderlabs/ai-sdk-python/commit/ce8305bd4baed4ad3d5dbba14a44667ba470054d))
+* **emit:** report events dropped by a full delivery queue as limit_reached [SDK-7215] ([#147](https://github.com/rudderlabs/ai-sdk-python/issues/147)) ([c3dea5f](https://github.com/rudderlabs/ai-sdk-python/commit/c3dea5f579d72405f573879d30abece2408cfd31))
+* **masking:** match values split by format characters or written in fullwidth forms [SDK-7219] ([#144](https://github.com/rudderlabs/ai-sdk-python/issues/144)) ([97fb76f](https://github.com/rudderlabs/ai-sdk-python/commit/97fb76f713e461efb4af869bbb1267c8161fbb18))
+* **mcp:** drop non-UUID IDs, mask client info, check versions [SDK-6943] ([#137](https://github.com/rudderlabs/ai-sdk-python/issues/137)) ([8f39f2b](https://github.com/rudderlabs/ai-sdk-python/commit/8f39f2b189feb674a531c8bdff8d06ba86eebf7c))
+* **mcp:** send client session IDs only when ID-shaped [SDK-7218] ([#148](https://github.com/rudderlabs/ai-sdk-python/issues/148)) ([f78b437](https://github.com/rudderlabs/ai-sdk-python/commit/f78b43770fb4ad02c1dbe4b9fb72631f2c05a56b))
+* **mcp:** send HTTP response properties on Python &lt;3.12.4 [SDK-7209] ([#135](https://github.com/rudderlabs/ai-sdk-python/issues/135)) ([6cd546d](https://github.com/rudderlabs/ai-sdk-python/commit/6cd546defd6c3eca154a11f637bb0dcffa51deed))
+* **pause:** count a tool call re-reported after a resume once [SDK-7226] ([#149](https://github.com/rudderlabs/ai-sdk-python/issues/149)) ([b4cf367](https://github.com/rudderlabs/ai-sdk-python/commit/b4cf3676240b0e385589a424efd7f4e3e1b193e6))
+* **pause:** keep context and pending call content across a JSON restore [SDK-6945, SDK-7019] ([#153](https://github.com/rudderlabs/ai-sdk-python/issues/153)) ([e8e2e74](https://github.com/rudderlabs/ai-sdk-python/commit/e8e2e7495bf2839f1e200669faa480b6602f43f9))
+* report late vendor failures on paused tool events [SDK-6934] ([#140](https://github.com/rudderlabs/ai-sdk-python/issues/140)) ([3ebad3e](https://github.com/rudderlabs/ai-sdk-python/commit/3ebad3e0464794063f894a7d076a84f966a12a49))
+* **streams:** wait for a cancelled finish on another thread [SDK-7244] ([#151](https://github.com/rudderlabs/ai-sdk-python/issues/151)) ([6899db4](https://github.com/rudderlabs/ai-sdk-python/commit/6899db470b7e33747f5f02fae1b86bd9fb923d27))
+* **tools:** keep the is_error type when a failed tool result also says successful: false [SDK-7225] ([#150](https://github.com/rudderlabs/ai-sdk-python/issues/150)) ([4162229](https://github.com/rudderlabs/ai-sdk-python/commit/41622298b5ec0583015b4ced8a6a6897f27091de))
+* **tracing:** drop a detached span whose owner is ambiguous [SDK-7017] ([#152](https://github.com/rudderlabs/ai-sdk-python/issues/152)) ([7c7f84f](https://github.com/rudderlabs/ai-sdk-python/commit/7c7f84f8d964f6aa7688579c74f9bfa8c154b34a))
+
+
+### Miscellaneous
+
+* audit each extra's locked dependencies for vulnerabilities [SDK-7016] ([#136](https://github.com/rudderlabs/ai-sdk-python/issues/136)) ([a956948](https://github.com/rudderlabs/ai-sdk-python/commit/a95694806c579464c286f6e7fdd38f430ececf9a))
+* **capture:** make the budget timing checks hold on slower runtimes [SDK-7258] ([#154](https://github.com/rudderlabs/ai-sdk-python/issues/154)) ([bff4a6d](https://github.com/rudderlabs/ai-sdk-python/commit/bff4a6dbdb5776035044c049169eb0401169a6e0))
+* cover bytes in declared tool events [SDK-6942] ([#131](https://github.com/rudderlabs/ai-sdk-python/issues/131)) ([e123ac7](https://github.com/rudderlabs/ai-sdk-python/commit/e123ac7e9c906543b02aa52ef2de8a5d26727ddd))
+* drop parametrized cells that rerun identical input [SDK-7032] ([#133](https://github.com/rudderlabs/ai-sdk-python/issues/133)) ([e05558e](https://github.com/rudderlabs/ai-sdk-python/commit/e05558e7106e7d5e1538ffc5231b2b0aed6dd1d4))
+* **load:** make the 5-minute soak pass on any runner [SDK-7210] ([#134](https://github.com/rudderlabs/ai-sdk-python/issues/134)) ([2063652](https://github.com/rudderlabs/ai-sdk-python/commit/20636522062cf63b6c82b2824a2dbb47e1540a89))
+* remove unused code and simplify docs [SDK-7231] ([#141](https://github.com/rudderlabs/ai-sdk-python/issues/141)) ([19680fb](https://github.com/rudderlabs/ai-sdk-python/commit/19680fbdcfde7afe4cd8f4612adb7bb31c96a5d8))
+* run tests in parallel on ARC, latest Python only on PRs [SDK-7032] ([#130](https://github.com/rudderlabs/ai-sdk-python/issues/130)) ([ed813a8](https://github.com/rudderlabs/ai-sdk-python/commit/ed813a88228473c1df8bd9c2feab148a5c58c7fb))
+
+
+### Documentation
+
+* restore qualifiers dropped by the docs cleanup [SDK-7231] ([#146](https://github.com/rudderlabs/ai-sdk-python/issues/146)) ([ecc1458](https://github.com/rudderlabs/ai-sdk-python/commit/ecc1458ae76d36d0a75f025e552998773086fb9c))
+
 ## [0.15.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.14.0...v0.15.0) (2026-11-18)
 
 
