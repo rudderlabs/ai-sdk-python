@@ -812,3 +812,12 @@ def test_helpers_in_a_restored_body_read_the_live_context_at_each_send(analytics
         track_action("copied_response", interaction_id=task.id, conversation_id=task.conversation_id)
     sent = [app_context(e) for e in analytics.named("ai_user_action")]
     assert [(c["app"], c["snap"]) for c in sent] == [("after", "s"), ("later", "s")]
+
+
+def test_a_restored_body_without_a_live_context_shares_the_runs_context(analytics):
+    snapshot = restoring_snapshot({"app": "snap"})
+    with ai_interaction(resume=snapshot) as restored:
+        current_context().context["app"] = "changed"
+        track_action("copied_response", interaction_id=restored.id, conversation_id=restored.conversation_id)
+    assert app_context(analytics.named("ai_user_action")[-1])["app"] == "changed"
+    assert app_context(by_interaction(analytics, "ai_response_received", restored.id)[-1])["app"] == "changed"
