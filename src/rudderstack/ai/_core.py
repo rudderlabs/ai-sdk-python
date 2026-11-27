@@ -2686,6 +2686,8 @@ class Interaction:
     # Set only by a pause or a first pinned span. Class-level defaults keep them out of every
     # instance's __dict__, which sits one attribute under a size step that doubles its memory.
     _pause_token: str | None = None
+    _pause_context: Any = _UNSET  # the snapshot context's JSON form, taken at the pause that pauses
+    _pause_hides_session = False  # the app's own sessionId has no form in the snapshot
     _pins: weakref.WeakSet[SpanPin] | None = None
     _start_context: AIContext | None = None
 
@@ -2938,9 +2940,6 @@ class Interaction:
         self._pause_count = 0
         self._paused_ms = 0.0
         self._resumed = False  # continued from a ``resume`` snapshot
-        # The snapshot context's JSON form, taken once at the pause that pauses (``_UNSET`` before it).
-        self._pause_context: Any = _UNSET
-        self._pause_hides_session = False  # the app's own sessionId has no form in the snapshot
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
