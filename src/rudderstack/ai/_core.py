@@ -70,6 +70,7 @@ from ._version import __version__
 logger = logging.getLogger("rudderstack.ai")
 
 _PAUSE_PRICING_WAIT_S = 5.0
+_STREAM_FINISH_WAIT_S = 5.0
 """Private bound for pause waiting on pricing, in seconds."""
 
 SPEC_VERSION = "0.4.0"
@@ -176,6 +177,23 @@ class AnalyticsClient(Protocol):
 
 class _OpenStream(Protocol):
     def finish_cancelled(self) -> None: ...
+
+
+def _finish_streams(streams: list[_OpenStream], where: str) -> None:
+    """Report open streams as cancelled, then wait (bounded) for any another thread is still reporting."""
+    for stream in streams:
+        try:
+            stream.finish_cancelled()
+        except Exception as exc:
+            report("internal", where, exc)
+    deadline = time.monotonic() + _STREAM_FINISH_WAIT_S
+    for stream in streams:
+        wait = getattr(stream, "wait_for_finish", None)
+        if wait is not None:
+            try:
+                wait(max(0.0, deadline - time.monotonic()))
+            except Exception as exc:
+                report("internal", where, exc)
 
 
 def _utf16_units(value: str) -> tuple[int, ...]:
@@ -4819,11 +4837,7 @@ class Interaction:
                 _prune_pause_slots_locked(cap)
         for pin in list(self._pins or ()):
             pin.strong = None  # a dropped paused run may be collected; its spans follow the binding
-        for stream in open_streams:
-            try:
-                stream.finish_cancelled()
-            except Exception as exc:
-                report("internal", "interaction.pause.stream", exc)
+        _finish_streams(open_streams, "interaction.pause.stream")
         self.flush_prompt()
         # Capture the surviving answer before the first pause-time tool-event pass.
         visited: set[int] = set()
@@ -5356,11 +5370,7 @@ class Interaction:
             self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
             return self._paused_properties
         # Finalize open streams before marking ended so their calls are still recorded.
-        for stream in open_streams:
-            try:
-                stream.finish_cancelled()
-            except Exception as exc:
-                report("internal", "interaction.end.stream", exc)
+        _finish_streams(open_streams, "interaction.end.stream")
         with self._lock:
             # A stream finalizer can supply the first pause hint. Reserve a pause before ending.
             hint = self._outcome_hint

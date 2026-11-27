@@ -1,0 +1,138 @@
+"""end() and pause() wait for a stream's cancelled finish that another thread has in flight [SDK-7244]."""
+
+import asyncio
+import threading
+
+import pytest
+
+from rudderstack.ai import _core, configure, register_price, start_interaction
+from rudderstack.ai._proxy import AsyncStreamProxy, SyncStreamProxy
+
+CALL = {"provider": "openai", "model": "gpt-4o", "started_ns": 100_000_000, "ended_ns": 110_000_000}
+
+
+def held_stream(interaction, reporting, release, proxy=SyncStreamProxy):
+    class Observer:
+        def __init__(self):
+            self.details = {}
+
+        def finish(self, status, exc):
+            reporting.set()
+            release.wait(10)
+            interaction.record_call(**CALL, error_type=status)
+
+    return proxy(iter([]), Observer(), interaction)
+
+
+def closer(stream):
+    if isinstance(stream, AsyncStreamProxy):
+        return lambda: asyncio.run(stream.close())
+    return stream.close
+
+
+def with_twin():
+    configure(emit_llm_calls=True)
+    register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_span_call(**CALL, input_tokens=10)  # the priced tracing twin
+    return interaction
+
+
+def conclude(interaction, lifecycle):
+    if lifecycle == "pause":
+        interaction.pause()
+        interaction.resume()
+    interaction.end()
+
+
+def assert_unbilled(analytics, lifecycle):
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["error_type"] == "cancelled" and "cost_usd" not in call
+    assert segments[0]["llm_call_count"] == 1
+    assert not any("total_cost_usd" in p for p in segments)
+    if lifecycle == "end":
+        assert segments[0]["error_type"] == "cancelled"
+
+
+@pytest.mark.parametrize("lifecycle", ["end", "pause"])
+def test_a_cancelled_finish_before_end_or_pause_keeps_the_twin_unbilled(analytics, lifecycle):
+    interaction = with_twin()
+    release = threading.Event()
+    release.set()
+    held_stream(interaction, threading.Event(), release).close()
+    conclude(interaction, lifecycle)
+    assert_unbilled(analytics, lifecycle)
+
+
+@pytest.mark.parametrize("lifecycle", ["end", "pause"])
+@pytest.mark.parametrize("proxy", [SyncStreamProxy, AsyncStreamProxy])
+def test_end_or_pause_waits_for_another_threads_cancelled_finish(analytics, monkeypatch, proxy, lifecycle):
+    interaction = with_twin()
+    reporting, release, progressed = threading.Event(), threading.Event(), threading.Event()
+    stream = held_stream(interaction, reporting, release, proxy)
+    finalize = stream.finish_cancelled
+
+    def reached():
+        finalize()
+        progressed.set()  # the lifecycle call has seen the in-flight stream
+
+    monkeypatch.setattr(stream, "finish_cancelled", reached)
+    finisher = threading.Thread(target=closer(stream))
+    finisher.start()
+    assert reporting.wait(10)
+
+    def conclude_first():
+        getattr(interaction, lifecycle)()
+        progressed.set()  # it returned without seeing the stream
+
+    other = threading.Thread(target=conclude_first)
+    other.start()
+    assert progressed.wait(10)
+    release.set()
+    finisher.join(10)
+    other.join(10)
+    assert not finisher.is_alive() and not other.is_alive()
+    if lifecycle == "pause":
+        interaction.resume()
+        interaction.end()
+    assert_unbilled(analytics, lifecycle)
+
+
+@pytest.mark.parametrize("reentry", ["end", "close"])
+def test_a_report_reentering_end_or_close_does_not_wait_on_itself(analytics, monkeypatch, reentry):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
+    interaction = with_twin()
+
+    class Observer:
+        def __init__(self):
+            self.details = {}
+
+        def finish(self, status, exc):
+            interaction.record_call(**CALL, error_type=status)
+            interaction.end() if reentry == "end" else stream.close()
+
+    stream = SyncStreamProxy(iter([]), Observer(), interaction)
+    finisher = threading.Thread(target=stream.close)
+    finisher.start()
+    finisher.join(2)
+    assert not finisher.is_alive()
+    interaction.end()
+    assert_unbilled(analytics, "end")
+
+
+@pytest.mark.parametrize("lifecycle", ["end", "pause"])
+def test_end_or_pause_stops_waiting_for_a_stuck_finish_after_the_cap(analytics, monkeypatch, lifecycle):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 0.05)
+    interaction = with_twin()
+    reporting, release = threading.Event(), threading.Event()
+    stream = held_stream(interaction, reporting, release)
+    finisher = threading.Thread(target=stream.close)
+    finisher.start()
+    assert reporting.wait(10)
+    try:
+        assert getattr(interaction, lifecycle)() is not None
+    finally:
+        release.set()
+        finisher.join(10)
+    assert not finisher.is_alive()

@@ -125,6 +125,8 @@ class _StreamProxyBase:
         self._observer = observer
         self._done = False
         self._finishing = False
+        self._finisher: int | None = None
+        self._settled: threading.Event | None = None
         self._completion_lock = threading.RLock()
         self._owner_task: asyncio.Task[Any] | None = None
         self._interaction = interaction
@@ -141,7 +143,9 @@ class _StreamProxyBase:
             if self._done or self._finishing:
                 return
             self._finishing = True
-            # Reserve span reporting before untracking or invoking observer callbacks.
+            self._finisher = threading.get_ident()
+            self._settled = settled = threading.Event()
+            # Reserve span reporting before invoking observer callbacks.
             completion = completion_scope(self._span_handle)
             completion.__enter__()
         try:
@@ -150,10 +154,21 @@ class _StreamProxyBase:
             from ._call_content import release_call_capture
 
             release_call_capture(getattr(self._observer, "details", None) or {})
+            # Untrack only once reported, so an end() on another thread waits for this call.
+            if self._interaction is not None:
+                safe_call(self._interaction.untrack_stream, self)
             with self._completion_lock:
                 self._done = True
                 self._finishing = False
+            settled.set()
             completion.__exit__(None, None, None)
+
+    def wait_for_finish(self, timeout: float) -> None:
+        """Wait up to ``timeout`` s for another thread's in-flight finish (re-entry never waits)."""
+        with self._completion_lock:
+            settled = self._settled if self._finishing and self._finisher != threading.get_ident() else None
+        if settled is not None:
+            settled.wait(timeout)
 
     def _finish_once(self, status: str | None, exc: BaseException | None = None) -> None:
         handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
@@ -168,8 +183,6 @@ class _StreamProxyBase:
         if self._owner_task is not None:
             self._owner_task.remove_done_callback(self._task_done)
             self._owner_task = None
-        if self._interaction is not None:
-            safe_call(self._interaction.untrack_stream, self)
         details = getattr(self._observer, "details", None) or {}
         with wrapper_details(details, completion=True):
             safe_call(self._observer.finish, status, exc)

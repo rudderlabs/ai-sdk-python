@@ -13,21 +13,13 @@ from test_paused_call_delivery import Recorder
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_flush_waits_for_successful_completion(monkeypatch, asynchronous):
+def test_flush_waits_for_successful_completion(asynchronous):
     recorder = Recorder()
     configure(analytics=recorder, emit_spans=True, emit_llm_calls=True)
     interaction = start_interaction(user_id="u", emit_prompt=False)
     started = time.time_ns()
     handle = begin_wrapper(interaction, started, provider="openai", model="gpt-4o")
     entered, release = threading.Event(), threading.Event()
-    untrack = interaction.untrack_stream
-
-    def scheduled_untrack(stream):
-        untrack(stream)
-        entered.set()
-        assert release.wait(5)
-
-    monkeypatch.setattr(interaction, "untrack_stream", scheduled_untrack)
 
     class Observer(StreamObserver):
         def __init__(self):
@@ -35,6 +27,8 @@ def test_flush_waits_for_successful_completion(monkeypatch, asynchronous):
 
         def finish(self, status, exc):
             assert status is None and exc is None
+            entered.set()
+            assert release.wait(5)
             interaction.record_call(
                 provider="openai",
                 model="gpt-4o",
