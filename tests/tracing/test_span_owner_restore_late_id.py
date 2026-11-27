@@ -6,6 +6,7 @@ interaction in its context. Dropping it is accepted; reaching a tenant whose wor
 
 import gc
 import json
+import threading
 import weakref
 from contextvars import Context
 
@@ -13,6 +14,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 
 import rudderstack.ai as ai
+from rudderstack.ai import _core
 from rudderstack.ai.tracing import create_span_processor
 
 IDENTITY = {
@@ -476,4 +478,81 @@ def test_s3_late_id_still_reaches_its_single_owner(
     finally:
         if a is not None:
             a.end()
+        provider.shutdown()
+
+
+def test_never_ended_spans_leave_no_processor_state(analytics):
+    provider, span_processor = setup(analytics, "simple", False)
+    tracer = provider.get_tracer("never-ended")
+    try:
+        for _ in range(3000):
+            Context().run(tracer.start_span, "http GET")  # the app drops it without ending it
+        gc.collect()
+        assert not span_processor._marks
+        assert not span_processor._owners
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("id_at", ["start", "late"])
+def test_span_end_racing_the_other_runs_end(analytics, make_client, monkeypatch, processor, id_at):
+    # B's end is half done on another thread: ended, still registered, no retirement yet.
+    provider, span_processor = setup(analytics, processor, False)
+    clients = {label: make_client() for label in "AB"}
+    a, b = start(clients["A"]), start(clients["B"])
+    unregister = _core.Interaction._unregister
+    entered, gate = threading.Event(), threading.Event()
+
+    def slow_unregister(self):
+        if self is b:
+            entered.set()
+            gate.wait(5)
+        return unregister(self)
+
+    monkeypatch.setattr(_core.Interaction, "_unregister", slow_unregister)
+    ending = threading.Thread(target=b.end)
+    try:
+        span = rest = None
+        if id_at == "late":
+            span, rest = detached(provider, "B", "model", "id")
+            span.set_attributes(rest)
+        ending.start()
+        assert entered.wait(5)
+        if id_at == "start":
+            span, _ = detached(provider, "B", "model")
+        span.end()
+        gate.set()
+        ending.join(5)
+        a.end()
+        assert provider.force_flush()
+        assert_not_foreign(clients, "model", "B")
+        assert not span_processor._owners
+    finally:
+        gate.set()
+        ending.join(5)
+        a.end()
+        provider.shutdown()
+
+
+def test_late_id_span_ending_before_a_collected_runs_callback_drops(analytics, make_client):
+    # The collector clears a dropped run's weakrefs before its callbacks run; a span may end between.
+    provider, span_processor = setup(analytics, "simple", False)
+    clients = {label: make_client() for label in "AB"}
+    a, b = start(clients["A"]), start(clients["B"])
+    try:
+        span, rest = detached(provider, "B", "model", "id")
+        span.set_attributes(rest)
+        dead = weakref.ref(threading.Event())  # collected at once
+        with _core._registry_lock:  # what the gap looks like: B unreachable, its retirement not queued
+            _core._open_interactions.pop(id(b))
+            _core._watched[id(b)].ref = dead
+        span.end()
+        a.end()
+        assert provider.force_flush()
+        assert_not_foreign(clients, "model", "B")
+        assert not span_processor._owners
+    finally:
+        a.end()
+        b.end()
         provider.shutdown()

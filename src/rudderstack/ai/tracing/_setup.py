@@ -80,6 +80,15 @@ def _dedup_interaction(named: str | None, ambient: Interaction | None) -> Intera
     return found if found is not None and not found.ended and not found.paused else None
 
 
+class _Mark:
+    """The registry mark of a span that started with no ID or owner; only the span keeps it alive."""
+
+    __slots__ = ("__weakref__", "tick")
+
+    def __init__(self, tick: int) -> None:
+        self.tick = tick
+
+
 class RudderStackSpanProcessor(SpanProcessor):
     """Batch (or simple) span processor around a :class:`RudderStackSpanExporter`.
 
@@ -130,8 +139,10 @@ class RudderStackSpanProcessor(SpanProcessor):
         # None pins an unresolved start-time ID; absence permits a late ID, checked against ``_marks``.
         self._owners: dict[tuple[int, int], SpanPin | None] = {}
         # Registry mark when a span with no ID or owner started: its late ID resolves only if nothing
-        # with that ID ended or was collected since. Kept until end, like ``_owners``.
-        self._marks: dict[tuple[int, int], int] = {}
+        # with that ID ended or was collected since. The span holds its mark (``on_end`` gets a copy,
+        # found by key), so a span the app never ends leaves nothing behind.
+        self._mark_holders: weakref.WeakKeyDictionary[Any, _Mark] = weakref.WeakKeyDictionary()
+        self._marks: weakref.WeakValueDictionary[tuple[int, int], _Mark] = weakref.WeakValueDictionary()
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -194,8 +205,9 @@ class RudderStackSpanProcessor(SpanProcessor):
                 if owner is not None and owner is interaction and span_role(span) is not None:
                     interaction.resume()
             else:
-                mark = registry_mark()
+                mark = _Mark(registry_mark())
                 with self._lock:
+                    self._mark_holders[span] = mark
                     self._marks[_key(span)] = mark
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
@@ -265,7 +277,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             if self._product_events and not pinned:
                 interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
                 if interaction_id is not None:
-                    owner = product_span_owner(interaction_id, since=mark)
+                    owner = product_span_owner(interaction_id, since=mark.tick if mark is not None else None)
             dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)

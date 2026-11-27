@@ -2343,7 +2343,8 @@ def product_span_owner(interaction_id: str, since: int | None = None) -> Interac
     """Resolve an ID only when exactly one live run owns it.
 
     A paused original the app still holds after a restore took it over belongs to its restored run
-    while that run is the owner, and otherwise owns the ID too. With ``since`` (``registry_mark()``
+    while that run is the owner, and otherwise owns the ID too. An object still registered after it
+    ended is mid-end: it keeps the ID ambiguous until it leaves. With ``since`` (``registry_mark()``
     when a span with no ID started), nothing with the ID may have retired since.
     """
     with _registry_lock:
@@ -2351,17 +2352,20 @@ def product_span_owner(interaction_id: str, since: int | None = None) -> Interac
             _drain_collected_locked()
             if _retired.get(interaction_id, _retired_floor) > since:
                 return None
+            # Collected, its callback not run yet (the collector clears weakrefs first): it left.
+            if any(w.id == interaction_id and w.ref() is None for w in _watched.values()):
+                return None
         owners = [
             i
             for i in list(_open_interactions.values()) + list(_paused_interactions.values())
-            if i.id == interaction_id and not i.ended
+            if i.id == interaction_id
         ]
-        if len(owners) != 1:
+        if len(owners) != 1 or owners[0].ended:
             return None
         for held in list(_superseded.values()):
-            if held.id == interaction_id and not held.ended and continued_interaction(held) is not owners[0]:
+            if held.id == interaction_id and continued_interaction(held) is not owners[0]:
                 return None
-        if any(i.id == interaction_id and not i.ended for i in list(_refused.values())):
+        if any(i.id == interaction_id for i in list(_refused.values())):
             return None
         return owners[0]
 
