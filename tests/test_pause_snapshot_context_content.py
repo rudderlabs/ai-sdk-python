@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from conftest import reset
+from conftest import has_tracing_extra, reset
 from rudderstack.ai import (
     ai_context,
     ai_interaction,
@@ -138,8 +138,9 @@ def test_client_normalised_context_values_restore_as_sent_in_process(analytics):
     assert "unencodable" not in in_process
 
 
+# The harness fixture imports OpenTelemetry, so skip before it is set up.
+@pytest.mark.skipif(not has_tracing_extra(), reason="requires tracing extra")
 def test_a_restored_run_tags_spans_with_the_cookie_session(make_harness):
-    pytest.importorskip("opentelemetry.sdk")
     from tracing_support import GEN_AI_ATTRS
 
     attributes = {k: v for k, v in GEN_AI_ATTRS.items() if k != "gen_ai.conversation.id"}
