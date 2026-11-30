@@ -103,3 +103,27 @@ def test_cut_session_keeps_cookie_hidden(analytics: Any, only_session: bool, sou
     events = analytics.events[start:]
     assert events
     assert all(app_context(event) == expected for event in events)
+
+
+@pytest.mark.parametrize("key", ["sessionId", "tenant"])
+@pytest.mark.parametrize("only_cut_key", [False, True])
+def test_nested_restore_does_not_resurrect_shadowed_values(
+    analytics: Any, key: str, only_cut_key: bool
+) -> None:
+    outer = ai.start_interaction(
+        user_id="u", emit_prompt=False, context={key: "STALE", "stored": "s"}
+    ).pause()
+    inner = ai.start_interaction(user_id="u", emit_prompt=False, context={"inner": "i"}).pause()
+    assert outer is not None and inner is not None
+    live: dict[str, Any] = {} if only_cut_key else {"live": "l"}
+    live[key] = live
+    start = len(analytics.events)
+    with (
+        ai.ai_interaction(resume=inner, context=live),
+        ai.ai_task("child", resume=outer, flush=False) as child,
+    ):
+        ai.track_action("copied_response", interaction_id=child.id, conversation_id=child.conversation_id)
+    events = analytics.events[start:]
+    assert events
+    assert all(key not in app_context(event) for event in events)
+    assert app_context(events[0]) == {"inner": "i", "stored": "s", **({} if only_cut_key else {"live": "l"})}

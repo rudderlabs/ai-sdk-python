@@ -2008,14 +2008,17 @@ class _RestoredContext(Mapping[str, Any]):
         live = self._live.merged() if isinstance(self._live, _RestoredContext) else app_map(self._live)
         out = dict(live)
         for key, value in app_map(self._stored).items():
-            if key not in live_keys:
+            has_live_key = (
+                self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in live_keys
+            )
+            if not has_live_key:
                 out[key] = value
         return out
 
     def has_key(self, key: str) -> bool:
         """Whether a supplying map sets the key, even when its value is omitted."""
         return (
-            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in self._live
+            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in set(self._live)
         ) or key in self._stored
 
     def __getitem__(self, key: str) -> Any:
