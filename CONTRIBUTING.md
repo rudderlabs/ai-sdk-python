@@ -114,7 +114,7 @@ language-neutral fixture.
 - **Never break the caller.** Tracking code runs inside `safe_call` or a catch-all; provider exceptions are re-raised unchanged; wrapped clients are proxies, never monkeypatched.
 - **No runtime dependencies.** Provider libraries, `mcp`, OpenTelemetry and `jsonschema` are optional extras with tested ranges; import them only in their integration module (OpenTelemetry only under `rudderstack.ai.tracing`, `jsonschema` only when `python -m rudderstack.ai.check` runs). `src/rudderstack/ai/check/*.schema.json` are copies of `spec/` shipped in the wheel; `tests/test_check.py` keeps them identical.
 - **Docstrings** on every public API, Google style; full type hints (mypy strict). Comments explain why, not what.
-- **Pinning.** Everything we install ourselves is pinned exactly: dev tools and example dependencies with `==` in `pyproject.toml`, everything else through `uv.lock`, GitHub Actions by commit SHA with a version comment. Only the extras use ranges, because they constrain our users. Dependabot updates all of them.
+- **Pinning.** Everything we install ourselves is pinned exactly: dev tools and example dependencies with `==` in `pyproject.toml`, everything else through `uv.lock`, GitHub Actions by commit SHA with a version comment. Only the extras use ranges, because they constrain our users. Dependabot opens security updates only, one PR for each fix; we review routine updates monthly.
 
 ### Adding an integration
 
