@@ -3013,8 +3013,16 @@ class Interaction:
         return self._ended
 
     @sdk_callback
-    def _custom_properties(self, props: Mapping[str, Any]) -> dict[str, Any]:
-        return _drop_custom_content(app_map(props), self.capture)
+    def _custom_properties(
+        self, props: Mapping[str, Any], computed: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        kept = {
+            k: v
+            for k, v in _drop_custom_content(props, self.capture).items()
+            if _property_name(k) not in _RESERVED_PROPERTIES
+            and (computed is None or _property_name(k) not in computed)
+        }
+        return app_map(kept, root=props)
 
     def _sdk_scope(self, pricing: bool = False) -> _CallbackScope:
         return _CallbackScope(self, pricing)
@@ -5256,11 +5264,7 @@ class Interaction:
                     self._fire_tool_event(call)
 
         masked = self._capture_response(response_text, drain_tools, freeze=True)
-        extras = {
-            k: v
-            for k, v in self._custom_properties(extra_properties or {}).items()
-            if _property_name(k) not in _RESERVED_PROPERTIES
-        }
+        extras = self._custom_properties(extra_properties or {})
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         while True:
             self._emit_pending_calls()
@@ -5879,11 +5883,7 @@ class Interaction:
                 computed = self._build_response_properties(
                     status, error_type, masked, pause_reason, block_reason
                 )
-                extras = {
-                    k: v
-                    for k, v in self._custom_properties(extra_properties or {}).items()
-                    if _property_name(k) not in _RESERVED_PROPERTIES and _property_name(k) not in computed
-                }
+                extras = self._custom_properties(extra_properties or {}, computed)
                 props = {**extras, **computed}
             except Exception as exc:
                 report("internal", "interaction.end", exc)
@@ -7235,9 +7235,8 @@ def track_action(
         }
         props.update({k: v for k, v in run.items() if v})
         if action_details:
-            details = app_map(action_details)
             # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
-            details = _drop_custom_content(details, _current_capture())
+            details = _drop_custom_content(action_details, _current_capture())
             if isinstance(details.get("feedback_text"), str):
                 masked = redact_text(details["feedback_text"])
                 if masked is None:
@@ -7249,6 +7248,7 @@ def track_action(
                 if key in details and not (isinstance(details[key], str) and details[key]):
                     logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
                     details.pop(key)
+            details = app_map(details, root=action_details)
             if details:  # absent, never empty
                 props["action_details"] = details
         cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)

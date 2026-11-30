@@ -76,8 +76,9 @@ def _build_message(
     status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
     if "message" in status:
         props["status_message"] = status["message"]
-    for key, value in app_map(extra_properties).items():
-        props.setdefault(key, value)
+    if extra_properties is not None:
+        kept = {key: value for key, value in extra_properties.items() if key not in props}
+        props.update(app_map(kept, root=extra_properties))
     ids = identity if identity is not None else default_resolve_identity(span)
     message: dict[str, Any] = {
         "event": event_name,

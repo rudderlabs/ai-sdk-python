@@ -59,11 +59,11 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
         path.remove(id(value))
 
 
-def app_map(fields: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Copy app containers without cyclic edges or nesting beyond content capture's depth."""
+def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Copy app containers without cycles or excess depth, rooted at the original map before filtering."""
     if fields is None:
         return {}
-    path = {id(fields)}
+    path = {id(fields if root is None else root)}
     out = {}
     for key, value in fields.items():
         copied = _bounded(value, path, 1)
