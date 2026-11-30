@@ -365,6 +365,26 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "us_ssn": ("-",),
     "us_ssn_trailing_hyphen": ("-",),
 }
+# Text a match must contain: a short view's whole-text scan checks it first, as before starters.
+_NEEDS: dict[str, tuple[str, ...]] = {
+    "pem_private_key": ("-----BEGIN",),
+    "bearer": ("earer",),
+    "jwt": ("eyJ",),
+    "openai_anthropic_key": ("sk-",),
+    "stripe_key": ("_live_", "_test_"),
+    "google_api_key": ("AIza",),
+    "google_oauth_token": ("ya29.",),
+    "slack_token": ("xox",),
+    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    "aws_access_key": ("AKIA", "ASIA"),
+    "url_password": ("://",),
+    "key_value_secret": (":", "="),
+    "email": ("@",),
+    "ipv4": (".",),
+    "ipv6": (":",),
+    "us_ssn": ("-",),
+    "us_ssn_trailing_hyphen": ("-",),
+}
 _SCANNERS = [
     (
         rule,
@@ -373,6 +393,7 @@ _SCANNERS = [
         _MIN_DIGITS.get(rule.name, 0),
         _CHECKS[rule.check] if rule.check else None,
         TOKENS[rule.token],
+        _NEEDS.get(rule.name, ()),
     )
     for rule in RULES
 ]
@@ -380,7 +401,7 @@ _SUBS = [(rule.pattern.sub, replace) for rule, replace, *_ in _SCANNERS]
 
 
 _SHORT = 64
-"""Texts shorter than this are scanned whole by every rule, which costs less there than finding starts."""
+"""Texts shorter than this are scanned whole by each rule, which costs less there than finding starts."""
 
 
 def _failed_limit(text: str) -> int:
@@ -435,8 +456,11 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
     resolved = False
     short = len(cur) < _SHORT
     digits = 0 if short else sum(map(cur.count, "0123456789"))
-    for rule, _, needs, minimum, check, token in _SCANNERS:
-        if not short and (digits < minimum or (needs and not any(n in cur for n in needs))):
+    for rule, _, needs, minimum, check, token, literals in _SCANNERS:
+        if short:
+            if literals and not any(n in cur for n in literals):
+                continue
+        elif digits < minimum or (needs and not any(n in cur for n in needs)):
             continue
         cuts: list[tuple[int, int, str]] = []
         for m in rule.pattern.finditer(cur) if short else _matches(rule, cur):
@@ -497,7 +521,7 @@ def _engine(text: str) -> str:
         return text
     # Replacement tokens add no digits, so the initial count remains a safe upper bound for every rule.
     digits = sum(map(text.count, "0123456789"))
-    for rule, replace, needs, minimum, _, _ in _SCANNERS:
+    for rule, replace, needs, minimum, _, _, _ in _SCANNERS:
         if digits < minimum or (needs and not any(n in text for n in needs)):
             continue
         pieces: list[str] = []
