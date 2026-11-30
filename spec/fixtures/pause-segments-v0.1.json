@@ -25826,7 +25826,7 @@
     },
     {
       "name": "tool-past-cap-inline-outcome-no-declared-event",
-      "description": "An outcome reported with a past-cap call is dropped: the call counts once and sends no declared event. Python maps the inline outcome to record_tool_call followed immediately by record_tool_result, since its call API has no inline outcome.",
+      "description": "An outcome reported with a past-cap call is folded into its tool_breakdown identity: the call counts once, its failure counts, and it sends no declared event. Python maps the inline outcome to record_tool_call followed immediately by record_tool_result, since its call API has no inline outcome.",
       "config": {
         "max_calls_per_interaction": 1,
         "tool_breakdown": true,
@@ -25893,7 +25893,10 @@
               {
                 "tool_name": "lookup",
                 "call_count": 2,
-                "error_count": 0
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                }
               }
             ]
           }
@@ -25913,7 +25916,7 @@
     },
     {
       "name": "retained-tool-past-cap-later-outcome-same-segment-no-declared-event",
-      "description": "A past-cap call retained by its unresolved ID receives an outcome later in the same segment, without a pause. It counts once, drops the outcome and sends no declared event.",
+      "description": "A past-cap call retained by its unresolved ID receives an outcome later in the same segment, without a pause. It counts once, keeps the outcome in its tool_breakdown identity and sends no declared event.",
       "config": {
         "max_calls_per_interaction": 1,
         "tool_breakdown": true,
@@ -25984,7 +25987,10 @@
               {
                 "tool_name": "lookup",
                 "call_count": 2,
-                "error_count": 0
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                }
               }
             ]
           }
@@ -25997,6 +26003,697 @@
             "tool_status": "success"
           }
         ],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-inline-failures-fold-errors-and-durations",
+      "description": "Two measured failures with max_calls_per_interaction 1: the second is past the cap, so it sends no declared event, but its failure and duration fold into the tool's identity. Both count as errors and their durations sum.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true,
+        "event_rules": {
+          "tools": {
+            "lookup": "Looked Up"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "first",
+              "name": "lookup",
+              "result": "failed",
+              "error": true,
+              "duration_ms": 200
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "second",
+              "name": "lookup",
+              "result": "failed",
+              "error": true,
+              "duration_ms": 200
+            }
+          ]
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "success",
+            "llm_call_count": 1,
+            "total_input_tokens": 10,
+            "tool_call_count": 2,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "m",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "total_tokens": 10,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup",
+                "call_count": 2,
+                "error_count": 2,
+                "error_types": {
+                  "api_error": 2
+                },
+                "duration_ms": 400,
+                "measured_count": 2,
+                "max_duration_ms": 200
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [
+          {
+            "event": "Looked Up",
+            "tool_call_id": "first",
+            "tool_status": "error"
+          }
+        ],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-denied-later-results-fold-errors-and-durations",
+      "description": "Two calls denied on confirmation, their outcomes reported after both were recorded. The second, past the cap, is retained by its ID; its denial and duration fold into the tool's identity and it sends no declared event.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true,
+        "event_rules": {
+          "tools": {
+            "approve_me": "Approved"
+          }
+        }
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "first",
+              "name": "approve_me"
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "second",
+              "name": "approve_me"
+            }
+          ]
+        },
+        {
+          "op": "record_tool_result",
+          "id": "first",
+          "error": true,
+          "error_type": "denied",
+          "duration_ms": 200
+        },
+        {
+          "op": "record_tool_result",
+          "id": "second",
+          "error": true,
+          "error_type": "denied",
+          "duration_ms": 200
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "success",
+            "llm_call_count": 1,
+            "total_input_tokens": 10,
+            "tool_call_count": 2,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "m",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "total_tokens": 10,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "approve_me",
+                "call_count": 2,
+                "error_count": 2,
+                "error_types": {
+                  "denied": 2
+                },
+                "duration_ms": 400,
+                "measured_count": 2,
+                "max_duration_ms": 200
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [
+          {
+            "event": "Approved",
+            "tool_call_id": "first",
+            "tool_status": "denied"
+          }
+        ],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-results-beyond-retained-calls-routed-by-id",
+      "description": "Three calls with IDs and no outcome, then their results. With max_calls_per_interaction 1, the third is past the retained calls and folds at once; its ID still routes the later result to its identity, so every outcome and duration counts.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "first",
+              "name": "lookup"
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "second",
+              "name": "lookup"
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "third",
+              "name": "lookup"
+            }
+          ]
+        },
+        {
+          "op": "record_tool_result",
+          "id": "first",
+          "error": true,
+          "duration_ms": 100
+        },
+        {
+          "op": "record_tool_result",
+          "id": "second",
+          "error": true,
+          "duration_ms": 200
+        },
+        {
+          "op": "record_tool_result",
+          "id": "third",
+          "error": true,
+          "error_type": "denied",
+          "duration_ms": 300
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "success",
+            "llm_call_count": 1,
+            "total_input_tokens": 10,
+            "tool_call_count": 3,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "m",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "total_tokens": 10,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup",
+                "call_count": 3,
+                "error_count": 3,
+                "error_types": {
+                  "api_error": 2,
+                  "denied": 1
+                },
+                "duration_ms": 600,
+                "measured_count": 3,
+                "max_duration_ms": 300
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-local-key-later-results-routed",
+      "description": "Framework tool runs keyed by a local run key (not a provider tool-call ID) fold past the cap as soon as they are recorded. A later result for the key still reaches the folded identity.",
+      "sdks": [
+        "node",
+        "python"
+      ],
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "run-1",
+              "name": "search",
+              "local_id": true
+            }
+          ]
+        },
+        {
+          "op": "record_tool_result",
+          "id": "run-1",
+          "error": false,
+          "duration_ms": 50
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "run-2",
+              "name": "search",
+              "local_id": true
+            }
+          ]
+        },
+        {
+          "op": "record_tool_result",
+          "id": "run-2",
+          "error": true,
+          "duration_ms": 70
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "success",
+            "llm_call_count": 1,
+            "total_input_tokens": 10,
+            "tool_call_count": 2,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "m",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "total_tokens": 10,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "search",
+                "call_count": 2,
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                },
+                "duration_ms": 120,
+                "measured_count": 2,
+                "max_duration_ms": 70
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-twin-record-merges-outcome-counted-once",
+      "description": "A past-cap call reported again under its ID (a span twin with a failure) counts once: the failure sticks and the first measured duration wins.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "first",
+              "name": "lookup",
+              "result": "ok",
+              "error": false
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "second",
+              "name": "lookup",
+              "result": "ok",
+              "error": false,
+              "duration_ms": 100
+            }
+          ]
+        },
+        {
+          "op": "record_tool_call",
+          "calls": [
+            {
+              "id": "second",
+              "name": "lookup",
+              "error": true,
+              "duration_ms": 300
+            }
+          ]
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "success",
+            "llm_call_count": 1,
+            "total_input_tokens": 10,
+            "tool_call_count": 2,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "m",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "total_tokens": 10,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup",
+                "call_count": 2,
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                },
+                "duration_ms": 100,
+                "measured_count": 1,
+                "max_duration_ms": 100
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-outcomes-recorded-during-paused-delivery-in-process",
+      "description": "Three measured calls recorded during delivery of the paused response belong to the next segment; two are past the cap. After an in-process resume, their failures and durations count in that segment's tool_breakdown.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "on_event",
+          "event": "ai_response_received",
+          "steps": [
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "first",
+                  "name": "lookup",
+                  "result": "failed",
+                  "error": true,
+                  "duration_ms": 100
+                }
+              ]
+            },
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "second",
+                  "name": "lookup",
+                  "result": "failed",
+                  "error": true,
+                  "duration_ms": 200
+                }
+              ]
+            },
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "third",
+                  "name": "lookup",
+                  "result": "ok",
+                  "error": false,
+                  "duration_ms": 300
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "pause"
+        },
+        {
+          "op": "resume"
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "paused",
+            "llm_call_count": 1,
+            "tool_call_count": 0
+          },
+          {
+            "response_status": "success",
+            "llm_call_count": 0,
+            "tool_call_count": 3,
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup",
+                "call_count": 3,
+                "error_count": 2,
+                "error_types": {
+                  "api_error": 2
+                },
+                "duration_ms": 600,
+                "measured_count": 3,
+                "max_duration_ms": 300
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [],
+        "errors": [
+          "limit_reached"
+        ]
+      }
+    },
+    {
+      "name": "past-cap-outcomes-recorded-during-paused-delivery-json",
+      "description": "Three measured calls recorded during delivery of the paused response belong to the next segment; two are past the cap. After a JSON restore, their failures and durations count in that segment's tool_breakdown.",
+      "config": {
+        "max_calls_per_interaction": 1,
+        "tool_breakdown": true
+      },
+      "steps": [
+        {
+          "op": "record_call",
+          "provider": "openai",
+          "model": "m",
+          "input_tokens": 10
+        },
+        {
+          "op": "on_event",
+          "event": "ai_response_received",
+          "steps": [
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "first",
+                  "name": "lookup",
+                  "result": "failed",
+                  "error": true,
+                  "duration_ms": 100
+                }
+              ]
+            },
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "second",
+                  "name": "lookup",
+                  "result": "failed",
+                  "error": true,
+                  "duration_ms": 200
+                }
+              ]
+            },
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "third",
+                  "name": "lookup",
+                  "result": "ok",
+                  "error": false,
+                  "duration_ms": 300
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "pause",
+          "json": true
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": {
+        "segments": [
+          {
+            "response_status": "paused",
+            "llm_call_count": 1,
+            "tool_call_count": 0
+          },
+          {
+            "response_status": "success",
+            "llm_call_count": 0,
+            "tool_call_count": 3,
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup",
+                "call_count": 3,
+                "error_count": 2,
+                "error_types": {
+                  "api_error": 2
+                },
+                "duration_ms": 600,
+                "measured_count": 3,
+                "max_duration_ms": 300
+              }
+            ]
+          }
+        ],
+        "call_events": [],
+        "tool_events": [],
         "errors": [
           "limit_reached"
         ]

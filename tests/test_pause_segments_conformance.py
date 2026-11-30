@@ -76,6 +76,11 @@ def test_pause_segments(analytics, monkeypatch, case):
         ),
     )
     hooks = []
+    local_ids = set()
+
+    def tool_id(tool_call_id):
+        return f"langchain:{tool_call_id}" if tool_call_id in local_ids else tool_call_id
+
     current = start_interaction(
         user_id="u", emit_prompt=False, context=config.get("context"), cookies=config.get("cookies")
     )
@@ -153,23 +158,28 @@ def test_pause_segments(analytics, monkeypatch, case):
                 pricing_block = False
             elif op == "record_tool_call":
                 for call in step["calls"]:
+                    if call.get("local_id"):  # a framework's local run key, as the LangChain handler mints
+                        local_ids.add(call["id"])
+                    tool_call_id = tool_id(call.get("id"))
                     current.record_tool_call(
-                        tool_call_ids=[call.get("id")],
+                        tool_call_ids=[tool_call_id],
                         tool_names=[call["name"]],
                         agent_name=call.get("agent_name"),
                     )
-                    if "result" in call or "error" in call:
+                    if "result" in call or "error" in call or "duration_ms" in call:
                         current.record_tool_result(
-                            call.get("id"),
+                            tool_call_id,
                             error=call.get("error"),
                             error_type=call.get("error_type"),
+                            duration_ms=call.get("duration_ms"),
                             **({"result": call["result"]} if "result" in call else {}),
                         )
             elif op == "record_tool_result":
                 current.record_tool_result(
-                    step["id"],
+                    tool_id(step["id"]),
                     error=step.get("error"),
                     error_type=step.get("error_type"),
+                    duration_ms=step.get("duration_ms"),
                     **({"result": step["result"]} if "result" in step else {}),
                 )
             elif op == "on_event":

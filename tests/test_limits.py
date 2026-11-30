@@ -181,6 +181,26 @@ def test_totals_keep_growing_past_the_call_cap(analytics, errors):
     assert tools == {("a", 2), ("b", 1)}
 
 
+def test_outcomes_and_durations_of_tool_calls_past_the_cap_count_in_tool_breakdown(analytics, errors):
+    configure(limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False, tool_breakdown=True)
+    for tool_call_id, error, duration_ms in (("t1", False, None), ("t2", True, 5), ("t3", True, 7)):
+        interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=["a"])
+        interaction.record_tool_result(tool_call_id, error=error, duration_ms=duration_ms)
+    interaction.end()
+    assert response(analytics)["tool_breakdown"] == [
+        {
+            "tool_name": "a",
+            "call_count": 3,
+            "error_count": 2,
+            "error_types": {"api_error": 2},
+            "duration_ms": 12,
+            "max_duration_ms": 7,
+            "measured_count": 2,
+        }
+    ]
+
+
 def test_a_successful_call_past_the_cap_still_decides_the_status(analytics, errors):
     configure(limits={"max_calls_per_interaction": 1})
     interaction = start_interaction(user_id="u", emit_prompt=False)

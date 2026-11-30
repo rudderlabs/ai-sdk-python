@@ -2,13 +2,14 @@
 
 import json
 import logging
+import math
 import threading
 import time
 
 import pytest
 
 from conftest import continue_from_pause as continue_from_pause
-from rudderstack.ai import Interaction, configure, start_interaction
+from rudderstack.ai import Interaction, _core, configure, start_interaction
 
 MODES = ["in-process", "json"]
 
@@ -510,10 +511,15 @@ def test_a_tool_past_the_cap_is_counted_once_when_it_runs_in_the_segment_that_re
     i.end()
     assert tool_counts(analytics) == expected
     if ran != "record":
-        # Past the cap only its identity is counted: no outcome, no event.
+        # Past the cap its outcome and measured duration count, with no event.
+        outcome = {
+            "span": {},
+            "result": {"error_count": 0},
+            "duration": {"duration_ms": 5, "max_duration_ms": 5, "measured_count": 1},
+        }[ran]
         breakdown = segments(analytics)[0]["tool_breakdown"]
         assert len(breakdown) == 2
-        assert {"tool_name": "approve_me", "call_count": 1} in breakdown
+        assert {"tool_name": "approve_me", "call_count": 1, **outcome} in breakdown
         assert analytics.named("Approved") == []
 
 
@@ -932,3 +938,235 @@ def test_a_tool_known_only_by_a_local_span_key_is_not_written_to_the_snapshot(an
     call(i)
     assert i.pause()["counted_tool_ids"] == ["c1"]
     i.end()
+
+
+def test_writes_a_folded_group_with_its_outcome_totals_into_the_snapshot(analytics, monkeypatch):
+    configure(limits={"max_calls_per_interaction": 1}, tool_breakdown=True, on_error=lambda error, info: None)
+    i = start_interaction(user_id="u")
+    call(i)
+
+    def late():  # recorded while the paused response is delivered, so the snapshot carries them
+        tool(i, "b", "lookup")
+        i.record_tool_result("b", error=True, duration_ms=100)
+        tool(i, "c", "lookup")  # no outcome when recorded: kept past the cap, as a pause may wait on it
+        i.record_tool_result("c", error=True, error_type="denied", duration_ms=200)
+        tool(i, "d", "lookup")  # folded
+        i.record_tool_result("d", error=False, duration_ms=300)
+
+    on_first_paused_response(monkeypatch, i, late)
+    snapshot = portable(i.pause())
+    kept, group = [p for p in snapshot["pending_tools"] if p.get("overflow")]
+    assert kept["tool_call_id"] == "c"
+    assert {k: kept[k] for k in ("error", "error_type", "duration_ms", "settled")} == {
+        "error": True,
+        "error_type": "denied",
+        "duration_ms": 200,
+        "settled": True,
+    }
+    assert {k: group.get(k) for k in ("tool_name", "call_count", "error_count", "measured_count")} == {
+        "tool_name": "lookup",
+        "call_count": 1,
+        "error_count": 0,
+        "measured_count": 1,
+    }
+    assert group["total_duration_ms"] == group["max_duration_ms"] == 300
+    assert not {"error", "error_type", "duration_ms", "error_types"} & group.keys()
+    restored = start_interaction(resume=snapshot)
+    restored.end()
+    assert segments(analytics)[-1]["tool_breakdown"] == [
+        {
+            "tool_name": "lookup",
+            "call_count": 3,
+            "error_count": 2,
+            "error_types": {"api_error": 1, "denied": 1},
+            "duration_ms": 600,
+            "max_duration_ms": 300,
+            "measured_count": 3,
+        }
+    ]
+
+
+def delivery_time_run(monkeypatch):
+    """With max_calls_per_interaction 1: "b" stored with a failure, "c" kept past the cap with a denial,
+    "d" folded with a timeout and "e" folded without an outcome, all while the paused response is delivered.
+    """
+    configure(limits={"max_calls_per_interaction": 1}, tool_breakdown=True, on_error=lambda error, info: None)
+    i = start_interaction(user_id="u")
+    call(i)
+
+    def late():
+        tool(i, "b", "lookup")
+        i.record_tool_result("b", error=True, duration_ms=100)
+        tool(i, "c", "lookup")
+        i.record_tool_result("c", error=True, error_type="denied", duration_ms=200)
+        tool(i, "d", "lookup")
+        i.record_tool_result("d", error=True, error_type="timeout", duration_ms=300)
+        tool(i, "e", "lookup")
+
+    on_first_paused_response(monkeypatch, i, late)
+    return portable(i.pause())
+
+
+# delivery_time_run's snapshot as 0.16.0 (main at b8f4f42) wrote it: the outcomes of "c" and "d" dropped.
+SNAPSHOT_0_16_0 = {
+    "interaction_id": "a16fde1e-6d69-41dc-b21e-b2fb8b46d8f2",
+    "conversation_id": "a26519f1-007a-46e7-94de-99a1de6b8c62",
+    "trigger": "user",
+    "pause_count": 1,
+    "total_paused_ms": 0,
+    "paused_at": 1796036314655,
+    "user_id": "u",
+    "pending_tools": [
+        {
+            "tool_name": "lookup",
+            "raw_name": "lookup",
+            "tool_call_id": "b",
+            "call_count": 1,
+            "error": True,
+            "error_type": "api_error",
+            "duration_ms": 100,
+            "settled": True,
+            "fired": False,
+            "span_matched": False,
+            "result_seen": True,
+        },
+        {
+            "tool_name": "lookup",
+            "raw_name": "lookup",
+            "tool_call_id": "c",
+            "call_count": 1,
+            "settled": True,
+            "fired": False,
+            "span_matched": False,
+            "overflow": True,
+        },
+        {
+            "tool_name": "lookup",
+            "raw_name": "lookup",
+            "tool_call_id": "d",
+            "call_count": 2,
+            "settled": True,
+            "fired": True,
+            "span_matched": False,
+            "overflow": True,
+        },
+    ],
+}
+
+
+def test_a_snapshot_from_0_16_0_restores_its_groups_without_outcomes_and_routes_no_ids(analytics):
+    configure(limits={"max_calls_per_interaction": 1}, tool_breakdown=True, on_error=lambda error, info: None)
+    i = start_interaction(resume=portable(SNAPSHOT_0_16_0))
+    assert i.id == SNAPSHOT_0_16_0["interaction_id"]
+    # Folded IDs are not written, so a later outcome for one finds nothing to add to.
+    assert [i.record_tool_result(t, error=True, duration_ms=1) for t in ("c", "d", "e")] == [False] * 3
+    i.end()
+    assert segments(analytics)[-1]["tool_breakdown"] == [
+        {
+            "tool_name": "lookup",
+            "call_count": 4,  # "c" and the group of "d" and "e" fold into one identity
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+            "duration_ms": 100,
+            "max_duration_ms": 100,
+            "measured_count": 1,
+        }
+    ]
+
+
+# The released 0.16.0 reader's pending-tool fields (main at b8f4f42), frozen.
+PENDING_TOOL_FIELDS_0_16_0 = (
+    ("tool_name", "name", "s"),
+    ("raw_name", "raw_name", "s"),
+    ("tool_call_id", "call_id", "s"),
+    ("agent_name", "agent_name", "s"),
+    ("agent_key", "agent_key", "s"),
+    ("mcp_server", "mcp_server", "s"),
+    ("parent_tool", "parent_tool", "s"),
+    ("call_count", "calls", "i"),
+    ("error", "error", "pb"),
+    ("error_type", "error_type", "s"),
+    ("duration_ms", "duration_ms", "pf"),
+    ("settled", "resolved", "b"),
+    ("fired", "fired", "b"),
+    ("span_matched", "span_matched", "b"),
+    ("structured_candidate", "structured_candidate", "pb"),
+    ("result_seen", "result_seen", "pb"),
+    ("tool_event_emitted", "tool_event_emitted", "pb"),
+)
+
+
+def restore_tools_as_0_16_0(records):
+    """0.16.0's pending_tools path: it validates and restores its own fields only, ignoring other keys,
+    and keeps the last overflow record of an identity."""
+    for p in records:
+        for key, _, kind in PENDING_TOOL_FIELDS_0_16_0:
+            if key == "span_matched" or key not in p:
+                continue
+            v = p[key]
+            if kind == "s":
+                assert isinstance(v, str), key
+            elif kind.endswith("b"):
+                assert isinstance(v, bool), key
+            elif kind.endswith("i"):
+                assert _core._snapshot_integer(v), key
+            else:
+                assert isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+        assert isinstance(p.get("overflow", False), bool)
+    stored, folded = [], {}
+    for p in records:
+        t = _core._ToolCall(**_core._restore_pending_record(p, PENDING_TOOL_FIELDS_0_16_0))
+        if p.get("overflow") is True and not (t.call_id and not t.resolved):
+            folded[(t.agent_name, t.mcp_server, t.name, t.parent_tool)] = t
+        else:
+            stored.append(t)
+    return [*stored, *folded.values()]
+
+
+def test_a_new_snapshot_parses_in_the_0_16_0_reader_without_group_outcomes(analytics, monkeypatch):
+    snapshot = delivery_time_run(monkeypatch)
+    group = snapshot["pending_tools"][-1]
+    assert {k: group[k] for k in ("tool_call_id", "call_count", "overflow")} == {
+        "tool_call_id": "d",
+        "call_count": 2,
+        "overflow": True,
+    }
+    totals = ("error_count", "error_types", "measured_count", "total_duration_ms", "max_duration_ms")
+    assert {k: group[k] for k in totals} == {
+        "error_count": 1,
+        "error_types": {"timeout": 1},
+        "measured_count": 1,
+        "total_duration_ms": 300,
+        "max_duration_ms": 300,
+    }
+    tools = restore_tools_as_0_16_0(snapshot["pending_tools"])
+    assert (tools[-1].calls, tools[-1].error, tools[-1].duration_ms) == (2, None, None)
+    # As 0.16.0 restores its own snapshots: the group replaces "c", and its outcomes are not read.
+    assert _core._tool_breakdown(tools) == [
+        {
+            "tool_name": "lookup",
+            "call_count": 3,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+            "duration_ms": 100,
+            "max_duration_ms": 100,
+            "measured_count": 1,
+        }
+    ]
+
+
+def test_a_new_snapshot_restores_its_group_outcomes_and_routes_no_ids(analytics, monkeypatch):
+    i = start_interaction(resume=delivery_time_run(monkeypatch))
+    assert [i.record_tool_result(t, error=True, duration_ms=1) for t in ("c", "d", "e")] == [False] * 3
+    i.end()
+    assert segments(analytics)[-1]["tool_breakdown"] == [
+        {
+            "tool_name": "lookup",
+            "call_count": 4,
+            "error_count": 3,
+            "error_types": {"api_error": 1, "denied": 1, "timeout": 1},
+            "duration_ms": 600,
+            "max_duration_ms": 300,
+            "measured_count": 3,
+        }
+    ]
