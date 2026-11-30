@@ -26,7 +26,7 @@ import uuid
 import weakref
 from collections import Counter, OrderedDict, deque
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
@@ -1700,8 +1700,28 @@ class _ToolCall:
     # Stamp of the model call whose agent it took, so a merge that names that agent re-keys it.
     key_call: int | None = None
     # Recorded past the cap but possibly waiting on an approval: kept so a pause can carry it. Until
-    # then it counts by identity only, with no outcome or event, as folded tools do.
+    # then it counts by identity only, with its outcome but no event, as folded tools do.
     capped: bool = False
+
+
+@dataclass
+class _ToolGroup(_ToolCall):
+    """Tool calls folded past the cap under one breakdown identity; its own outcome fields stay None."""
+
+    error_count: int | None = None  # failures among the calls with a known outcome; None: none known
+    error_types: dict[str, int] | None = None
+    measured_count: int | None = None
+    total_ms: float | None = None
+    max_ms: float | None = None
+
+
+@dataclass(slots=True)
+class _FoldedCall:
+    """A tool call folded past the cap whose ID routes a later outcome to its group."""
+
+    group: _ToolGroup
+    error: bool | None = None
+    measured: bool = False
 
 
 _PENDING_CALL_FIELDS = (
@@ -1760,6 +1780,14 @@ _PENDING_TOOL_FIELDS = (
     ("structured_candidate", "structured_candidate", "pb"),
     ("result_seen", "result_seen", "pb"),
     ("tool_event_emitted", "tool_event_emitted", "pb"),
+)
+
+# A folded group's outcome totals (with error_types); its own error, error_type and duration_ms stay absent.
+_PENDING_GROUP_FIELDS = (
+    ("error_count", "error_count", "pi"),
+    ("measured_count", "measured_count", "pi"),
+    ("total_duration_ms", "total_ms", "pf"),
+    ("max_duration_ms", "max_ms", "pf"),
 )
 
 
@@ -2090,7 +2118,10 @@ def _pending_snapshot_valid(
             )
         else:
             # span_matched is a Python extension, not a field consumed by Node.
-            portable_fields = tuple(field for field in fields if field[0] != "span_matched")
+            portable_fields = (
+                *(field for field in fields if field[0] != "span_matched"),
+                *_PENDING_GROUP_FIELDS,
+            )
         for key, _, kind in portable_fields:
             if key not in p:
                 continue
@@ -2106,6 +2137,8 @@ def _pending_snapshot_valid(
             if not valid:
                 return False
         if "span_source" in p and not valid_span_source(p["span_source"]):
+            return False
+        if fields is _PENDING_TOOL_FIELDS and "error_types" in p and not _valid_counts(p["error_types"]):
             return False
         if any(key in p and not isinstance(p[key], bool) for key in flags):
             return False
@@ -2695,6 +2728,9 @@ class Interaction:
     # again after a pause finds no record, so without this it would count a second time. Set on the
     # instance at the first ID, so runs that never pause add no instance attribute.
     _counted_tool_ids: OrderedDict[str, None] | None = None
+    # IDs of this segment's tool calls folded past the cap, oldest first (at most
+    # max_calls_per_interaction), so a later outcome reaches its group. Set on the instance at the first.
+    _folded_by_id: OrderedDict[str, _FoldedCall] | None = None
 
     def __init__(
         self,
@@ -2901,7 +2937,7 @@ class Interaction:
         self._last_call: _Call | None = None
         self._accepted_call: _Call | None = None  # accept_output: its length cap is ignored
         self._last_ok: tuple[_Call, int] | None = None  # the last successful call and its sequence number
-        self._tool_overflow: dict[tuple[str | None, str | None, str, str | None], _ToolCall] = {}
+        self._tool_overflow: dict[tuple[str | None, str | None, str, str | None], _ToolGroup] = {}
         self._end_reason: str | None = None
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls: list[_ToolCall] = []
@@ -4354,7 +4390,8 @@ class Interaction:
                     self._resume_span(started_ns) if span else self.resume()
                     continue
                 local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
-                if seen is None and span and local:
+                folded = bool(tool_call_id and self._folded_by_id and tool_call_id in self._folded_by_id)
+                if seen is None and span and local and not folded:  # a folded key keeps routing to its group
                     seen = next(
                         (
                             c
@@ -4373,7 +4410,7 @@ class Interaction:
                     == (_structured_tool_name or (_call_details.get() or {}).get("forced_tool_name"))
                 )
                 if seen is not None and seen.capped:
-                    # Counted when it was recorded; past the cap its outcome and event are dropped.
+                    # Counted when it was recorded; past the cap it keeps its outcome but sends no event.
                     self._resume_span(started_ns) if span else self.resume()
                     if span:
                         seen.span_matched = seen.resolved = True
@@ -4397,6 +4434,10 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
+                if folded:
+                    # Folded when first recorded: not counted again, but it resumes like any record.
+                    self._resume_span(started_ns) if span else self.resume()
+                    continue
                 self._resume_span(started_ns) if span else self.resume()
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
@@ -4419,7 +4460,11 @@ class Interaction:
                     # Keep approval tools up to twice the cap so pause can carry them without double counting.
                     may_wait = provider_id is not None and not span and not candidate
                     if not (may_wait and len(self._tool_calls) < 2 * cap):
-                        self._fold_tool(call, cap)
+                        if self._under_cap():
+                            self._cap_reached(cap)
+                        group = self._fold_tool(call)
+                        if tool_call_id:  # a provider ID or a local key: either can report its outcome later
+                            self._route_folded(tool_call_id, _FoldedCall(group))
                         continue
                     if self._under_cap():
                         self._cap_reached(cap)
@@ -4477,15 +4522,28 @@ class Interaction:
         stored = bool(self._tool_calls) and self._tool_calls[-1].capped
         return not self._overflow and not self._tool_overflow and not stored
 
-    def _fold_tool(self, call: _ToolCall, cap: int) -> None:
-        if self._under_cap():
-            self._cap_reached(cap)
+    def _fold_tool(self, call: _ToolCall) -> _ToolGroup:
+        """Count a tool call past the cap in its breakdown identity, with its outcome (lock held)."""
         key = (call.agent_name, call.mcp_server, call.name or UNKNOWN_TOOL, call.parent_tool)
-        folded = self._tool_overflow.get(key)
-        if folded is None:
-            self._tool_overflow[key] = replace(call, args=None, captured_args=None, fired=True, resolved=True)
+        group = self._tool_overflow.get(key)
+        if group is None:
+            group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
+            group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
+            group.fired = group.resolved = True
+            self._tool_overflow[key] = group
         else:
-            folded.calls += 1
+            group.calls += call.calls
+        _fold_record(group, call)
+        return group
+
+    def _route_folded(self, tool_call_id: str, call: _FoldedCall) -> None:
+        """Route later reports of a folded call's ID to its group, newest max_calls_per_interaction kept."""
+        routes = self._folded_by_id
+        if routes is None:
+            routes = self._folded_by_id = OrderedDict()
+        routes[tool_call_id] = call
+        while len(routes) > _limits().max_calls_per_interaction:
+            routes.popitem(last=False)
 
     @guarded("interaction.record_tool_result", default=False)
     @sdk_callback
@@ -4535,27 +4593,20 @@ class Interaction:
                     None,
                 )
             if call is None:
-                return False
+                folded = self._folded_by_id.get(tool_call_id) if tool_call_id and self._folded_by_id else None
+                if folded is None:
+                    return False
+                # Folded past the cap when recorded: its outcome joins its identity once.
+                _fold_outcome(folded, error, error_type, duration_ms)
+                return True
             if call.capped:
-                # It ran: counted when it was recorded, its outcome and event dropped past the cap.
+                # It ran: counted when it was recorded, with its outcome; no event past the cap.
+                _merge_tool_outcome(call, error, error_type, duration_ms)
                 call.resolved = True
                 return True
             call.result_seen = True
             call.output_error = call.output_error or _tool_output_error
-            # A failure from any source sticks; the first measured duration wins (as in Node.js).
-            if error is not None:
-                call.error = call.error is True or error
-            if error:  # error_type only categorises a failure, as in Node.js
-                call.error_type = call.error_type or (
-                    error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
-                )
-            if (
-                call.duration_ms is None
-                and duration_ms is not None
-                and math.isfinite(duration_ms)
-                and duration_ms >= 0
-            ):
-                call.duration_ms = duration_ms
+            _merge_tool_outcome(call, error, error_type, duration_ms)
             if result is not _UNSET and not call.has_result:
                 call.result = result
                 call.has_result = True
@@ -5213,6 +5264,8 @@ class Interaction:
                     self._pending_overflow = {}
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
+                    if self._folded_by_id is not None:  # its groups are gone
+                        self._folded_by_id = None
                     carried = [c for c in self._tool_calls if self._carried(c)]
                     for c in carried:
                         # Carried into a new segment, it is an ordinary tool there, as after a JSON restore.
@@ -5440,7 +5493,16 @@ class Interaction:
         for p in tools if isinstance(tools, list) else []:
             if not isinstance(p, Mapping):
                 continue
-            tool = _ToolCall(**_restore_pending_record(p, _PENDING_TOOL_FIELDS))
+            restored = _restore_pending_record(p, _PENDING_TOOL_FIELDS)
+            # A folded group's outcome totals; a snapshot without them restores the group without outcomes.
+            if "error_types" in p or any(key in p for key, _, _ in _PENDING_GROUP_FIELDS):
+                tool: _ToolCall = _ToolGroup(
+                    **restored,
+                    **_restore_pending_record(p, _PENDING_GROUP_FIELDS),
+                    error_types=_restore_error_types(p.get("error_types")),
+                )
+            else:
+                tool = _ToolCall(**restored)
             if "rule_outcome" in p:
                 tool.rule_outcome = dict(p["rule_outcome"])
             if p.get("overflow") is True:
@@ -5448,8 +5510,7 @@ class Interaction:
                 # waits on it.
                 tool.capped = bool(tool.call_id) and not tool.resolved
                 if not tool.capped:
-                    key = (tool.agent_name, tool.mcp_server, tool.name or UNKNOWN_TOOL, tool.parent_tool)
-                    self._tool_overflow[key] = tool
+                    self._fold_tool(tool)  # several records of one identity add up
                     continue
             self._tool_calls.append(tool)
             if tool.call_id:
@@ -5561,13 +5622,18 @@ class Interaction:
             pending_tools = []
             overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
             for tool in tools:
-                p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                written = _as_folded_totals(tool) if tool.capped and tool.resolved else tool
+                p = _pending_record(written, _PENDING_TOOL_FIELDS)
                 # result_seen stays: seen without an outcome (a duration-only result) still ends a wait.
                 if not tool.structured_candidate:
                     p.pop("tool_event_emitted", None)
                 # An empty key differs from an agent named later: restore must not fall back to that name.
                 if tool.agent_key == "" and tool.agent_name:
                     p["agent_key"] = ""
+                if isinstance(written, _ToolGroup):
+                    p.update(_pending_record(written, _PENDING_GROUP_FIELDS))
+                    if written.error_types:
+                        p["error_types"] = dict(written.error_types)
                 if id(tool) in overflow_ids or tool.capped:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:
@@ -6187,18 +6253,130 @@ def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
             entry["mcp_server"] = mcp_server
         if parent_tool is not None:
             entry["parent_tool"] = parent_tool
-        if any(c.error is not None for c in members):
-            entry["error_count"] = sum(1 for c in members if c.error)
+        known = any(c.error is not None for c in members)
+        errors = sum(1 for c in members if c.error)
         error_types = Counter(c.error_type for c in members if c.error_type is not None)
+        durations = [c.duration_ms for c in members if c.duration_ms is not None]
+        measured, total, longest = len(durations), sum(durations), max(durations, default=0.0)
+        for c in members:
+            if isinstance(c, _ToolGroup):  # calls folded past the cap: their outcome totals
+                if c.error_count is not None:
+                    known = True
+                    errors += c.error_count
+                if c.error_types:
+                    error_types.update(c.error_types)
+                if c.measured_count:
+                    measured += c.measured_count
+                    total += c.total_ms or 0
+                    longest = max(longest, c.max_ms or 0)
+        if known:
+            entry["error_count"] = errors
         if error_types:
             entry["error_types"] = dict(sorted(error_types.items()))
-        durations = [c.duration_ms for c in members if c.duration_ms is not None]
-        if durations:
-            entry["duration_ms"] = round_half_up(sum(durations))
-            entry["max_duration_ms"] = round_half_up(max(durations))
-            entry["measured_count"] = len(durations)
+        if measured:
+            entry["duration_ms"] = round_half_up(total)
+            entry["max_duration_ms"] = round_half_up(longest)
+            entry["measured_count"] = measured
         out.append(entry)
     return out
+
+
+def _merge_tool_outcome(
+    call: _ToolCall, error: bool | None, error_type: str | None, duration_ms: float | None
+) -> None:
+    """A failure from any source sticks; the first failure's category and measured duration win."""
+    if error is not None:
+        call.error = call.error is True or error
+    if error:  # error_type only categorises a failure, as in Node.js
+        call.error_type = call.error_type or (error_type if error_type in _TOOL_ERROR_TYPES else "api_error")
+    if (
+        call.duration_ms is None
+        and duration_ms is not None
+        and math.isfinite(duration_ms)
+        and duration_ms >= 0
+    ):
+        call.duration_ms = duration_ms
+
+
+def _fold_outcome(
+    call: _FoldedCall, error: bool | None, error_type: str | None, duration_ms: float | None
+) -> None:
+    """Add a folded call's outcome to its group once, by the rules of :func:`_merge_tool_outcome`."""
+    group = call.group
+    if error is not None:
+        before = call.error
+        # Marked before the category is read, as _merge_tool_outcome does: a report it triggers sees it.
+        call.error = before is True or error
+        if group.error_count is None:
+            group.error_count = 0
+        if error and before is not True:
+            try:
+                category = error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
+            except BaseException:
+                call.error = before  # nothing was counted: a later report of this failure still counts it
+                raise
+            group.error_count += 1
+            if group.error_types is None:
+                group.error_types = {}
+            group.error_types[category] = group.error_types.get(category, 0) + 1
+    if not call.measured and duration_ms is not None and math.isfinite(duration_ms) and duration_ms >= 0:
+        call.measured = True
+        group.measured_count = (group.measured_count or 0) + 1
+        group.total_ms = (group.total_ms or 0) + duration_ms
+        group.max_ms = max(group.max_ms or 0, duration_ms)
+
+
+def _fold_record(group: _ToolGroup, call: _ToolCall) -> None:
+    """Add a record's outcome and measured duration, as :func:`_tool_breakdown` counts them, to a group."""
+    errors: int | None = None
+    error_types: Counter[str] = Counter()
+    measured, total, longest = 0, 0.0, 0.0
+    if isinstance(call, _ToolGroup):  # a group restored from a snapshot
+        errors = call.error_count
+        error_types.update(call.error_types or {})
+        if call.measured_count:
+            measured, total, longest = call.measured_count, call.total_ms or 0, call.max_ms or 0
+    if call.error is not None:
+        errors = (errors or 0) + (1 if call.error else 0)
+    if call.error_type is not None:
+        error_types[call.error_type] += 1
+    if call.duration_ms is not None:
+        measured, total, longest = measured + 1, total + call.duration_ms, max(longest, call.duration_ms)
+    if errors is not None:
+        group.error_count = (group.error_count or 0) + errors
+    if error_types:
+        group.error_types = dict(Counter(group.error_types or {}) + error_types)
+    if measured:
+        group.measured_count = (group.measured_count or 0) + measured
+        group.total_ms = (group.total_ms or 0) + total
+        group.max_ms = max(group.max_ms or 0, longest)
+
+
+def _as_folded_totals(call: _ToolCall) -> _ToolGroup:
+    """A settled call kept past the cap, its outcome as the group totals it restores into.
+
+    Readers released before those keys ignore them, as they ignored that outcome.
+    """
+    group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
+    group.error = group.error_type = group.duration_ms = None
+    _fold_record(group, call)
+    return group
+
+
+def _valid_counts(value: Any) -> bool:
+    """A mapping of nonnegative integer counts, as ``error_types`` is written."""
+    return isinstance(value, Mapping) and all(_snapshot_integer(n) for n in value.values())
+
+
+def _restore_error_types(value: Any) -> dict[str, int] | None:
+    if not _valid_counts(value):
+        return None
+    types: dict[str, int] = {}
+    for key, n in value.items():
+        category = key if key in _TOOL_ERROR_TYPES else "api_error"
+        if n:
+            types[category] = types.get(category, 0) + int(n)
+    return types or None
 
 
 # --------------------------------------------------------------------------- public helpers
