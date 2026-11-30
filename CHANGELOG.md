@@ -14,6 +14,35 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.17.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.16.0...v0.17.0) (2026-11-30)
+
+
+### Features
+
+* **openai-agents:** support openai-agents 0.26 [SDK-7264] ([#160](https://github.com/rudderlabs/ai-sdk-python/issues/160)) ([0002489](https://github.com/rudderlabs/ai-sdk-python/commit/0002489eb34afab1ead9d85aed8f1016e70c6f87))
+
+
+### Bug Fixes
+
+* **core:** handle cyclic and deep app context and properties [SDK-7299] ([#162](https://github.com/rudderlabs/ai-sdk-python/issues/162)) ([088287a](https://github.com/rudderlabs/ai-sdk-python/commit/088287ae7784fbcd3b3b5bf9a86c238d8d33f09e))
+* **core:** keep tool outcomes and durations past the call cap [SDK-6951] ([#158](https://github.com/rudderlabs/ai-sdk-python/issues/158)) ([692e700](https://github.com/rudderlabs/ai-sdk-python/commit/692e700bbf5a046ce73092f39dc58f94799171d1))
+* **langchain:** wait for a model call another thread is still reporting [SDK-7255] ([#157](https://github.com/rudderlabs/ai-sdk-python/issues/157)) ([a24f701](https://github.com/rudderlabs/ai-sdk-python/commit/a24f7015540d11c07057123fa162ed8ed5118194))
+
+
+### Performance Improvements
+
+* **masking:** run each rule only where a match can begin [SDK-6931] ([#164](https://github.com/rudderlabs/ai-sdk-python/issues/164)) ([c7ebe34](https://github.com/rudderlabs/ai-sdk-python/commit/c7ebe34290fb1f113a8a2287ba5453ac786c89aa))
+
+
+### Miscellaneous
+
+* open only security updates from dependabot [SDK-7307] ([#163](https://github.com/rudderlabs/ai-sdk-python/issues/163)) ([947e31f](https://github.com/rudderlabs/ai-sdk-python/commit/947e31f57949d853ff60c425262ae1a953db93b4))
+
+
+### Documentation
+
+* **spec:** note that Go passes the capture-budget fixture [SDK-7248] ([#159](https://github.com/rudderlabs/ai-sdk-python/issues/159)) ([0e6294b](https://github.com/rudderlabs/ai-sdk-python/commit/0e6294b4b5c8030657a2e0c19972203e106e8d98))
+
 ## [0.16.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.15.0...v0.16.0) (2026-11-27)
 
 
