@@ -411,14 +411,17 @@ class _OpenModelCall:
         self.reported = threading.Event()
 
     def finish_cancelled(self) -> None:
+        # A claimed call skips the handler's lock: user code holding it may wait for this end().
+        if self.reporter is not None:
+            return
         info = self.handler._detach(self.run_id)
         if info is not None:  # claimed by this thread, which never waits for it
             info.interaction.record_call(**_call_fields(info), error_type="cancelled")
 
     def wait_for_finish(self, timeout: float) -> None:
         """Wait up to ``timeout`` s for another thread's in-flight report (re-entry never waits)."""
-        # No handler lock: a hook holding it may wait for this end(). finish_cancelled() already took
-        # it on this thread, after any detach that set the reporter.
+        # Unlocked too: finish_cancelled() on this thread already saw the reporter or took the lock after
+        # the detach that set it.
         reporter = self.reporter
         if reporter is not None and reporter != threading.get_ident():
             self.reported.wait(timeout)
