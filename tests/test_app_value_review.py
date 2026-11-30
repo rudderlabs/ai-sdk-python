@@ -44,6 +44,7 @@ def test_filtered_values_are_never_walked(analytics: Any, slot: str, key: str, c
             "feedback_given", user_id="u", interaction_id="i", conversation_id="c", action_details=props
         )
     elif slot.startswith("trace"):
+        pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
