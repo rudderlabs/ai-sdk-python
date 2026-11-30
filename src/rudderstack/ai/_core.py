@@ -2004,16 +2004,20 @@ class _RestoredContext(Mapping[str, Any]):
 
     def merged(self) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        live_keys = set(self._live)
-        live = self._live.merged() if isinstance(self._live, _RestoredContext) else app_map(self._live)
-        out = dict(live)
+        return self._merged()[0]
+
+    def _merged(self) -> tuple[dict[str, Any], set[str]]:
+        """Merge values and original key presence together, reading each supplying map once."""
+        if isinstance(self._live, _RestoredContext):
+            out, live_keys = self._live._merged()
+        else:
+            live = dict(self._live.items())
+            live_keys = set(live)
+            out = app_map(live, root=self._live)
         for key, value in app_map(self._stored).items():
-            has_live_key = (
-                self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in live_keys
-            )
-            if not has_live_key:
+            if key not in live_keys:
                 out[key] = value
-        return out
+        return out, live_keys | self._stored.keys()
 
     def has_key(self, key: str) -> bool:
         """Whether a supplying map sets the key, even when its value is omitted."""

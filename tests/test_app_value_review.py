@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack
 from typing import Any
 
 import pytest
@@ -127,3 +129,47 @@ def test_nested_restore_does_not_resurrect_shadowed_values(
     assert events
     assert all(key not in app_context(event) for event in events)
     assert app_context(events[0]) == {"inner": "i", "stored": "s", **({} if only_cut_key else {"live": "l"})}
+
+
+class CountMap(Mapping[str, str]):
+    def __init__(self) -> None:
+        self.reads = 0
+        self.iterations = 0
+        self.value = "first"
+
+    def __iter__(self) -> Iterator[str]:
+        self.iterations += 1
+        return iter(["value"])
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, key: str) -> str:
+        self.reads += 1
+        if key != "value":
+            raise KeyError(key)
+        return self.value
+
+
+@pytest.mark.parametrize("depth", [4, 8])
+def test_nested_restore_reads_live_map_once_per_emit(analytics: Any, depth: int) -> None:
+    snapshots = [
+        ai.start_interaction(user_id="u", emit_prompt=False, context={f"fill{n}": n}).pause()
+        for n in range(depth)
+    ]
+    root = CountMap()
+    with ExitStack() as stack:
+        stack.enter_context(ai.ai_context(user_id="u", context=root))
+        for snapshot in snapshots:
+            assert snapshot is not None
+            run = stack.enter_context(ai.ai_interaction(resume=snapshot))
+        for value in ("first", "changed"):
+            root.value = value
+            root.reads = root.iterations = 0
+            ai.track_action("copied_response", interaction_id=run.id, conversation_id=run.conversation_id)
+            assert root.reads == 1
+            assert root.iterations == 1
+            assert app_context(analytics.events[-1]) == {
+                "value": value,
+                **{f"fill{n}": n for n in range(depth)},
+            }
