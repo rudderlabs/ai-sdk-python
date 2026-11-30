@@ -8,6 +8,8 @@ from typing import Any
 
 from . import _core, _span
 
+_MODEL_ENDS = ("on_llm_end", "on_llm_error")  # these finish their span themselves, once the run is claimed
+
 
 def callback[F: Callable[..., Any]](fn: F) -> F:
     """Branch once so disabled callbacks execute their original implementation."""
@@ -26,11 +28,13 @@ def callback[F: Callable[..., Any]](fn: F) -> F:
         info = self._runs.get(run_id)
         handle = getattr(info, "span", None)
         # Finish before the original callback can end its owned interaction.
-        if not starting:
+        if not starting and name not in _MODEL_ENDS:
             _core.safe_call(finish, handle, info, name, args)
         result = fn(self, *args, **kwargs)
         if starting:
             _core.safe_call(start, self, run_id, name, args, kwargs)
+        elif name in _MODEL_ENDS and handle is not None:  # an end() claimed it first: still active here
+            _core.safe_call(restore, handle, info)
         return result
 
     return cast(F, call)
@@ -69,8 +73,13 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
 
 
 def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> None:
+    close(handle, info, prepare(handle, info, name, args))
+
+
+def prepare(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> str | None:
+    """Set a finishing run's span attributes, before its call event reads the shared capture pass."""
     if handle is None:
-        return
+        return None
     error = _core.error_type_for_exception(args[0]) if name.endswith("_error") else None
     if name == "on_chain_error":
         from .langchain import _is_interrupt
@@ -109,7 +118,28 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
     elif info.interaction.captures_span_content and name.endswith("_end"):
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)
-    _span.finish_integration(handle, error)
+    return error
+
+
+def prepare_model(
+    handle: _span.SpanHandle | None, info: Any, name: str, args: Any, ended_ns: int
+) -> str | None:
+    """Set a model span's final attributes and deactivate it, as its call is recorded before it is sent."""
+    error = prepare(handle, info, name, args)
+    if handle is not None:
+        handle.completed = (error, ended_ns)  # an end() during the record sends it completed, not cancelled
+        restore(handle, info)
+    return error
+
+
+def close(handle: _span.SpanHandle | None, info: Any, error: str | None, ended_ns: int | None = None) -> None:
+    if handle is None:
+        return
+    _span.finish_integration(handle, error, ended_ns)
+    restore(handle, info)
+
+
+def restore(handle: _span.SpanHandle, info: Any) -> None:
     if _span._active.get() is handle:
         # The span active at its start, not its framework parent: a late child's parent closed elsewhere.
         prior = info.prior_active
