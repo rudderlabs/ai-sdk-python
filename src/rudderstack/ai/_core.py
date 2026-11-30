@@ -5622,17 +5622,18 @@ class Interaction:
             pending_tools = []
             overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
             for tool in tools:
-                p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                written = _as_folded_totals(tool) if tool.capped and tool.resolved else tool
+                p = _pending_record(written, _PENDING_TOOL_FIELDS)
                 # result_seen stays: seen without an outcome (a duration-only result) still ends a wait.
                 if not tool.structured_candidate:
                     p.pop("tool_event_emitted", None)
                 # An empty key differs from an agent named later: restore must not fall back to that name.
                 if tool.agent_key == "" and tool.agent_name:
                     p["agent_key"] = ""
-                if isinstance(tool, _ToolGroup):
-                    p.update(_pending_record(tool, _PENDING_GROUP_FIELDS))
-                    if tool.error_types:
-                        p["error_types"] = dict(tool.error_types)
+                if isinstance(written, _ToolGroup):
+                    p.update(_pending_record(written, _PENDING_GROUP_FIELDS))
+                    if written.error_types:
+                        p["error_types"] = dict(written.error_types)
                 if id(tool) in overflow_ids or tool.capped:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:
@@ -6345,6 +6346,17 @@ def _fold_record(group: _ToolGroup, call: _ToolCall) -> None:
         group.measured_count = (group.measured_count or 0) + measured
         group.total_ms = (group.total_ms or 0) + total
         group.max_ms = max(group.max_ms or 0, longest)
+
+
+def _as_folded_totals(call: _ToolCall) -> _ToolGroup:
+    """A settled call kept past the cap, its outcome as the group totals it restores into.
+
+    Readers released before those keys ignore them, as they ignored that outcome.
+    """
+    group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
+    group.error = group.error_type = group.duration_ms = None
+    _fold_record(group, call)
+    return group
 
 
 def _valid_counts(value: Any) -> bool:

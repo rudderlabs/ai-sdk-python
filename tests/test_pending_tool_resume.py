@@ -957,12 +957,14 @@ def test_writes_a_folded_group_with_its_outcome_totals_into_the_snapshot(analyti
     snapshot = portable(i.pause())
     kept, group = [p for p in snapshot["pending_tools"] if p.get("overflow")]
     assert kept["tool_call_id"] == "c"
-    assert {k: kept[k] for k in ("error", "error_type", "duration_ms", "settled")} == {
-        "error": True,
-        "error_type": "denied",
-        "duration_ms": 200,
+    # Settled, it restores into its folded group, so its outcome is written as that group's totals.
+    assert {k: kept[k] for k in ("error_count", "error_types", "total_duration_ms", "settled")} == {
+        "error_count": 1,
+        "error_types": {"denied": 1},
+        "total_duration_ms": 200,
         "settled": True,
     }
+    assert not {"error", "error_type", "duration_ms"} & kept.keys()
     assert {k: group.get(k) for k in ("tool_name", "call_count", "error_count", "measured_count")} == {
         "tool_name": "lookup",
         "call_count": 1,
@@ -1168,5 +1170,50 @@ def test_a_new_snapshot_restores_its_group_outcomes_and_routes_no_ids(analytics,
             "duration_ms": 600,
             "max_duration_ms": 300,
             "measured_count": 3,
+        }
+    ]
+
+
+def test_writes_a_settled_tool_kept_past_the_cap_as_group_totals_that_0_16_0_ignores(analytics, monkeypatch):
+    configure(limits={"max_calls_per_interaction": 1}, tool_breakdown=True, on_error=lambda error, info: None)
+    i = start_interaction(user_id="u")
+    call(i)
+
+    def late():  # recorded while the paused response is delivered, so the snapshot carries them
+        tool(i, "x", "lookup")
+        tool(i, "y", "lookup")  # no outcome when recorded: kept past the cap, as a pause may wait on it
+        i.record_tool_result("y", error=True, duration_ms=100)
+
+    on_first_paused_response(monkeypatch, i, late)
+    snapshot = portable(i.pause())
+    (kept,) = [p for p in snapshot["pending_tools"] if p["tool_call_id"] == "y"]
+    totals = ("error_count", "error_types", "measured_count", "total_duration_ms", "max_duration_ms")
+    assert {k: kept[k] for k in ("overflow", "settled", *totals)} == {
+        "overflow": True,
+        "settled": True,
+        "error_count": 1,
+        "error_types": {"api_error": 1},
+        "measured_count": 1,
+        "total_duration_ms": 100,
+        "max_duration_ms": 100,
+    }
+    assert not {"error", "error_type", "duration_ms"} & kept.keys()
+    # 0.16.0 reads no outcome for it, as none was written before; it never adds it to later folded calls.
+    (old,) = [t for t in restore_tools_as_0_16_0(snapshot["pending_tools"]) if t.call_id == "y"]
+    assert (old.error, old.error_type, old.duration_ms) == (None, None, None)
+    restored = start_interaction(resume=snapshot)
+    for t in ("z", "w"):
+        tool(restored, t, "lookup")
+        restored.record_tool_result(t, error=False)
+    restored.end()
+    assert segments(analytics)[-1]["tool_breakdown"] == [
+        {
+            "tool_name": "lookup",
+            "call_count": 4,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+            "duration_ms": 100,
+            "max_duration_ms": 100,
+            "measured_count": 1,
         }
     ]

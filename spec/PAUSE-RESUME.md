@@ -65,7 +65,7 @@ Per-call content follows the binary sanitization rules in `fixtures/FIXTURE-FORM
 
 - A pending call's content is fitted to the event's properties budget, not the whole message: when the message context is large, the event can send less content than the snapshot holds (at most that budget).
 - A tool call reported again after a pause still counts again when it has no ID to match: a repeat without a tool-call ID (a tool span without a provider ID), or a call folded past `maxCallsPerInteraction` in its segment, whose ID routes later outcomes only within that segment. A segment with more tool calls than that limit is remembered by its newest IDs only.
-- An outcome reported for a tool call folded past `maxCallsPerInteraction` is not counted when the call's ID is no longer among the newest that many folded IDs of its segment, or when the call was folded while the paused response was delivered and the run was then restored from JSON (an in-process resume counts it).
+- A tool call folded past `maxCallsPerInteraction` is no longer routed by its ID once that ID falls out of the newest that many folded IDs of its segment, or, after a JSON restore, when it was recorded past the limit while the paused response was delivered (an in-process resume keeps routing it). Its later outcome is then not counted, and a repeat record of it counts the call again.
 
 - Go and Python only: when a cancelled wrapper call restored from a snapshot carries explicit credits and its span twin later reports different explicit credits, Go and Python keep the wrapper's credits; Node takes the twin's.
 - Corrupt snapshots: a folded group's outcome totals are restored as written, without checking them against each other or against its `call_count`.
