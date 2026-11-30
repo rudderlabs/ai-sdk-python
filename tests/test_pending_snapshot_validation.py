@@ -138,3 +138,15 @@ def test_group_error_types_restore_as_known_categories(analytics):
             "error_types": {"api_error": 2, "denied": 1},
         }
     ]
+
+
+def test_error_types_on_a_pending_call_record_is_ignored_as_released_readers_do(analytics):
+    interaction = start_interaction(user_id="u")
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    snapshot["pending_calls"] = [
+        {"provider": "openai", "model": "gpt-4o", "call_count": 1, "input_tokens": 10, "error_types": None}
+    ]
+    restored = start_interaction(resume=snapshot)
+    assert restored.id == interaction.id
+    restored.end()
+    assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1

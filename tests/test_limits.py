@@ -313,3 +313,26 @@ def test_a_replayed_folded_span_counts_once_and_leaves_a_pending_call_waiting(an
             "measured_count": 1,
         }
     ]
+
+
+def test_a_past_cap_failure_counts_once_when_its_category_reports_the_call_again(analytics, errors):
+    configure(limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False, tool_breakdown=True)
+    for tool_call_id in ("t1", "t2", "t3"):
+        interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=["a"])
+    interaction.record_tool_result("t1", error=False)
+
+    class Reentrant(str):
+        reentered = False
+
+        def __hash__(self) -> int:
+            if not Reentrant.reentered:
+                Reentrant.reentered = True
+                interaction.record_tool_result("t3", error=True, error_type="timeout")
+            return str.__hash__(self)
+
+    interaction.record_tool_result("t3", error=True, error_type=Reentrant("denied"))
+    interaction.end()
+    assert response(analytics)["tool_breakdown"] == [
+        {"tool_name": "a", "call_count": 3, "error_count": 1, "error_types": {"denied": 1}}
+    ]

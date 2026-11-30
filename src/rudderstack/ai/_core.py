@@ -2138,7 +2138,7 @@ def _pending_snapshot_valid(
                 return False
         if "span_source" in p and not valid_span_source(p["span_source"]):
             return False
-        if "error_types" in p and not _valid_counts(p["error_types"]):
+        if fields is _PENDING_TOOL_FIELDS and "error_types" in p and not _valid_counts(p["error_types"]):
             return False
         if any(key in p and not isinstance(p[key], bool) for key in flags):
             return False
@@ -6303,15 +6303,17 @@ def _fold_outcome(
     """Add a folded call's outcome to its group once, by the rules of :func:`_merge_tool_outcome`."""
     group = call.group
     if error is not None:
+        before = call.error
+        # Marked before the category is read, as _merge_tool_outcome does: a report it triggers sees it.
+        call.error = before is True or error
         if group.error_count is None:
             group.error_count = 0
-        if error and call.error is not True:
+        if error and before is not True:
             category = error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
             group.error_count += 1
             if group.error_types is None:
                 group.error_types = {}
             group.error_types[category] = group.error_types.get(category, 0) + 1
-        call.error = call.error is True or error
     if not call.measured and duration_ms is not None and math.isfinite(duration_ms) and duration_ms >= 0:
         call.measured = True
         group.measured_count = (group.measured_count or 0) + 1
