@@ -412,11 +412,8 @@ class _OpenModelCall:
 
     def finish_cancelled(self) -> None:
         info = self.handler._detach(self.run_id)
-        if info is not None:
-            try:
-                info.interaction.record_call(**_call_fields(info), error_type="cancelled")
-            finally:
-                self.reported.set()
+        if info is not None:  # claimed by this thread, which never waits for it
+            info.interaction.record_call(**_call_fields(info), error_type="cancelled")
 
     def wait_for_finish(self, timeout: float) -> None:
         """Wait up to ``timeout`` s for another thread's in-flight report (re-entry never waits)."""
@@ -658,8 +655,10 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 info.parent_tool = parent.tool_name or parent.parent_tool
             elif finished is not None:
                 info.parent_tool = finished.parent_tool
-            self._runs[run_id] = info
-            return info
+            evicted = self._runs.set_silent(run_id, info)
+        # Unlocked: its on_error hook may end an interaction, whose open calls take the lock to detach.
+        self._runs.report_eviction(evicted)
+        return info
 
     def _sweep(self) -> None:
         """End owned interactions untouched for :data:`STALE_S`; abandoned streams receive no callback."""

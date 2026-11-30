@@ -81,6 +81,7 @@ def test_a_report_before_end_counts_the_handlers_call(analytics, outcome):
 @pytest.mark.parametrize("lifecycle", ["end", "pause"])
 @pytest.mark.parametrize("outcome", ["end", "error"])
 def test_end_or_pause_waits_for_another_threads_report(analytics, monkeypatch, outcome, lifecycle):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)  # the report's end, not the cap, frees it
     handler = RudderStackCallbackHandler()
     interaction = start_interaction(user_id="u", emit_prompt=False)
     run_id = started_call(handler, interaction)
@@ -217,3 +218,36 @@ def test_an_interrupted_report_does_not_hold_end(analytics, monkeypatch, outcome
     ender.start()
     ender.join(2)  # the interrupted report settled, so end() has nothing to wait for
     assert not ender.is_alive()
+
+
+def test_a_runs_limit_hook_can_end_the_interaction_during_a_report(analytics, monkeypatch):
+    """The handler reports evicting its oldest run outside its lock, so the hook may end the interaction."""
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    reporting, release, hooked = threading.Event(), threading.Event(), threading.Event()
+    hold_reports(monkeypatch, interaction, reporting, release)
+    reporter = threading.Thread(target=report, args=(handler, run_id, "end"))
+    reporter.start()
+    assert reporting.wait(10)
+
+    def on_error(error, info):
+        if info.get("where") == "langchain.runs":
+            hooked.set()
+            interaction.end()
+
+    configure(on_error=on_error, limits={"max_map_entries": 2})
+
+    def attach():
+        with interaction.activate():
+            for _ in range(3):
+                handler.on_chain_start({}, {}, run_id=uuid4())
+
+    attacher = threading.Thread(target=attach, daemon=True)  # daemon: a regression deadlocks it for good
+    attacher.start()
+    assert hooked.wait(10)
+    release.set()
+    attacher.join(2)
+    assert not attacher.is_alive()
+    reporter.join(10)
+    assert_reported(analytics, "end")
