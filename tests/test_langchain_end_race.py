@@ -385,3 +385,24 @@ def test_the_span_ends_when_the_call_ends_not_after_its_record(analytics, monkey
         if e["properties"]["span_name"].startswith("chat")
     )
     assert span["duration_ms"] < 300
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_the_chat_span_is_inactive_while_its_call_is_recorded(analytics, monkeypatch, outcome):
+    """Work the call event's delivery starts (a provider call, a chain) never runs inside the chat span."""
+
+    def scenario():
+        handler = RudderStackCallbackHandler()
+        interaction = start_interaction(user_id="u", emit_prompt=False)
+        run_id = started_call(handler, interaction, spans=True)
+        record_call, active = interaction.record_call, []
+
+        def recorded(**call):
+            active.append(_span._active.get())
+            return record_call(**call)
+
+        monkeypatch.setattr(interaction, "record_call", recorded)
+        report(handler, run_id, outcome)
+        return active
+
+    assert contextvars.copy_context().run(scenario) == [None]

@@ -99,7 +99,7 @@ from ._core import (
 from ._intercept import get, parse_arguments
 from ._langchain_spans import callback as span_callback
 from ._langchain_spans import close as close_span
-from ._langchain_spans import prepare as prepare_span
+from ._langchain_spans import prepare_model as prepare_span
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
 from ._span import SpanHandle
