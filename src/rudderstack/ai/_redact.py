@@ -366,8 +366,17 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "us_ssn_trailing_hyphen": ("-",),
 }
 _SCANNERS = [
-    (rule, _replace(rule), _REQUIRED.get(rule.name, ()), _MIN_DIGITS.get(rule.name, 0)) for rule in RULES
+    (
+        rule,
+        _replace(rule),
+        _REQUIRED.get(rule.name, ()),
+        _MIN_DIGITS.get(rule.name, 0),
+        _CHECKS[rule.check] if rule.check else None,
+        TOKENS[rule.token],
+    )
+    for rule in RULES
 ]
+_SUBS = [(rule.pattern.sub, replace) for rule, replace, *_ in _SCANNERS]
 
 
 _SHORT = 64
@@ -426,15 +435,14 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
     resolved = False
     short = len(cur) < _SHORT
     digits = 0 if short else sum(map(cur.count, "0123456789"))
-    for rule, _, needs, minimum in _SCANNERS:
+    for rule, _, needs, minimum, check, token in _SCANNERS:
         if not short and (digits < minimum or (needs and not any(n in cur for n in needs))):
             continue
         cuts: list[tuple[int, int, str]] = []
-        check = _CHECKS[rule.check] if rule.check else None
         for m in rule.pattern.finditer(cur) if short else _matches(rule, cur):
             kept = len(m[1]) if rule.keep_group else 0
             if check is None or check(m[0][kept:]):
-                cuts.append((m.start() + kept, m.end(), TOKENS[rule.token]))
+                cuts.append((m.start() + kept, m.end(), token))
         if not cuts:
             continue
         if origin is not None and not resolved:
@@ -484,12 +492,12 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
 
 def _engine(text: str) -> str:
     if len(text) < _SHORT:
-        for rule, replace, _, _ in _SCANNERS:
-            text = rule.pattern.sub(replace, text)
+        for sub, replace in _SUBS:
+            text = sub(replace, text)
         return text
     # Replacement tokens add no digits, so the initial count remains a safe upper bound for every rule.
     digits = sum(map(text.count, "0123456789"))
-    for rule, replace, needs, minimum in _SCANNERS:
+    for rule, replace, needs, minimum, _, _ in _SCANNERS:
         if digits < minimum or (needs and not any(n in text for n in needs)):
             continue
         pieces: list[str] = []

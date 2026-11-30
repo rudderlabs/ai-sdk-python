@@ -2,7 +2,7 @@
 
 The SDK runs in your process alongside model calls and MCP requests. It adds tenths of a
 millisecond to a model call lasting hundreds of milliseconds to seconds, well under 1%.
-Content capture adds about a millisecond per interaction.
+Content capture adds a few milliseconds per interaction.
 
 - [Overhead](#overhead)
 - [How it is measured](#how-it-is-measured)

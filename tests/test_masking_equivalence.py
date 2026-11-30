@@ -75,6 +75,13 @@ POSITIVE_EXAMPLES = [
     ("phone-five-five", "12345-67890"),
     ("phone-five-six", "12345 678901"),
     ("phone-twelve-digits", "(1234) 5678-9012"),
+    ("phone-parenthesized-hyphen", "(415)-555-0100"),
+    ("phone-dotted", "123.1234.1234"),
+    ("phone-dot-then-hyphen", "12.1234-1234"),
+    ("phone-five-six-dotted", "11234.123456"),
+    ("phone-plus-dotted-parenthesized", "+12.(1234).12345"),
+    ("email-local-lowest", "\u00c0@x.co"),
+    ("email-local-highest", "\ud7ff@x.co"),
 ]
 KEYWORDS = [
     "apikey",
