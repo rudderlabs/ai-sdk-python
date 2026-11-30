@@ -159,3 +159,61 @@ def test_end_stops_waiting_for_a_stuck_report_after_the_cap(analytics, monkeypat
         reporter.join(10)
         ender.join(10)
     assert not reporter.is_alive()
+
+
+def test_end_waits_without_the_handler_lock(analytics, monkeypatch):
+    """A hook running under the handler's lock (its runs-limit on_error) can wait for end()."""
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    open_call = handler._runs[run_id].open_call
+    reporting, release, waiting, locked = (threading.Event() for _ in range(4))
+    hold_reports(monkeypatch, interaction, reporting, release)
+    finish_cancelled = open_call.finish_cancelled
+
+    def reached():
+        finish_cancelled()
+        waiting.set()
+        locked.wait(10)  # the hook below now holds the handler's lock
+
+    monkeypatch.setattr(open_call, "finish_cancelled", reached)
+    reporter = threading.Thread(target=report, args=(handler, run_id, "end"))
+    reporter.start()
+    assert reporting.wait(10)
+    ender = threading.Thread(target=interaction.end)
+    ender.start()
+    assert waiting.wait(10)
+    with handler._lock:
+        locked.set()
+        release.set()
+        ender.join(2)
+        assert not ender.is_alive()
+    reporter.join(10)
+    assert_reported(analytics, "end")
+
+
+class Interrupting(Exception):
+    @property
+    def status_code(self):
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_an_interrupted_report_does_not_hold_end(analytics, monkeypatch, outcome):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    if outcome == "end":
+        monkeypatch.setattr(
+            interaction, "record_call", lambda **call: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        interrupted = lambda: report(handler, run_id, "end")  # noqa: E731
+    else:
+        interrupted = lambda: handler.on_llm_error(Interrupting("x"), run_id=run_id)  # noqa: E731
+    with pytest.raises(KeyboardInterrupt):
+        interrupted()
+    ender = threading.Thread(target=interaction.end)
+    ender.start()
+    ender.join(2)  # the interrupted report settled, so end() has nothing to wait for
+    assert not ender.is_alive()

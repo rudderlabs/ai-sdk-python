@@ -420,8 +420,9 @@ class _OpenModelCall:
 
     def wait_for_finish(self, timeout: float) -> None:
         """Wait up to ``timeout`` s for another thread's in-flight report (re-entry never waits)."""
-        with self.handler._lock:
-            reporter = self.reporter
+        # No handler lock: a hook holding it may wait for this end(). finish_cancelled() already took
+        # it on this thread, after any detach that set the reporter.
+        reporter = self.reporter
         if reporter is not None and reporter != threading.get_ident():
             self.reported.wait(timeout)
 
@@ -913,8 +914,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None:
             return
-        kind = error_type_for_exception(error)
         try:
+            kind = error_type_for_exception(error)
             # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
             if not safe_call(_already_recorded, error):
                 mark_recorded(error)
