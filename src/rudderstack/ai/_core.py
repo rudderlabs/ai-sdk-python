@@ -6310,7 +6310,11 @@ def _fold_outcome(
         if group.error_count is None:
             group.error_count = 0
         if error and before is not True:
-            category = error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
+            try:
+                category = error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
+            except BaseException:
+                call.error = before  # nothing was counted: a later report of this failure still counts it
+                raise
             group.error_count += 1
             if group.error_types is None:
                 group.error_types = {}

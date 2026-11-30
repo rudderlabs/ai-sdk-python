@@ -336,3 +336,22 @@ def test_a_past_cap_failure_counts_once_when_its_category_reports_the_call_again
     assert response(analytics)["tool_breakdown"] == [
         {"tool_name": "a", "call_count": 3, "error_count": 1, "error_types": {"denied": 1}}
     ]
+
+
+def test_a_past_cap_failure_reported_again_after_its_category_raised_counts_once(analytics, errors):
+    configure(limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False, tool_breakdown=True)
+    for tool_call_id in ("t1", "t2", "t3"):
+        interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=["a"])
+    interaction.record_tool_result("t1", error=False)
+
+    class Raising(str):
+        def __hash__(self) -> int:
+            raise RuntimeError("boom")
+
+    interaction.record_tool_result("t3", error=True, error_type=Raising("denied"))
+    interaction.record_tool_result("t3", error=True, error_type="denied")
+    interaction.end()
+    assert response(analytics)["tool_breakdown"] == [
+        {"tool_name": "a", "call_count": 3, "error_count": 1, "error_types": {"denied": 1}}
+    ]
