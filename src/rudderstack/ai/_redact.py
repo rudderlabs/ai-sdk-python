@@ -284,10 +284,9 @@ class _Fwd:
 class _Before:
     """Every match starts with this run before an anchor; its lookbehind forbids starts inside the run."""
 
-    def __init__(self, anchor: str, run: str, lo: int, hi: int | None = None) -> None:
+    def __init__(self, anchor: str, run: str, hi: int | None = None) -> None:
         self.anchor = re.compile(anchor).search
         self.run = re.compile(f"{run}*" if hi is None else f"{run}{{0,{hi + 1}}}").match
-        self.lo, self.hi = lo, hi
 
     def bind(self) -> Callable[[str, int], int]:
         """Give one scan a lazy reversed view, without retaining input on the shared starter."""
@@ -305,7 +304,8 @@ class _Before:
                 assert run is not None
                 k = run.end() - (n - a)
                 s = a - k
-                if s >= pos and k >= self.lo and (self.hi is None or k <= self.hi):
+                # Any run length is returned: the pattern rejects a bad one and the retry limit counts it.
+                if s >= pos:
                     return s
                 q = a + 1
             return -1
@@ -324,14 +324,14 @@ _STARTS: dict[str, _Lit | _Fwd | _Before] = {
     "slack_token": _Lit("xox"),
     "github_token": _Fwd(r"gh[pousr]_"),
     "aws_access_key": _Lit("IA", 2),
-    "url_password": _Before("://", "[A-Za-z0-9+.-]", 1),
+    "url_password": _Before("://", "[A-Za-z0-9+.-]"),
     "key_value_secret": _Fwd(
         r"[ACPSTacpst](?<![A-Za-z0-9_-][ACPSTacpst])"
         r"(?:[Pp][Ii]|[Cc][Cc]|[Uu][Tt]|[Ll][Ii]|[Ee][Cc]|[Oo][Kk]|[Aa][Ss]|[Ww][Dd])"
     ),
-    "email": _Before("@", r"[A-Za-z0-9._%+\u00C0-\uD7FF-]", 1),
+    "email": _Before("@", r"[A-Za-z0-9._%+\u00C0-\uD7FF-]"),
     "ipv4": _Fwd(r"[0-9](?<![A-Za-z0-9.][0-9])[0-9]{0,2}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]"),
-    "ipv6": _Before(":[0-9A-Fa-f]{0,4}:", "[0-9A-Fa-f]", 0, 4),
+    "ipv6": _Before(":[0-9A-Fa-f]{0,4}:", "[0-9A-Fa-f]", 4),
     "iban": _Fwd(r"[0-9](?<=(?<![A-Za-z0-9])[A-Z]{2}[0-9])[0-9]", 2),
     "us_ssn": _Fwd(r"[0-9](?<![0-9-][0-9])[0-9]{2}-[0-9]{2}-[0-9]{4}"),
     "card": _Fwd(r"[0-9](?<![0-9][0-9])(?:[ -]?[0-9]){12}"),
@@ -368,6 +368,10 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
 _SCANNERS = [
     (rule, _replace(rule), _REQUIRED.get(rule.name, ()), _MIN_DIGITS.get(rule.name, 0)) for rule in RULES
 ]
+
+
+_SHORT = 20
+"""Texts shorter than this are scanned whole by every rule, which costs less there than finding starts."""
 
 
 def _failed_limit(text: str) -> int:
@@ -420,13 +424,14 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
     toks: list[_Token] = []
     src: Callable[[int], int] | None = None
     resolved = False
-    digits = sum(map(cur.count, "0123456789"))
+    short = len(cur) < _SHORT
+    digits = 0 if short else sum(map(cur.count, "0123456789"))
     for rule, _, needs, minimum in _SCANNERS:
-        if digits < minimum or (needs and not any(n in cur for n in needs)):
+        if not short and (digits < minimum or (needs and not any(n in cur for n in needs))):
             continue
         cuts: list[tuple[int, int, str]] = []
         check = _CHECKS[rule.check] if rule.check else None
-        for m in _matches(rule, cur):
+        for m in rule.pattern.finditer(cur) if short else _matches(rule, cur):
             kept = len(m[1]) if rule.keep_group else 0
             if check is None or check(m[0][kept:]):
                 cuts.append((m.start() + kept, m.end(), TOKENS[rule.token]))
@@ -478,6 +483,10 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
 
 
 def _engine(text: str) -> str:
+    if len(text) < _SHORT:
+        for rule, replace, _, _ in _SCANNERS:
+            text = rule.pattern.sub(replace, text)
+        return text
     # Replacement tokens add no digits, so the initial count remains a safe upper bound for every rule.
     digits = sum(map(text.count, "0123456789"))
     for rule, replace, needs, minimum in _SCANNERS:

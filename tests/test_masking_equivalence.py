@@ -140,3 +140,18 @@ def test_low_retry_limit_falls_back_without_changing_output(monkeypatch: pytest.
     pattern.finditer.assert_called_once_with(text, 1)
     for text in chain(FIXTURE_TEXTS, islice(_generated(), 5_000)):
         _equivalent(text)
+
+
+def test_rejected_anchors_count_toward_the_retry_limit(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(redact, "_failed_limit", lambda _: 3)
+    rule = next(rule for rule in redact.RULES if rule.name == "email")
+    pattern = Mock(wraps=rule.pattern)
+    text = "@" * 100
+    assert list(redact._matches(replace(rule, pattern=pattern), text)) == []
+    assert pattern.match.call_count == 3
+    pattern.finditer.assert_called_once_with(text, 3)
+
+
+def test_short_and_long_texts_are_both_covered():
+    lengths = [len(text) for text in chain(FIXTURE_TEXTS, islice(_generated(), 5_000))]
+    assert min(lengths) < redact._SHORT <= max(lengths)
