@@ -2178,6 +2178,59 @@ async def test_tracked_run_keeps_the_models_retry_advice_and_run_end_cleanup(
     assert (model.advised, model.cleaned) == (1, 1)
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_tracked_run_keeps_the_models_request_settings(analytics: Recorder, streamed: bool) -> None:
+    from agents import ModelProvider, ModelSettings, Runner
+
+    class Tuned(ScriptedModel):
+        """Sets its own defaults and request settings (Model hooks since openai-agents 0.25)."""
+
+        def __init__(self) -> None:
+            super().__init__(message("r1"))
+            self.sent: list[Any] = []
+
+        def get_default_model_settings(self) -> Any:
+            return ModelSettings(verbosity="high")
+
+        def _get_request_settings(self, settings: Any, **_kwargs: Any) -> Any:
+            return settings.resolve(ModelSettings(top_p=0.5))
+
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            self.sent.append(kwargs.get("model_settings", args[2] if len(args) > 2 else None))
+            return await super().get_response(*args, **kwargs)
+
+    class Provider(ModelProvider):
+        def __init__(self, model: Tuned) -> None:
+            self.model = model
+
+        def get_model(self, model_name: str | None) -> Model:
+            return self.model
+
+    async def sent(tracked: bool) -> Any:
+        model = Tuned()
+        agent = Agent(name="worker", model="custom/tuned")
+        config = RunConfig(model_provider=Provider(model))
+        if tracked and streamed:
+            async for _ in tracked_run_streamed(
+                agent, "hello", run_config=config, tracking=TRACKING
+            ).stream_events():
+                pass
+        elif tracked:
+            await tracked_run(agent, "hello", run_config=config, tracking=TRACKING)
+        elif streamed:
+            async for _ in Runner.run_streamed(agent, "hello", run_config=config).stream_events():
+                pass
+        else:
+            await Runner.run(agent, "hello", run_config=config)
+        (settings,) = model.sent
+        return settings
+
+    plain = await sent(tracked=False)
+    assert await sent(tracked=True) == plain
+    if hasattr(Model, "_get_request_settings"):
+        assert (plain.verbosity, plain.top_p) == ("high", 0.5)
+
+
 @pytest.mark.parametrize("sensitive", [True, False])
 async def test_streamed_nested_run_keeps_its_model_and_id_without_sensitive_trace_data(
     analytics: Recorder, server: Any, sensitive: bool

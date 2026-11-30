@@ -285,7 +285,7 @@ Python starts the run only on the first read, so a stream closed before its firs
 
 ## OpenAI Agents SDK
 
-`tracked_run(agent, input, *, tracking=None, **run_kwargs)` runs `Runner.run` (`tracked_run_sync`: `Runner.run_sync`; `tracked_run_streamed`: `Runner.run_streamed`) and reports the whole run, across handoffs, as one interaction; inside `ai_interaction` (or with `tracking["interaction"]`) it reports into that one instead. `run_kwargs` go to the Runner unchanged and your `hooks` still run. `tracking` takes the interaction fields plus `analytics` and `provider` (label for every call, default `openai`); `prompt_text` defaults to a string `input`, `classify` to `False`. If tracking cannot start, the run goes untracked with a warning. Also exported: `register_openai_agents_tracing()` (idempotent; returns the process-wide `RudderStackAgentsTraceProcessor`), `RudderStackRunHooks`, `rudderstack_mcp_tool_meta`. Extra: `openai-agents>=0.8.4,<0.25`.
+`tracked_run(agent, input, *, tracking=None, **run_kwargs)` runs `Runner.run` (`tracked_run_sync`: `Runner.run_sync`; `tracked_run_streamed`: `Runner.run_streamed`) and reports the whole run, across handoffs, as one interaction; inside `ai_interaction` (or with `tracking["interaction"]`) it reports into that one instead. `run_kwargs` go to the Runner unchanged and your `hooks` still run. `tracking` takes the interaction fields plus `analytics` and `provider` (label for every call, default `openai`); `prompt_text` defaults to a string `input`, `classify` to `False`. If tracking cannot start, the run goes untracked with a warning. Also exported: `register_openai_agents_tracing()` (idempotent; returns the process-wide `RudderStackAgentsTraceProcessor`), `RudderStackRunHooks`, `rudderstack_mcp_tool_meta`. Extra: `openai-agents>=0.8.4,<0.27`.
 
 | Name | Signature |
 | --- | --- |
@@ -422,7 +422,7 @@ LangGraph and Deep Agents are covered through LangChain.
 | `google-genai` | `>=2.0.0,<3` | 2.0.0 and latest |
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
-| `openai-agents` | `>=0.8.4,<0.25` | 0.8.4 and latest |
+| `openai-agents` | `>=0.8.4,<0.27` | 0.8.4 and latest |
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
 | `crewai` | `>=1.15.39,<2` | 1.15.39, native Anthropic and the real event bus |
 | `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |

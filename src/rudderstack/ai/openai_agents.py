@@ -676,12 +676,18 @@ class _ObservedModel(Model):
     def __getattr__(self, name: str) -> Any:
         return getattr(self.delegate, name)
 
-    # Model's defaults would shadow ``__getattr__``: retry advice and run-end cleanup are the model's.
+    # Model's defaults would shadow ``__getattr__``: retry advice, cleanup and settings are the model's.
     def get_retry_advice(self, request: Any) -> Any:
         return self.delegate.get_retry_advice(request)
 
     async def _cleanup_on_run_end(self, owner: object) -> None:
         await self.delegate._cleanup_on_run_end(owner)
+
+    def get_default_model_settings(self) -> Any:
+        return self.delegate.get_default_model_settings()
+
+    def _get_request_settings(self, *args: Any, **kwargs: Any) -> Any:
+        return self.delegate._get_request_settings(*args, **kwargs)
 
     async def get_response(self, *args: Any, **kwargs: Any) -> Any:
         token = _legacy_model_owner.set(_run_state(running_interaction()))
