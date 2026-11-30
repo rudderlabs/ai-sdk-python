@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -68,3 +69,37 @@ def test_filtered_values_are_never_walked(analytics: Any, slot: str, key: str, c
     assert sent["keep"] == "x"
     assert "self" not in sent  # The original app map, before filtering, is the walk's root.
     assert key not in sent or isinstance(sent[key], str)
+
+
+def app_context(event: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in event["context"].items() if k not in ("library", "wrapperLibrary")}
+
+
+@pytest.mark.parametrize("only_session", [False, True])
+@pytest.mark.parametrize("source", ["stored", "live"])
+def test_cut_session_keeps_cookie_hidden(analytics: Any, only_session: bool, source: str) -> None:
+    cookies = {"rl_session": '{"id":1760342400123}'}
+    original = ai.start_interaction(user_id="u", emit_prompt=False, cookies=cookies)
+    snapshot = original.pause()
+    assert snapshot is not None
+    expected = {} if only_session else {"keep": "x"}
+    context = dict(expected)
+    context["sessionId"] = context
+    if source == "stored":
+        snapshot["context"] = context
+    start = len(analytics.events)
+    restored = ai.start_interaction(resume=snapshot, context=context if source == "live" else None)
+    assert restored.id == original.id
+    again = restored.pause()
+    assert again is not None
+    assert again.get("context", {}) == expected
+    assert "session_id" not in again
+    later = ai.start_interaction(resume=json.loads(json.dumps(again)), cookies=cookies)
+    assert later.id == original.id
+    final = later.pause()
+    assert final is not None
+    assert final.get("context", {}) == expected
+    assert "session_id" not in final
+    events = analytics.events[start:]
+    assert events
+    assert all(app_context(event) == expected for event in events)

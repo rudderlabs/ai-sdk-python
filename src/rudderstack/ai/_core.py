@@ -2915,6 +2915,9 @@ class Interaction:
                         else kept
                     )
                 session = snapshot.get("session_id")
+                # A cut app session still shadows the saved cookie, even when no context keys survive.
+                if stored is not None and "sessionId" in stored and "sessionId" not in kept:
+                    session = None
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
             if snapshot is not None:
