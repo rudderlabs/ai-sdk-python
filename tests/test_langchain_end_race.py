@@ -485,3 +485,26 @@ def test_a_streamed_calls_delivery_reentering_end_sends_the_chat_span_as_it_fini
     call = analytics.one("ai_llm_response_received")["properties"]
     assert (call["input_tokens"], call.get("error_type")) == (100, None if outcome == "end" else "timeout")
     assert_chat_span(analytics, sent, outcome)
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_a_finished_chat_span_takes_no_new_work_while_its_call_is_recorded(analytics, monkeypatch, outcome):
+    """A context copied during the model call holds its span; work started there once done stays apart."""
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction, spans=True)
+    chat = handler._runs[run_id].span
+    copied = contextvars.copy_context()  # e.g. a worker started during the model call
+    record_call, started = interaction.record_call, []
+
+    def recorded(**call):
+        started.append(
+            copied.run(lambda: (_span.begin_wrapper(interaction, time.time_ns()), _span.active_parent()))
+        )
+        return record_call(**call)
+
+    monkeypatch.setattr(interaction, "record_call", recorded)
+    report(handler, run_id, outcome)
+    ((provider_call, parent),) = started
+    assert provider_call.integration_span is None and provider_call.span_id != chat.span_id
+    assert parent is not chat

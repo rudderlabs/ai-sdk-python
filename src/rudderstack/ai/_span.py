@@ -178,6 +178,11 @@ class SpanHandle:
     """The message core admitted before suppression; an oversized completion sheds around it."""
 
     @property
+    def done(self) -> bool:
+        """Ended, or framework work whose outcome is set and only waits to be sent: nothing joins it."""
+        return self.ended or self.completed is not None
+
+    @property
     def completion_idle(self) -> threading.Event:
         """Allocate completion coordination when used; disabled spans never need it."""
         with self.completion_lock:
@@ -476,7 +481,7 @@ def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle 
 def _is_integration_chat(handle: SpanHandle) -> bool:
     attributes = handle.attributes or {}
     return (
-        not handle.ended
+        not handle.done
         and attributes.get("rudderstack.span_source") == "integration"
         and attributes.get("gen_ai.operation.name") == "chat"
     )
@@ -1090,9 +1095,7 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
 def active_parent(interaction: Any = None) -> SpanHandle | None:
     """Nearest unfinished SDK span belonging to this interaction."""
     active = _active.get()
-    while active is not None and (
-        active.ended or (active.integration_span and active.integration_span.ended)
-    ):
+    while active is not None and (active.done or (active.integration_span and active.integration_span.done)):
         active = active.parent
     if active is not None and (interaction is None or active.interaction is interaction):
         return active
@@ -1108,7 +1111,7 @@ def integration_parent(interaction: Any = None) -> SpanHandle | None:
         try:
             for resolve in tuple(_integration_resolvers):
                 ctx: SpanHandle | None = safe_call(resolve)
-                if ctx and not ctx.ended and (interaction is None or ctx.interaction is interaction):
+                if ctx and not ctx.done and (interaction is None or ctx.interaction is interaction):
                     return ctx
         finally:
             _resolving.reset(token)
@@ -1117,7 +1120,7 @@ def integration_parent(interaction: Any = None) -> SpanHandle | None:
         active = active.integration_span
     if (
         active
-        and not active.ended
+        and not active.done
         and (active.attributes or {}).get("rudderstack.span_source") == "integration"
         and (interaction is None or active.interaction is interaction)
     ):
