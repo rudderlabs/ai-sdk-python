@@ -1,5 +1,6 @@
 """end() and pause() wait for a LangChain model call that another thread is still reporting."""
 
+import contextvars
 import threading
 import time
 from uuid import uuid4
@@ -336,3 +337,51 @@ def test_span_delivery_reentering_end_keeps_the_call(analytics, monkeypatch, out
     reporter.join(2)
     assert not reporter.is_alive()
     assert_reported(analytics, outcome)
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_a_call_end_claims_first_still_restores_the_active_span(analytics, monkeypatch, outcome):
+    """The span active before the model call is active again even when end() claimed the call."""
+
+    def scenario():
+        handler = RudderStackCallbackHandler()
+        interaction = start_interaction(user_id="u", emit_prompt=False)
+        run_id = started_call(handler, interaction, spans=True)
+        assert _span._active.get() is handler._runs[run_id].span
+        detach, armed = handler._detach, [True]
+
+        def claimed_first(run_id):
+            if armed:  # the callback has started; another thread's end() claims the call now
+                armed.clear()
+                ender = threading.Thread(target=interaction.end)
+                ender.start()
+                ender.join(10)
+            return detach(run_id)
+
+        monkeypatch.setattr(handler, "_detach", claimed_first)
+        report(handler, run_id, outcome)
+        return _span._active.get()
+
+    assert contextvars.copy_context().run(scenario) is None
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_the_span_ends_when_the_call_ends_not_after_its_record(analytics, monkeypatch, outcome):
+    """Sent after the call is recorded, the chat span still ends when the callback came in."""
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction, spans=True)
+    record_call = interaction.record_call
+
+    def slow(**call):
+        time.sleep(0.3)  # a slow analytics client or credits hook
+        return record_call(**call)
+
+    monkeypatch.setattr(interaction, "record_call", slow)
+    report(handler, run_id, outcome)
+    span = next(
+        e["properties"]
+        for e in analytics.named("ai_otel_span")
+        if e["properties"]["span_name"].startswith("chat")
+    )
+    assert span["duration_ms"] < 300

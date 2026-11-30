@@ -831,11 +831,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.interaction.flush_prompt()  # a model call is starting
 
     @staticmethod
-    def _settle_model(info: _RunInfo, spans: bool, span_error: str | None = None) -> None:
+    def _settle_model(info: _RunInfo, spans: bool, ended_ns: int, span_error: str | None = None) -> None:
         """Untrack a detached model call only once reported, so an end() on another thread waits for it."""
         try:
             if spans:  # its delivery may end the interaction, so only once the call counts
-                safe_call(close_span, info.span, info, span_error)
+                safe_call(close_span, info.span, info, span_error, ended_ns)
         finally:
             if info.open_call is not None:
                 safe_call(info.interaction.untrack_stream, info.open_call)
@@ -907,13 +907,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None:
             return
-        spans = _core._config.emit_spans
+        spans, ended_ns = _core._config.emit_spans, time.time_ns()
         try:
             if spans:
                 safe_call(prepare_span, info.span, info, "on_llm_end", (response,))
             safe_call(self._record_llm_result, info, response)
         finally:
-            self._settle_model(info, spans)
+            self._settle_model(info, spans, ended_ns)
         if info.owned:  # a bare model call was the root run
             safe_call(info.interaction.end)
 
@@ -925,7 +925,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None:
             return
-        spans, span_error = _core._config.emit_spans, None
+        spans, ended_ns, span_error = _core._config.emit_spans, time.time_ns(), None
         try:
             if spans:
                 span_error = safe_call(prepare_span, info.span, info, "on_llm_error", (error,))
@@ -935,7 +935,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 mark_recorded(error)
                 safe_call(info.interaction.record_call, **_call_fields(info), error_type=kind)
         finally:
-            self._settle_model(info, spans, span_error)
+            self._settle_model(info, spans, ended_ns, span_error)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 
