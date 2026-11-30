@@ -407,11 +407,23 @@ class _OpenModelCall:
     def __init__(self, handler: RudderStackCallbackHandler, run_id: UUID) -> None:
         self.handler = handler
         self.run_id = run_id
+        self.reporter: int | None = None  # the thread that detached the run, set under the handler's lock
+        self.reported = threading.Event()
 
     def finish_cancelled(self) -> None:
         info = self.handler._detach(self.run_id)
         if info is not None:
-            info.interaction.record_call(**_call_fields(info), error_type="cancelled")
+            try:
+                info.interaction.record_call(**_call_fields(info), error_type="cancelled")
+            finally:
+                self.reported.set()
+
+    def wait_for_finish(self, timeout: float) -> None:
+        """Wait up to ``timeout`` s for another thread's in-flight report (re-entry never waits)."""
+        with self.handler._lock:
+            reporter = self.reporter
+        if reporter is not None and reporter != threading.get_ident():
+            self.reported.wait(timeout)
 
 
 def _cache_write(details: dict[str, Any]) -> int:
@@ -679,6 +691,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             info = self._runs.pop(run_id, None)
             if info is not None:
                 self._remember_closed_locked(run_id, info)
+                if info.open_call is not None:
+                    info.open_call.reporter = threading.get_ident()
             return info
 
     def _end_owned(self, run_id: UUID, error: BaseException | None = None) -> None:
@@ -811,11 +825,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.interaction.track_stream(info.open_call)
         info.interaction.flush_prompt()  # a model call is starting
 
-    def _detach_model(self, run_id: UUID) -> _RunInfo | None:
-        info = self._detach(run_id)
-        if info is not None and info.open_call is not None:
+    @staticmethod
+    def _settle_model(info: _RunInfo) -> None:
+        """Untrack a detached model call only once reported, so an end() on another thread waits for it."""
+        if info.open_call is not None:
             safe_call(info.interaction.untrack_stream, info.open_call)
-        return info
+            info.open_call.reported.set()
 
     def on_llm_new_token(
         self,
@@ -880,10 +895,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """Record the model call's usage."""
-        info = self._detach_model(run_id)
+        info = self._detach(run_id)
         if info is None:
             return
-        safe_call(self._record_llm_result, info, response)
+        try:
+            safe_call(self._record_llm_result, info, response)
+        finally:
+            self._settle_model(info)
         if info.owned:  # a bare model call was the root run
             safe_call(info.interaction.end)
 
@@ -892,14 +910,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """Record a failed model call with the usage streamed so far."""
-        info = self._detach_model(run_id)
+        info = self._detach(run_id)
         if info is None:
             return
         kind = error_type_for_exception(error)
-        # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
-        if not safe_call(_already_recorded, error):
-            mark_recorded(error)
-            safe_call(info.interaction.record_call, **_call_fields(info), error_type=kind)
+        try:
+            # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
+            if not safe_call(_already_recorded, error):
+                mark_recorded(error)
+                safe_call(info.interaction.record_call, **_call_fields(info), error_type=kind)
+        finally:
+            self._settle_model(info)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 

@@ -1,0 +1,161 @@
+"""end() and pause() wait for a LangChain model call that another thread is still reporting."""
+
+import threading
+import time
+from uuid import uuid4
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+
+from rudderstack.ai import _core, configure, register_price, start_interaction
+from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+
+def started_call(handler, interaction):
+    """A model call in flight in ``interaction``, with a priced tracing twin of it already recorded."""
+    configure(emit_llm_calls=True)
+    register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)
+    run_id = uuid4()
+    with interaction.activate():
+        handler.on_chat_model_start(
+            {}, [[]], run_id=run_id, metadata={"ls_provider": "openai"}, invocation_params={"model": "gpt-4o"}
+        )
+    info = handler._runs[run_id]
+    interaction.record_span_call(
+        provider="openai",
+        model="gpt-4o",
+        started_ns=info.started_ns,
+        ended_ns=time.time_ns(),
+        input_tokens=10,
+    )
+    return run_id
+
+
+def report(handler, run_id, outcome):
+    if outcome == "end":
+        message = AIMessage(
+            content="ok",
+            usage_metadata={"input_tokens": 100, "output_tokens": 5, "total_tokens": 105},
+            response_metadata={"model_name": "gpt-4o"},
+        )
+        handler.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=run_id)
+    else:
+        handler.on_llm_error(TimeoutError("slow"), run_id=run_id)
+
+
+def hold_reports(monkeypatch, interaction, reporting, release):
+    """Block ``record_call`` on any thread but the test's own."""
+    record_call, caller = interaction.record_call, threading.get_ident()
+
+    def held(**call):
+        if threading.get_ident() != caller:
+            reporting.set()
+            release.wait(10)
+        return record_call(**call)
+
+    monkeypatch.setattr(interaction, "record_call", held)
+
+
+def assert_reported(analytics, outcome):
+    """The handler's own call counts once, with its usage, over the twin's."""
+    call = analytics.one("ai_llm_response_received")["properties"]
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    if outcome == "end":
+        assert call.get("error_type") is None and call["input_tokens"] == 100
+    else:
+        assert call["error_type"] == "timeout"
+    assert segments[0]["llm_call_count"] == 1
+    assert sum(p.get("total_input_tokens", 0) for p in segments) == (100 if outcome == "end" else 10)
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_a_report_before_end_counts_the_handlers_call(analytics, outcome):
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    report(handler, started_call(handler, interaction), outcome)
+    interaction.end()
+    assert_reported(analytics, outcome)
+
+
+@pytest.mark.parametrize("lifecycle", ["end", "pause"])
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_end_or_pause_waits_for_another_threads_report(analytics, monkeypatch, outcome, lifecycle):
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    open_call = handler._runs[run_id].open_call
+    reporting, release, progressed = threading.Event(), threading.Event(), threading.Event()
+    hold_reports(monkeypatch, interaction, reporting, release)
+    finish_cancelled = open_call.finish_cancelled
+
+    def reached():
+        finish_cancelled()
+        progressed.set()  # the lifecycle call has seen the call in flight
+
+    monkeypatch.setattr(open_call, "finish_cancelled", reached)
+    reporter = threading.Thread(target=report, args=(handler, run_id, outcome))
+    reporter.start()
+    assert reporting.wait(10)
+
+    def conclude():
+        getattr(interaction, lifecycle)()
+        progressed.set()  # it returned without seeing the call
+
+    other = threading.Thread(target=conclude)
+    other.start()
+    assert progressed.wait(10)
+    release.set()
+    reporter.join(10)
+    other.join(10)
+    assert not reporter.is_alive() and not other.is_alive()
+    if lifecycle == "pause":
+        interaction.resume()
+        interaction.end()
+    assert_reported(analytics, outcome)
+    assert handler._runs == {}
+
+
+@pytest.mark.parametrize("lifecycle", ["end", "pause"])
+def test_a_report_reentering_end_or_pause_does_not_wait_on_itself(analytics, monkeypatch, lifecycle):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    record_call = interaction.record_call
+
+    def reentering(**call):
+        record_call(**call)
+        getattr(interaction, lifecycle)()  # e.g. from the analytics client the call event goes to
+
+    monkeypatch.setattr(interaction, "record_call", reentering)
+    reporter = threading.Thread(target=report, args=(handler, run_id, "end"))
+    reporter.start()
+    reporter.join(2)
+    assert not reporter.is_alive()
+    if lifecycle == "pause":
+        interaction.resume()
+        interaction.end()
+    assert_reported(analytics, "end")
+
+
+def test_end_stops_waiting_for_a_stuck_report_after_the_cap(analytics, monkeypatch):
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 0.05)
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction)
+    reporting, release = threading.Event(), threading.Event()
+    hold_reports(monkeypatch, interaction, reporting, release)
+    reporter = threading.Thread(target=report, args=(handler, run_id, "end"))
+    reporter.start()
+    assert reporting.wait(10)
+    ender = threading.Thread(target=interaction.end)
+    try:
+        ender.start()
+        ender.join(2)  # the report stays blocked for 10 s, so only the cap lets end() return in time
+        assert not ender.is_alive() and reporter.is_alive()
+    finally:
+        release.set()
+        reporter.join(10)
+        ender.join(10)
+    assert not reporter.is_alive()
