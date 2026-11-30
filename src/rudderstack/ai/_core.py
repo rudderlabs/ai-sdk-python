@@ -2014,9 +2014,8 @@ class _RestoredContext(Mapping[str, Any]):
             live = dict(self._live.items())
             live_keys = set(live)
             out = app_map(live, root=self._live)
-        for key, value in app_map(self._stored).items():
-            if key not in live_keys:
-                out[key] = value
+        stored = {key: value for key, value in self._stored.items() if key not in live_keys}
+        out.update(app_map(stored, root=self._stored))
         return out, live_keys | self._stored.keys()
 
     def has_key(self, key: str) -> bool:
@@ -2910,7 +2909,9 @@ class Interaction:
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
                 kept = (
-                    _detached({k: v for k, v in app_map(stored).items() if k not in _SDK_CONTEXT_KEYS})
+                    _detached(
+                        app_map({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS}, root=stored)
+                    )
                     if stored
                     else {}
                 )
@@ -5164,7 +5165,12 @@ class Interaction:
                         if isinstance(self._track_context, _RestoredContext)
                         else current is not None and "sessionId" in current
                     )
-                    app = {k: v for k, v in app_map(current).items() if k not in _SDK_CONTEXT_KEYS}
+                    kept = (
+                        {k: v for k, v in current.items() if k not in _SDK_CONTEXT_KEYS}
+                        if current is not None
+                        else {}
+                    )
+                    app = app_map(kept, root=current)
                     if app:
                         # In the JSON form the client sends it, so the snapshot always serializes.
                         safe = client_safe("pause snapshot", app, bounded=False)
