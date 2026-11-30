@@ -2,7 +2,7 @@
 
 The SDK runs in your process alongside model calls and MCP requests. It adds tenths of a
 millisecond to a model call lasting hundreds of milliseconds to seconds, well under 1%.
-Content capture adds a few milliseconds per interaction.
+Content capture adds about a millisecond per interaction.
 
 - [Overhead](#overhead)
 - [How it is measured](#how-it-is-measured)
@@ -22,7 +22,7 @@ The overhead is the median (p50) of the same call with and without the SDK. "CI"
 | Each streamed chunk | ≤ 35 µs | 15 µs | 10 µs |
 | `emit_spans`, added per model call | ≤ +550 µs | +212 µs | +105 µs |
 | `emit_spans`, added per streamed chunk | ≤ +7 µs | +2.8 µs | +2.2 µs |
-| `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | ≤ 10 ms | 3.7 ms | 2.5 ms |
+| `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | TODO | TODO | 551 µs |
 
 Masking captured text is the slowest step.
 

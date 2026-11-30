@@ -124,6 +124,11 @@ def test_masking_is_linear_on_adversarial_input():
     mask_builtin("a." * 15_000 + "@" + "-" * 15_000)
     mask_builtin("-----BEGIN PRIVATE KEY-----" * 1_100)
     mask_builtin("-" * 31_000)
+    mask_builtin("1234567890" * 3_100)
+    mask_builtin("sk-" * 10_000)
+    mask_builtin(("a" * 1_000 + "@") * 30)
+    mask_builtin(("a" * 1_000 + "://") * 30)
+    mask_builtin('{"api_key":"x", "password":"y", "field":0}=' * 700)
     assert time.monotonic() - started < 1
 
 
