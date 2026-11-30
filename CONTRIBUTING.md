@@ -4,7 +4,7 @@ Thanks for helping improve `rudderstack-ai`. This guide covers the local setup, 
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/) 0.12.24 exactly: `pyproject.toml` pins it (`[tool.uv] required-version = "==0.12.24"`), and all other versions are rejected. Check with `uv --version`; use `uvx uv@0.12.24 <command>` to invoke the pinned version. uv installs the right Python for you.
+Use [uv](https://docs.astral.sh/uv/) 0.12.24 or later. Check your version with `uv --version`. To use the same version as CI, run `uvx uv@0.12.24 <command>`. uv installs the right Python for you.
 
 ```bash
 uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai   # package, every extra but LiteLLM, dev tools and all examples
