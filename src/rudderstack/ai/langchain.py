@@ -98,7 +98,8 @@ from ._core import (
 )
 from ._intercept import get, parse_arguments
 from ._langchain_spans import callback as span_callback
-from ._langchain_spans import finish as finish_span
+from ._langchain_spans import close as close_span
+from ._langchain_spans import prepare as prepare_span
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
 from ._span import SpanHandle
@@ -830,11 +831,15 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.interaction.flush_prompt()  # a model call is starting
 
     @staticmethod
-    def _settle_model(info: _RunInfo) -> None:
+    def _settle_model(info: _RunInfo, spans: bool, span_error: str | None = None) -> None:
         """Untrack a detached model call only once reported, so an end() on another thread waits for it."""
-        if info.open_call is not None:
-            safe_call(info.interaction.untrack_stream, info.open_call)
-            info.open_call.reported.set()
+        try:
+            if spans:  # its delivery may end the interaction, so only once the call counts
+                safe_call(close_span, info.span, info, span_error)
+        finally:
+            if info.open_call is not None:
+                safe_call(info.interaction.untrack_stream, info.open_call)
+                info.open_call.reported.set()
 
     def on_llm_new_token(
         self,
@@ -902,12 +907,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None:
             return
+        spans = _core._config.emit_spans
         try:
-            if _core._config.emit_spans:
-                safe_call(finish_span, info.span, info, "on_llm_end", (response,))
+            if spans:
+                safe_call(prepare_span, info.span, info, "on_llm_end", (response,))
             safe_call(self._record_llm_result, info, response)
         finally:
-            self._settle_model(info)
+            self._settle_model(info, spans)
         if info.owned:  # a bare model call was the root run
             safe_call(info.interaction.end)
 
@@ -919,16 +925,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None:
             return
+        spans, span_error = _core._config.emit_spans, None
         try:
-            if _core._config.emit_spans:
-                safe_call(finish_span, info.span, info, "on_llm_error", (error,))
+            if spans:
+                span_error = safe_call(prepare_span, info.span, info, "on_llm_error", (error,))
             kind = error_type_for_exception(error)
             # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
             if not safe_call(_already_recorded, error):
                 mark_recorded(error)
                 safe_call(info.interaction.record_call, **_call_fields(info), error_type=kind)
         finally:
-            self._settle_model(info)
+            self._settle_model(info, spans, span_error)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 

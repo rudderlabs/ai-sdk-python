@@ -70,8 +70,13 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
 
 
 def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> None:
+    close(handle, info, prepare(handle, info, name, args))
+
+
+def prepare(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> str | None:
+    """Set a finishing run's span attributes, before its call event reads the shared capture pass."""
     if handle is None:
-        return
+        return None
     error = _core.error_type_for_exception(args[0]) if name.endswith("_error") else None
     if name == "on_chain_error":
         from .langchain import _is_interrupt
@@ -110,6 +115,12 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
     elif info.interaction.captures_span_content and name.endswith("_end"):
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)
+    return error
+
+
+def close(handle: _span.SpanHandle | None, info: Any, error: str | None) -> None:
+    if handle is None:
+        return
     _span.finish_integration(handle, error)
     if _span._active.get() is handle:
         # The span active at its start, not its framework parent: a late child's parent closed elsewhere.

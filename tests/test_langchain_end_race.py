@@ -57,18 +57,18 @@ def hold_reports(monkeypatch, interaction, reporting, release):
     monkeypatch.setattr(interaction, "record_call", held)
 
 
-def hold_span_finish(monkeypatch, reporting, release):
-    """Block the reporting thread once the model call's chat span has finished (it finishes first)."""
-    finish, armed = _span.finish_integration, [True]
+def hold_span_attributes(monkeypatch, handle, reporting, release):
+    """Block the reporting thread once it has set the chat span's final attributes, before recording."""
+    set_attributes, armed = handle.set_attributes, [True]
 
-    def held(*args, **kwargs):
-        finish(*args, **kwargs)
+    def held(attributes):
+        set_attributes(attributes)
         if armed:
             armed.clear()
             reporting.set()
             release.wait(10)
 
-    monkeypatch.setattr(_span, "finish_integration", held)
+    monkeypatch.setattr(handle, "set_attributes", held)
 
 
 def assert_reported(analytics, outcome):
@@ -103,7 +103,7 @@ def test_end_or_pause_waits_for_another_threads_report(analytics, monkeypatch, o
     open_call = handler._runs[run_id].open_call
     reporting, release, progressed = threading.Event(), threading.Event(), threading.Event()
     if spans:
-        hold_span_finish(monkeypatch, reporting, release)
+        hold_span_attributes(monkeypatch, handler._runs[run_id].span, reporting, release)
     else:
         hold_reports(monkeypatch, interaction, reporting, release)
     finish_cancelled = open_call.finish_cancelled
@@ -313,3 +313,26 @@ def test_a_runs_limit_hook_can_end_the_interaction_during_a_report(analytics, mo
     assert not attacher.is_alive()
     reporter.join(10)
     assert_reported(analytics, "end")
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_span_delivery_reentering_end_keeps_the_call(analytics, monkeypatch, outcome):
+    """The chat span goes out once its call counts, so its delivery may end the interaction."""
+    monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction, spans=True)
+    finish = _span.finish_integration
+
+    def delivered(handle, *args, **kwargs):
+        finish(handle, *args, **kwargs)
+        if handle is handler_span:
+            interaction.end()  # e.g. from the analytics client the span goes to
+
+    handler_span = handler._runs[run_id].span
+    monkeypatch.setattr(_span, "finish_integration", delivered)
+    reporter = threading.Thread(target=report, args=(handler, run_id, outcome))
+    reporter.start()
+    reporter.join(2)
+    assert not reporter.is_alive()
+    assert_reported(analytics, outcome)
