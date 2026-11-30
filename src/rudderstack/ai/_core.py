@@ -4390,7 +4390,8 @@ class Interaction:
                     self._resume_span(started_ns) if span else self.resume()
                     continue
                 local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
-                if seen is None and span and local:
+                folded = bool(tool_call_id and self._folded_by_id and tool_call_id in self._folded_by_id)
+                if seen is None and span and local and not folded:  # a folded key keeps routing to its group
                     seen = next(
                         (
                             c
@@ -4433,7 +4434,7 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
-                if tool_call_id and self._folded_by_id and tool_call_id in self._folded_by_id:
+                if folded:
                     # Folded when first recorded: not counted again, but it resumes like any record.
                     self._resume_span(started_ns) if span else self.resume()
                     continue

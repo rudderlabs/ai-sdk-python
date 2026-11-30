@@ -283,3 +283,33 @@ def test_a_paused_run_keeps_its_slot_and_resumes_in_process_and_from_a_snapshot(
     assert foreign.record_call(provider="openai", model="gpt-4o-mini") is False
     restored.end()
     assert start_interaction(user_id="u", emit_prompt=False).record_call(provider="openai", model="m") is True
+
+
+def test_a_replayed_folded_span_counts_once_and_leaves_a_pending_call_waiting(analytics, errors):
+    configure(limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False, tool_breakdown=True)
+    interaction.record_tool_call(tool_call_ids=["stored"], tool_names=["a"])
+    interaction.record_tool_result("stored", error=False)
+    # Past the cap, a tool span folds and its local key routes its result.
+    interaction.record_tool_call(tool_call_ids=["span:x"], tool_names=["a"], span=True)
+    interaction.record_tool_result("span:x", error=True, duration_ms=100)
+    # A wrapper's call of the same tool, retained past the cap and still waiting.
+    interaction.record_tool_call(tool_call_ids=["pending"], tool_names=["a"])
+    # The folded span reported again: it must reach its group, not the waiting call.
+    interaction.record_tool_call(tool_call_ids=["span:x"], tool_names=["a"], span=True)
+    interaction.record_tool_result("span:x", error=True, duration_ms=300)
+    snapshot = interaction.pause()
+    assert snapshot is not None
+    assert [t.get("tool_call_id") for t in snapshot.get("pending_tools", [])] == ["pending"]
+    interaction.end()
+    assert analytics.named("ai_response_received")[0]["properties"]["tool_breakdown"] == [
+        {
+            "tool_name": "a",
+            "call_count": 2,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+            "duration_ms": 100,
+            "max_duration_ms": 100,
+            "measured_count": 1,
+        }
+    ]
