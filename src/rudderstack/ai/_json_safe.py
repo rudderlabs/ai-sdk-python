@@ -8,10 +8,13 @@ same level, so the event sent is unchanged and only the log line goes.
 from __future__ import annotations
 
 import numbers
+from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any
+
+from ._call_content import MAX_DEPTH
 
 _KEPT = (str, bool, numbers.Number, type(None))
 # The client calls these types' own float(), isoformat() or decode(): only the built-ins pass as they
@@ -19,6 +22,54 @@ _KEPT = (str, bool, numbers.Number, type(None))
 _CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
 _DROP = object()
+_CUT = object()
+
+
+def _bounded(value: Any, path: set[int], depth: int) -> Any:
+    if id(value) in path:
+        return _CUT
+    if not isinstance(value, _CONTAINERS):
+        return value
+    if depth >= MAX_DEPTH:
+        return _CUT
+    path.add(id(value))
+    try:
+        if isinstance(value, dict):
+            out = {}
+            changed = False
+            for key, item in value.items():
+                copied = _bounded(item, path, depth + 1)
+                changed |= copied is not item
+                if copied is not _CUT:
+                    out[key] = copied
+            return out if changed else value
+        items = []
+        changed = False
+        for item in value:
+            copied = _bounded(item, path, depth + 1)
+            changed |= copied is not item
+            if copied is not _CUT:
+                items.append(copied)
+        if not changed:
+            return value
+        return tuple(items) if isinstance(value, tuple) else items
+    except TypeError:
+        return value  # The cleaner must still drop unencodable containers at its existing boundary.
+    finally:
+        path.remove(id(value))
+
+
+def app_map(fields: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Copy app containers without cyclic edges or nesting beyond content capture's depth."""
+    if fields is None:
+        return {}
+    path = {id(fields)}
+    out = {}
+    for key, value in fields.items():
+        copied = _bounded(value, path, 1)
+        if copied is not _CUT:
+            out[key] = copied
+    return out
 
 
 def _kept(value: Any) -> bool:
@@ -28,14 +79,21 @@ def _kept(value: Any) -> bool:
     return type(value) in _CALLED or (isinstance(value, _KEPT) and not isinstance(value, _CALLED))
 
 
-def _plain(value: Any) -> bool:
+def _plain(value: Any, path: set[int] | None = None, depth: int = 0) -> bool:
     """Whether ``clean()`` takes ``value`` as it is, reading nothing the app defined."""
     if _kept(value):
         return True  # bytes with invalid UTF-8 raise out of ``clean()``: reported by type, never logged
-    if type(value) is dict:
-        return all(_plain(v) for v in value.values())
     if type(value) in _CONTAINERS:
-        return all(_plain(v) for v in value)
+        if path is None:
+            path = set()
+        if id(value) in path or depth >= MAX_DEPTH:
+            return False
+        path.add(id(value))
+        try:
+            items = value.values() if type(value) is dict else value
+            return all(_plain(v, path, depth + 1) for v in items)
+        finally:
+            path.remove(id(value))
     # Anything else is copied by _clean, so the client reads that copy, not the app's object again.
     return False
 
@@ -78,10 +136,13 @@ def _clean(value: Any, dropped: list[Any]) -> Any:
     return decoded if decoded is value else _clean(decoded, dropped)
 
 
-def client_safe(event: str, fields: dict[str, Any]) -> dict[str, Any]:
+def client_safe(event: str, fields: dict[str, Any], *, bounded: bool = True) -> dict[str, Any]:
     """``fields`` without what the client would drop (and log); the same object when it is all plain."""
     if _plain(fields):
         return fields
+    if bounded:
+        # SDK envelopes already bound their app maps before adding their own nesting.
+        fields = app_map(fields)
     dropped: list[Any] = []
     cleaned: dict[str, Any] = _clean(fields, dropped)
     if dropped:

@@ -56,7 +56,7 @@ from ._errors import (
     report_sdk,
     set_handler,
 )
-from ._json_safe import client_safe
+from ._json_safe import app_map, client_safe
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -228,7 +228,7 @@ def wrapper_context(integration: str | None, context: Mapping[str, Any] | None =
     ``context.library`` is left to the core SDK. An outer library's ``wrapperLibrary``
     is kept, nested inside ours.
     """
-    out = dict(context or {})
+    out = app_map(context)
     tag: dict[str, Any] = {
         "name": WRAPPER_NAME,
         "version": __version__,
@@ -1191,13 +1191,13 @@ def _emit(
         kwargs["timestamp"] = timestamp
     try:
         fitted = fit_properties(event, sampled)
-        properties = client_safe(event, fitted)
+        properties = client_safe(event, fitted, bounded=False)
         message = {
             "event": event,
             "userId": user_id,
             "anonymousId": anonymous_id,
             "properties": properties,
-            "context": client_safe(event, wrapper_context(integration, context)),
+            "context": client_safe(event, wrapper_context(integration, context), bounded=False),
         }
         # Sized before client_safe: only properties it left as they were are known to fit.
         if not fit_message(event, message, fitted is sampled and properties is fitted, integration):
@@ -1291,9 +1291,17 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
 
 def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
     """``context.sessionId`` from the cookies, unless the app set its own."""
-    if session_id is None or (context and "sessionId" in context):
-        return context
-    return {**(context or {}), "sessionId": session_id}
+    current = _current_context(context)
+    if session_id is None:
+        return current
+    has_session = (
+        context.has_key("sessionId")
+        if isinstance(context, _RestoredContext)
+        else context is not None and "sessionId" in context
+    )
+    if has_session:
+        return current
+    return {**app_map(current), "sessionId": session_id}
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -1996,12 +2004,19 @@ class _RestoredContext(Mapping[str, Any]):
 
     def merged(self) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        live = self._live.merged() if isinstance(self._live, _RestoredContext) else self._live
+        live_keys = set(self._live)
+        live = self._live.merged() if isinstance(self._live, _RestoredContext) else app_map(self._live)
         out = dict(live)
-        for key, value in self._stored.items():
-            if key not in out:
+        for key, value in app_map(self._stored).items():
+            if key not in live_keys:
                 out[key] = value
         return out
+
+    def has_key(self, key: str) -> bool:
+        """Whether a supplying map sets the key, even when its value is omitted."""
+        return (
+            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in self._live
+        ) or key in self._stored
 
     def __getitem__(self, key: str) -> Any:
         return self.merged()[key]
@@ -2888,7 +2903,7 @@ class Interaction:
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
                 kept = (
-                    _detached({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS})
+                    _detached({k: v for k, v in app_map(stored).items() if k not in _SDK_CONTEXT_KEYS})
                     if stored
                     else {}
                 )
@@ -2999,7 +3014,7 @@ class Interaction:
 
     @sdk_callback
     def _custom_properties(self, props: Mapping[str, Any]) -> dict[str, Any]:
-        return _drop_custom_content(props, self.capture)
+        return _drop_custom_content(app_map(props), self.capture)
 
     def _sdk_scope(self, pricing: bool = False) -> _CallbackScope:
         return _CallbackScope(self, pricing)
@@ -3063,7 +3078,7 @@ class Interaction:
     @property
     def _message_context(self) -> Mapping[str, Any] | None:
         """The message ``context`` of every event of this run: its own, with the cookie session."""
-        return _with_session(_current_context(self._track_context), self.session_id)
+        return _with_session(self._track_context, self.session_id)
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
@@ -5125,15 +5140,16 @@ class Interaction:
             hides_session = False
             try:
                 with self._sdk_scope():
-                    app = {
-                        k: v
-                        for k, v in (_current_context(self._track_context) or {}).items()
-                        if k not in _SDK_CONTEXT_KEYS
-                    }
+                    current = _current_context(self._track_context)
+                    hides_session = (
+                        self._track_context.has_key("sessionId")
+                        if isinstance(self._track_context, _RestoredContext)
+                        else current is not None and "sessionId" in current
+                    )
+                    app = {k: v for k, v in app_map(current).items() if k not in _SDK_CONTEXT_KEYS}
                     if app:
-                        hides_session = "sessionId" in app
                         # In the JSON form the client sends it, so the snapshot always serializes.
-                        safe = client_safe("pause snapshot", app)
+                        safe = client_safe("pause snapshot", app, bounded=False)
                         text = json.dumps(
                             safe, default=_client_form, ensure_ascii=False, separators=(",", ":")
                         )
@@ -7219,7 +7235,7 @@ def track_action(
         }
         props.update({k: v for k, v in run.items() if v})
         if action_details:
-            details = dict(action_details)
+            details = app_map(action_details)
             # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
             details = _drop_custom_content(details, _current_capture())
             if isinstance(details.get("feedback_text"), str):
@@ -7244,7 +7260,7 @@ def track_action(
             props,
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7343,7 +7359,7 @@ def track_score(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7483,7 +7499,7 @@ def track_classification(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7979,7 +7995,7 @@ def track_limit_reached(
             props,
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
