@@ -25,8 +25,9 @@ def callback[F: Callable[..., Any]](fn: F) -> F:
         starting = name.endswith("_start")
         info = self._runs.get(run_id)
         handle = getattr(info, "span", None)
-        # Finish before the original callback can end its owned interaction.
-        if not starting:
+        # Finish before the original callback can end its owned interaction. A model run's own callback
+        # finishes it once claimed, so an end() on another thread waits for its report.
+        if not starting and name not in ("on_llm_end", "on_llm_error"):
             _core.safe_call(finish, handle, info, name, args)
         result = fn(self, *args, **kwargs)
         if starting:

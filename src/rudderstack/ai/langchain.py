@@ -98,6 +98,7 @@ from ._core import (
 )
 from ._intercept import get, parse_arguments
 from ._langchain_spans import callback as span_callback
+from ._langchain_spans import finish as finish_span
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
 from ._span import SpanHandle
@@ -902,6 +903,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is None:
             return
         try:
+            if _core._config.emit_spans:
+                safe_call(finish_span, info.span, info, "on_llm_end", (response,))
             safe_call(self._record_llm_result, info, response)
         finally:
             self._settle_model(info)
@@ -917,6 +920,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is None:
             return
         try:
+            if _core._config.emit_spans:
+                safe_call(finish_span, info.span, info, "on_llm_error", (error,))
             kind = error_type_for_exception(error)
             # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
             if not safe_call(_already_recorded, error):

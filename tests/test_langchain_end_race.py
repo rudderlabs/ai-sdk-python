@@ -8,13 +8,13 @@ import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
-from rudderstack.ai import _core, configure, register_price, start_interaction
+from rudderstack.ai import _core, _span, configure, register_price, start_interaction
 from rudderstack.ai.langchain import RudderStackCallbackHandler
 
 
-def started_call(handler, interaction):
+def started_call(handler, interaction, spans=False):
     """A model call in flight in ``interaction``, with a priced tracing twin of it already recorded."""
-    configure(emit_llm_calls=True)
+    configure(emit_llm_calls=True, emit_spans=spans)
     register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)
     run_id = uuid4()
     with interaction.activate():
@@ -57,6 +57,20 @@ def hold_reports(monkeypatch, interaction, reporting, release):
     monkeypatch.setattr(interaction, "record_call", held)
 
 
+def hold_span_finish(monkeypatch, reporting, release):
+    """Block the reporting thread once the model call's chat span has finished (it finishes first)."""
+    finish, armed = _span.finish_integration, [True]
+
+    def held(*args, **kwargs):
+        finish(*args, **kwargs)
+        if armed:
+            armed.clear()
+            reporting.set()
+            release.wait(10)
+
+    monkeypatch.setattr(_span, "finish_integration", held)
+
+
 def assert_reported(analytics, outcome):
     """The handler's own call counts once, with its usage, over the twin's."""
     call = analytics.one("ai_llm_response_received")["properties"]
@@ -78,16 +92,20 @@ def test_a_report_before_end_counts_the_handlers_call(analytics, outcome):
     assert_reported(analytics, outcome)
 
 
+@pytest.mark.parametrize("spans", [False, True])
 @pytest.mark.parametrize("lifecycle", ["end", "pause"])
 @pytest.mark.parametrize("outcome", ["end", "error"])
-def test_end_or_pause_waits_for_another_threads_report(analytics, monkeypatch, outcome, lifecycle):
+def test_end_or_pause_waits_for_another_threads_report(analytics, monkeypatch, outcome, lifecycle, spans):
     monkeypatch.setattr(_core, "_STREAM_FINISH_WAIT_S", 60.0)  # the report's end, not the cap, frees it
     handler = RudderStackCallbackHandler()
     interaction = start_interaction(user_id="u", emit_prompt=False)
-    run_id = started_call(handler, interaction)
+    run_id = started_call(handler, interaction, spans)
     open_call = handler._runs[run_id].open_call
     reporting, release, progressed = threading.Event(), threading.Event(), threading.Event()
-    hold_reports(monkeypatch, interaction, reporting, release)
+    if spans:
+        hold_span_finish(monkeypatch, reporting, release)
+    else:
+        hold_reports(monkeypatch, interaction, reporting, release)
     finish_cancelled = open_call.finish_cancelled
 
     def reached():
