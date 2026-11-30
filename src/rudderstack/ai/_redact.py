@@ -3,7 +3,8 @@ r"""Built-in masking of opt-in text (prompt, response, feedback text, ``intent_s
 The rules are shared with the Node.js SDK through ``spec/fixtures/redaction-v0.1.json``, which lists the exact
 pattern sources both SDKs compile: no ``\b``, ``\d``, ``\w`` or flags, because ``re`` makes those
 Unicode-aware and JavaScript does not; boundaries are explicit ASCII classes instead. Every pattern is
-linear-time (no nested quantifiers that can backtrack over the same text).
+linear-time (no nested quantifiers that can backtrack over the same text). Starters skip directly to
+possible match positions; bounded retries fall back to a whole-text scan, keeping near misses linear.
 
 The rules also run over a folded view of the text (format characters dropped, every other code point replaced
 by its own NFKC form), and the output masks the union of both views' replacements, so a value split by a
@@ -17,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import accumulate
 
@@ -258,8 +259,113 @@ def _replace(rule: Rule) -> Callable[[re.Match[str]], str]:
     return replace
 
 
-_REPLACERS = [(rule.pattern, _replace(rule)) for rule in RULES]
-# Text a match must contain, so the view scans can skip a rule without running its regex (about 20x cheaper).
+class _Lit:
+    """Every rule match contains the literal at this offset, so its occurrences cover all starts."""
+
+    def __init__(self, literal: str, offset: int = 0) -> None:
+        self.literal, self.offset = literal, offset
+
+    def __call__(self, text: str, pos: int) -> int:
+        found = text.find(self.literal, pos + self.offset)
+        return found - self.offset if found >= 0 else -1
+
+
+class _Fwd:
+    """The finder accepts a prefix of every rule match at the offset, so no start is skipped."""
+
+    def __init__(self, source: str, offset: int = 0) -> None:
+        self.search, self.offset = re.compile(source).search, offset
+
+    def __call__(self, text: str, pos: int) -> int:
+        match = self.search(text, pos + self.offset)
+        return match.start() - self.offset if match else -1
+
+
+class _Before:
+    """Every match starts with this run before an anchor; its lookbehind forbids starts inside the run."""
+
+    def __init__(self, anchor: str, run: str, hi: int | None = None) -> None:
+        self.anchor = re.compile(anchor).search
+        self.run = re.compile(f"{run}*" if hi is None else f"{run}{{0,{hi + 1}}}").match
+
+    def bind(self) -> Callable[[str, int], int]:
+        """Give one scan a lazy reversed view, without retaining input on the shared starter."""
+        reversed_text: str | None = None
+
+        def start(text: str, pos: int) -> int:
+            nonlocal reversed_text
+            q, n = pos, len(text)
+            while (anchor := self.anchor(text, q)) is not None:
+                a = anchor.start()
+                if reversed_text is None:
+                    reversed_text = text[::-1]
+                # Reading at most to pos - 1 rejects runs starting earlier and keeps repeated anchors linear.
+                run = self.run(reversed_text, n - a, n - max(pos - 1, 0))
+                assert run is not None
+                k = run.end() - (n - a)
+                s = a - k
+                # Any run length is returned: the pattern rejects a bad one and the retry limit counts it.
+                if s >= pos:
+                    return s
+                q = a + 1
+            return -1
+
+        return start
+
+
+_STARTS: dict[str, _Lit | _Fwd | _Before] = {
+    "pem_private_key": _Lit("-----BEGIN"),
+    "bearer": _Lit("earer", 1),
+    "jwt": _Lit("eyJ"),
+    "openai_anthropic_key": _Lit("sk-"),
+    "stripe_key": _Lit("k_", 1),
+    "google_api_key": _Lit("AIza"),
+    "google_oauth_token": _Lit("ya29."),
+    "slack_token": _Lit("xox"),
+    "github_token": _Fwd(r"gh[pousr]_"),
+    "aws_access_key": _Lit("IA", 2),
+    "url_password": _Before("://", "[A-Za-z0-9+.-]"),
+    "key_value_secret": _Fwd(
+        r"[ACPSTacpst](?<![A-Za-z0-9_-][ACPSTacpst])"
+        r"(?:[Pp][Ii]|[Cc][Cc]|[Uu][Tt]|[Ll][Ii]|[Ee][Cc]|[Oo][Kk]|[Aa][Ss]|[Ww][Dd])"
+    ),
+    "email": _Before("@", r"[A-Za-z0-9._%+\u00C0-\uD7FF-]"),
+    "ipv4": _Fwd(r"[0-9](?<![A-Za-z0-9.][0-9])[0-9]{0,2}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]"),
+    "ipv6": _Before(":[0-9A-Fa-f]{0,4}:", "[0-9A-Fa-f]", 4),
+    "iban": _Fwd(r"[0-9](?<=(?<![A-Za-z0-9])[A-Z]{2}[0-9])[0-9]", 2),
+    "us_ssn": _Fwd(r"[0-9](?<![0-9-][0-9])[0-9]{2}-[0-9]{2}-[0-9]{4}"),
+    "card": _Fwd(r"[0-9](?<![0-9][0-9])(?:[ -]?[0-9]){12}"),
+    "phone": _Fwd(
+        r"[0-9+(](?<![A-Za-z0-9+][0-9+(])(?<![0-9][ .-][0-9+(])"
+        r"(?:(?<=\+)[0-9]{1,3}(?:[ .-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})){2}"
+        r"|(?<=\()[0-9]{2,4}\)[ .-]?[0-9]{3,4}[ .-][0-9]{3,4}"
+        r"|(?<=[0-9])(?:[0-9]{1,3}[ .-][0-9]{3,4}[ .-][0-9]{3,4}|[0-9]{3,4}[ .-][0-9]{5,6}))"
+    ),
+    "us_ssn_trailing_hyphen": _Fwd(r"[0-9](?<![0-9-][0-9])[0-9]{2}-[0-9]{2}-[0-9]{4}-"),
+    "card_trailing_group": _Fwd(r"[0-9](?<![0-9][0-9])(?:[ -]?[0-9]){12}"),
+}
+_MIN_DIGITS = {
+    "ipv4": 4,
+    "iban": 2,
+    "us_ssn": 9,
+    "us_ssn_trailing_hyphen": 9,
+    "card": 13,
+    "card_trailing_group": 13,
+    "phone": 9,
+}
+# Single characters use fast membership scans; literal starters already perform their own pre-check.
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "stripe_key": ("_",),
+    "github_token": ("_",),
+    "url_password": ("@",),
+    "key_value_secret": (":", "="),
+    "email": ("@",),
+    "ipv4": (".",),
+    "ipv6": (":",),
+    "us_ssn": ("-",),
+    "us_ssn_trailing_hyphen": ("-",),
+}
+# Text a match must contain: a short view's whole-text scan checks it first, as before starters.
 _NEEDS: dict[str, tuple[str, ...]] = {
     "pem_private_key": ("-----BEGIN",),
     "bearer": ("earer",),
@@ -281,14 +387,47 @@ _NEEDS: dict[str, tuple[str, ...]] = {
 }
 _SCANNERS = [
     (
-        rule.pattern,
+        rule,
+        _replace(rule),
+        _REQUIRED.get(rule.name, ()),
+        _MIN_DIGITS.get(rule.name, 0),
         _CHECKS[rule.check] if rule.check else None,
         TOKENS[rule.token],
-        rule.keep_group,
         _NEEDS.get(rule.name, ()),
     )
     for rule in RULES
 ]
+_SUBS = [(rule.pattern.sub, replace) for rule, replace, *_ in _SCANNERS]
+
+
+_SHORT = 64
+"""Texts shorter than this are scanned whole by each rule, which costs less there than finding starts."""
+
+
+def _failed_limit(text: str) -> int:
+    """Cap Python retries so crafted near misses cost at most a bounded scan plus finditer."""
+    return max(16, len(text) // 64)
+
+
+def _matches(rule: Rule, text: str) -> Iterator[re.Match[str]]:
+    """Yield the same nonempty, leftmost-first matches as finditer, preserving lookbehind context."""
+    starter = _STARTS[rule.name]
+    start = starter.bind() if isinstance(starter, _Before) else starter
+    match = rule.pattern.match
+    pos = failed = 0
+    limit = _failed_limit(text)
+    while (p := start(text, pos)) >= 0:
+        m = match(text, p)
+        if m is None:
+            pos = p + 1
+            failed += 1
+            if failed >= limit:
+                yield from rule.pattern.finditer(text, pos)
+                return
+        else:
+            yield m
+            pos = m.end()
+
 
 _Origin = Callable[[], Callable[[int], int] | None]
 """Lazily gives a view's map from its character index to the source character index (None: identity)."""
@@ -315,12 +454,17 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
     toks: list[_Token] = []
     src: Callable[[int], int] | None = None
     resolved = False
-    for pattern, check, token, keep, needs in _SCANNERS:
-        if needs and not any(n in cur for n in needs):
+    short = len(cur) < _SHORT
+    digits = 0 if short else sum(map(cur.count, "0123456789"))
+    for rule, _, needs, minimum, check, token, literals in _SCANNERS:
+        if short:
+            if literals and not any(n in cur for n in literals):
+                continue
+        elif digits < minimum or (needs and not any(n in cur for n in needs)):
             continue
         cuts: list[tuple[int, int, str]] = []
-        for m in pattern.finditer(cur):
-            kept = len(m[1]) if keep else 0
+        for m in rule.pattern.finditer(cur) if short else _matches(rule, cur):
+            kept = len(m[1]) if rule.keep_group else 0
             if check is None or check(m[0][kept:]):
                 cuts.append((m.start() + kept, m.end(), token))
         if not cuts:
@@ -371,8 +515,24 @@ def _spans(cur: str, origin: _Origin | None) -> list[tuple[int, int, str]]:
 
 
 def _engine(text: str) -> str:
-    for pattern, replace in _REPLACERS:
-        text = pattern.sub(replace, text)
+    if len(text) < _SHORT:
+        for sub, replace in _SUBS:
+            text = sub(replace, text)
+        return text
+    # Replacement tokens add no digits, so the initial count remains a safe upper bound for every rule.
+    digits = sum(map(text.count, "0123456789"))
+    for rule, replace, needs, minimum, _, _, _ in _SCANNERS:
+        if digits < minimum or (needs and not any(n in text for n in needs)):
+            continue
+        pieces: list[str] = []
+        pos = 0
+        for m in _matches(rule, text):
+            pieces.append(text[pos : m.start()])
+            pieces.append(replace(m))
+            pos = m.end()
+        if pieces:
+            pieces.append(text[pos:])
+            text = "".join(pieces)
     return text
 
 
