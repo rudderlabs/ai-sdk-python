@@ -370,7 +370,7 @@ _SCANNERS = [
 ]
 
 
-_SHORT = 20
+_SHORT = 64
 """Texts shorter than this are scanned whole by every rule, which costs less there than finding starts."""
 
 
