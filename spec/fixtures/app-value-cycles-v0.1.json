@@ -1,0 +1,270 @@
+{
+  "fixture_version": 1,
+  "description": "Message context and custom properties the app passes keep everything except cyclic edges and containers nested past max_depth levels, as content capture leaves them out; the event is sent. Identical in every SDK. See FIXTURE-FORMAT.md, app-value-cycles-v0.1.json.",
+  "max_depth": 64,
+  "targets": [
+    "context",
+    "extra_properties"
+  ],
+  "cases": [
+    {
+      "name": "self_cycle",
+      "input": {
+        "a": 1,
+        "keep": "x",
+        "self": {
+          "$up": 1
+        }
+      },
+      "expected": {
+        "a": 1,
+        "keep": "x"
+      }
+    },
+    {
+      "name": "cycle_through_array",
+      "input": {
+        "a": 1,
+        "list": [
+          1,
+          {
+            "$up": 2
+          },
+          "two"
+        ]
+      },
+      "expected": {
+        "a": 1,
+        "list": [
+          1,
+          "two"
+        ]
+      }
+    },
+    {
+      "name": "array_contains_itself",
+      "input": {
+        "keep": "x",
+        "list": [
+          1,
+          {
+            "$up": 1
+          },
+          2
+        ]
+      },
+      "expected": {
+        "keep": "x",
+        "list": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "nested_cycle",
+      "input": {
+        "keep": "x",
+        "app": {
+          "inner": {
+            "b": 2,
+            "back": {
+              "$up": 1
+            }
+          },
+          "ok": true
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "inner": {
+            "b": 2
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "cycle_to_ancestor",
+      "input": {
+        "keep": "x",
+        "app": {
+          "inner": {
+            "up": {
+              "$up": 2
+            },
+            "b": 2
+          },
+          "ok": true
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "inner": {
+            "b": 2
+          },
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "shared_value_is_not_a_cycle",
+      "input": {
+        "a": {
+          "$same": "s",
+          "value": {
+            "v": 1
+          }
+        },
+        "b": {
+          "$same": "s"
+        },
+        "list": [
+          {
+            "$same": "s"
+          },
+          {
+            "$same": "s"
+          }
+        ]
+      },
+      "expected": {
+        "a": {
+          "v": 1
+        },
+        "b": {
+          "v": 1
+        },
+        "list": [
+          {
+            "v": 1
+          },
+          {
+            "v": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth_64_kept",
+      "input": {
+        "keep": "x",
+        "app": {
+          "$nest": {
+            "x": 1
+          },
+          "keys": [
+            "d"
+          ],
+          "depth": 62
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "$nest": {
+            "x": 1
+          },
+          "keys": [
+            "d"
+          ],
+          "depth": 62
+        }
+      }
+    },
+    {
+      "name": "depth_65_cut",
+      "input": {
+        "keep": "x",
+        "app": {
+          "$nest": {
+            "x": 1
+          },
+          "keys": [
+            "d"
+          ],
+          "depth": 63
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "$nest": {},
+          "keys": [
+            "d"
+          ],
+          "depth": 62
+        }
+      }
+    },
+    {
+      "name": "scalar_in_container_at_64_kept",
+      "input": {
+        "keep": "x",
+        "app": {
+          "$nest": 1,
+          "keys": [
+            "d"
+          ],
+          "depth": 63
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "$nest": 1,
+          "keys": [
+            "d"
+          ],
+          "depth": 63
+        }
+      }
+    },
+    {
+      "name": "deep_arrays_cut",
+      "input": {
+        "keep": "x",
+        "app": {
+          "$nest": "v",
+          "width": 1,
+          "depth": 70
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "$nest": [],
+          "width": 1,
+          "depth": 62
+        }
+      }
+    },
+    {
+      "name": "very_deep_cut",
+      "input": {
+        "keep": "x",
+        "app": {
+          "$nest": {
+            "x": 1
+          },
+          "keys": [
+            "d"
+          ],
+          "depth": 100000
+        }
+      },
+      "expected": {
+        "keep": "x",
+        "app": {
+          "$nest": {},
+          "keys": [
+            "d"
+          ],
+          "depth": 62
+        }
+      }
+    }
+  ]
+}

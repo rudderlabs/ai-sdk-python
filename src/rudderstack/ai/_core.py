@@ -56,7 +56,7 @@ from ._errors import (
     report_sdk,
     set_handler,
 )
-from ._json_safe import client_safe
+from ._json_safe import app_map, client_safe
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -228,7 +228,7 @@ def wrapper_context(integration: str | None, context: Mapping[str, Any] | None =
     ``context.library`` is left to the core SDK. An outer library's ``wrapperLibrary``
     is kept, nested inside ours.
     """
-    out = dict(context or {})
+    out = app_map(context)
     tag: dict[str, Any] = {
         "name": WRAPPER_NAME,
         "version": __version__,
@@ -1191,13 +1191,13 @@ def _emit(
         kwargs["timestamp"] = timestamp
     try:
         fitted = fit_properties(event, sampled)
-        properties = client_safe(event, fitted)
+        properties = client_safe(event, fitted, bounded=False)
         message = {
             "event": event,
             "userId": user_id,
             "anonymousId": anonymous_id,
             "properties": properties,
-            "context": client_safe(event, wrapper_context(integration, context)),
+            "context": client_safe(event, wrapper_context(integration, context), bounded=False),
         }
         # Sized before client_safe: only properties it left as they were are known to fit.
         if not fit_message(event, message, fitted is sampled and properties is fitted, integration):
@@ -1291,9 +1291,17 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
 
 def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
     """``context.sessionId`` from the cookies, unless the app set its own."""
-    if session_id is None or (context and "sessionId" in context):
-        return context
-    return {**(context or {}), "sessionId": session_id}
+    current = _current_context(context)
+    if session_id is None:
+        return current
+    has_session = (
+        context.has_key("sessionId")
+        if isinstance(context, _RestoredContext)
+        else context is not None and "sessionId" in context
+    )
+    if has_session:
+        return current
+    return {**app_map(current), "sessionId": session_id}
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -1996,12 +2004,25 @@ class _RestoredContext(Mapping[str, Any]):
 
     def merged(self) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        live = self._live.merged() if isinstance(self._live, _RestoredContext) else self._live
-        out = dict(live)
-        for key, value in self._stored.items():
-            if key not in out:
-                out[key] = value
-        return out
+        return self._merged()[0]
+
+    def _merged(self) -> tuple[dict[str, Any], set[str]]:
+        """Merge values and original key presence together, reading each supplying map once."""
+        if isinstance(self._live, _RestoredContext):
+            out, live_keys = self._live._merged()
+        else:
+            live = dict(self._live.items())
+            live_keys = set(live)
+            out = app_map(live, root=self._live)
+        stored = {key: value for key, value in self._stored.items() if key not in live_keys}
+        out.update(app_map(stored, root=self._stored))
+        return out, live_keys | self._stored.keys()
+
+    def has_key(self, key: str) -> bool:
+        """Whether a supplying map sets the key, even when its value is omitted."""
+        return (
+            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in set(self._live)
+        ) or key in self._stored
 
     def __getitem__(self, key: str) -> Any:
         return self.merged()[key]
@@ -2888,7 +2909,9 @@ class Interaction:
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
                 kept = (
-                    _detached({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS})
+                    _detached(
+                        app_map({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS}, root=stored)
+                    )
                     if stored
                     else {}
                 )
@@ -2900,6 +2923,9 @@ class Interaction:
                         else kept
                     )
                 session = snapshot.get("session_id")
+                # A cut app session still shadows the saved cookie, even when no context keys survive.
+                if stored is not None and "sessionId" in stored and "sessionId" not in kept:
+                    session = None
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
             if snapshot is not None:
@@ -2998,8 +3024,16 @@ class Interaction:
         return self._ended
 
     @sdk_callback
-    def _custom_properties(self, props: Mapping[str, Any]) -> dict[str, Any]:
-        return _drop_custom_content(props, self.capture)
+    def _custom_properties(
+        self, props: Mapping[str, Any], computed: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        kept = {
+            k: v
+            for k, v in _drop_custom_content(props, self.capture).items()
+            if _property_name(k) not in _RESERVED_PROPERTIES
+            and (computed is None or _property_name(k) not in computed)
+        }
+        return app_map(kept, root=props)
 
     def _sdk_scope(self, pricing: bool = False) -> _CallbackScope:
         return _CallbackScope(self, pricing)
@@ -3063,7 +3097,7 @@ class Interaction:
     @property
     def _message_context(self) -> Mapping[str, Any] | None:
         """The message ``context`` of every event of this run: its own, with the cookie session."""
-        return _with_session(_current_context(self._track_context), self.session_id)
+        return _with_session(self._track_context, self.session_id)
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
@@ -5125,15 +5159,21 @@ class Interaction:
             hides_session = False
             try:
                 with self._sdk_scope():
-                    app = {
-                        k: v
-                        for k, v in (_current_context(self._track_context) or {}).items()
-                        if k not in _SDK_CONTEXT_KEYS
-                    }
+                    current = _current_context(self._track_context)
+                    hides_session = (
+                        self._track_context.has_key("sessionId")
+                        if isinstance(self._track_context, _RestoredContext)
+                        else current is not None and "sessionId" in current
+                    )
+                    kept = (
+                        {k: v for k, v in current.items() if k not in _SDK_CONTEXT_KEYS}
+                        if current is not None
+                        else {}
+                    )
+                    app = app_map(kept, root=current)
                     if app:
-                        hides_session = "sessionId" in app
                         # In the JSON form the client sends it, so the snapshot always serializes.
-                        safe = client_safe("pause snapshot", app)
+                        safe = client_safe("pause snapshot", app, bounded=False)
                         text = json.dumps(
                             safe, default=_client_form, ensure_ascii=False, separators=(",", ":")
                         )
@@ -5240,11 +5280,7 @@ class Interaction:
                     self._fire_tool_event(call)
 
         masked = self._capture_response(response_text, drain_tools, freeze=True)
-        extras = {
-            k: v
-            for k, v in self._custom_properties(extra_properties or {}).items()
-            if _property_name(k) not in _RESERVED_PROPERTIES
-        }
+        extras = self._custom_properties(extra_properties or {})
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         while True:
             self._emit_pending_calls()
@@ -5863,11 +5899,7 @@ class Interaction:
                 computed = self._build_response_properties(
                     status, error_type, masked, pause_reason, block_reason
                 )
-                extras = {
-                    k: v
-                    for k, v in self._custom_properties(extra_properties or {}).items()
-                    if _property_name(k) not in _RESERVED_PROPERTIES and _property_name(k) not in computed
-                }
+                extras = self._custom_properties(extra_properties or {}, computed)
                 props = {**extras, **computed}
             except Exception as exc:
                 report("internal", "interaction.end", exc)
@@ -7219,9 +7251,8 @@ def track_action(
         }
         props.update({k: v for k, v in run.items() if v})
         if action_details:
-            details = dict(action_details)
             # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
-            details = _drop_custom_content(details, _current_capture())
+            details = _drop_custom_content(action_details, _current_capture())
             if isinstance(details.get("feedback_text"), str):
                 masked = redact_text(details["feedback_text"])
                 if masked is None:
@@ -7233,6 +7264,7 @@ def track_action(
                 if key in details and not (isinstance(details[key], str) and details[key]):
                     logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
                     details.pop(key)
+            details = app_map(details, root=action_details)
             if details:  # absent, never empty
                 props["action_details"] = details
         cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
@@ -7244,7 +7276,7 @@ def track_action(
             props,
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7343,7 +7375,7 @@ def track_score(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7483,7 +7515,7 @@ def track_classification(
             {**base, **props},
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )
@@ -7979,7 +8011,7 @@ def track_limit_reached(
             props,
             integration=MANUAL,
             context=_with_session(
-                _current_context(context if context is not None else ctx.context),
+                context if context is not None else ctx.context,
                 _helper_session(ctx, cookie),
             ),
         )

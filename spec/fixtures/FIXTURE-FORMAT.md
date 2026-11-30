@@ -394,6 +394,19 @@ Each case has `name`, `input`, and either `expected` or `expected_nodes` with `e
 `result_size_cases` pass `input` to a tool as its plain result (no app serializer). The tool's `result_size_bytes` must equal `result_size_bytes`: the UTF-8 size of the whole result as compact JSON, whatever its size, with a value referenced from several places counted at each place. Only captured content is budgeted: the size, like every field that isn't captured content (status, signals, rule inputs), is computed from the whole result exactly as without the budget.
 
 
+## app-value-cycles-v0.1.json
+
+Message context and custom properties the app passes keep everything except cyclic edges and containers nested past `max_depth` = 64 levels, which are left out as content capture leaves them out; the event is sent. This covers interaction, task and inherited context, `extraProperties` on end and pause, the context and `actionDetails` of `trackAction`, the context of `trackScore`, `trackClassification` and `trackLimitReached`, the tracing exporter's extra properties, and the context a pause snapshot carries. Only cycles and depth apply: the content-capture node budget, byte stripping and app serializers do not, and every other value is sent as before.
+
+The map the app passes is level 1, and the walk starts there. A container at level 65 or deeper is left out, and so is a reference to a container on its own path from that map (a cycle); its key or array element is dropped, with no `null` placeholder. A scalar inside a kept container is kept. A value referenced from several places is not a cycle and is kept at each place. Where an SDK merges maps (inherited context, context set when restoring a snapshot), each key's value is walked with the map that supplied it as its level 1.
+
+Each case has `name`, `input` (the map the app passes) and `expected` (what events carry for those keys). A driver builds both recursively, iteratively where a case nests deeply: `{ "$up": k }` is a reference to the container k levels above it (1 is the container that holds it; the input map is the outermost); `{ "$same": "x", "value": v }` places the built `v` and names it, and a later `{ "$same": "x" }` places that same value again, not a copy; `{ "$nest": v, "keys": [...], "depth": d }` and `{ "$nest": v, "width": w, "depth": d }` are as in capture-budget-v0.1.json. Ordinary arrays and objects recurse. Run every case for each of `targets`:
+
+- `context`: pass `input` as the interaction context, record one model call, pause, then resume from the snapshot's JSON form and end. Every event's context without `wrapperLibrary` equals `expected`, and so does the snapshot's `context`.
+- `extra_properties`: pass `input` as the extra properties of a pause and of the final end. Each `ai_response_received` carries `expected`'s keys with `expected`'s values.
+
+No case may stop the app, throw from an SDK call or lose an event.
+
 ## serializer-capture-v0.1.json (SDK-6948)
 
 This language-neutral fixture is shared byte for byte by Node, Python and Go.

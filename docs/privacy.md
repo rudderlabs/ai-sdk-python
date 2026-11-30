@@ -108,6 +108,8 @@ See [delivered result content](mcp.md#delivered-result-content) for MCP capture 
 
 ## Custom properties
 
+App context and extra properties silently omit cyclic edges and containers beyond 64 levels (counting each app map as level 1), dropping only the affected key or array element; shared references and all other values keep their existing encoding.
+
 Custom/extra properties named `prompt_text`, `response_text`, `feedback_text`, `intent_summary`,
 `explanation`, `call_reason` or `capability_detail` are dropped when content capture is off,
 with one warning per name.

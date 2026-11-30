@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from ._capture import SpanKinds
+from ._json_safe import app_map
 from ._span_budget import SPAN_COMPLETION_RESERVE_BYTES, mandatory_span_core, shed_span_attributes
 from ._span_event import default_resolve_identity, message_size, summary_properties, truncate_to_fit
 from ._span_otlp import encode_span
@@ -75,8 +76,9 @@ def _build_message(
     status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
     if "message" in status:
         props["status_message"] = status["message"]
-    for key, value in (extra_properties or {}).items():
-        props.setdefault(key, value)
+    if extra_properties is not None:
+        kept = {key: value for key, value in extra_properties.items() if key not in props}
+        props.update(app_map(kept, root=extra_properties))
     ids = identity if identity is not None else default_resolve_identity(span)
     message: dict[str, Any] = {
         "event": event_name,
