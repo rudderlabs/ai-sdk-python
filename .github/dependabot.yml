@@ -1,9 +1,13 @@
+# Security first (DAMP policy): Dependabot opens a separate PR for each security fix.
+# open-pull-requests-limit: 0 stops routine version-update PRs; the team reviews necessary
+# maintenance monthly. The routine groups stay for that review. No security group: a broad
+# group would put unrelated fixes in one PR.
 version: 2
 updates:
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
-      interval: 'weekly'
+      interval: 'monthly'
     cooldown:
       default-days: 7
       exclude:
@@ -11,11 +15,8 @@ updates:
     labels:
       - 'dependencies'
       - 'github_actions'
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     groups:
-      github-actions-security:
-        applies-to: 'security-updates'
-        patterns: ['*']
       github-actions-version:
         applies-to: 'version-updates'
         patterns: ['*']
@@ -25,18 +26,15 @@ updates:
   - package-ecosystem: 'uv'
     directory: '/'
     schedule:
-      interval: 'weekly'
+      interval: 'monthly'
     cooldown:
       default-days: 7
       exclude:
         - 'rudder-sdk-python'
     labels:
       - 'dependencies'
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 0
     groups:
-      uv-security:
-        applies-to: 'security-updates'
-        patterns: ['*']
       uv-version-non-major:
         applies-to: 'version-updates'
         patterns: ['*']
