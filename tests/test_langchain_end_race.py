@@ -1,13 +1,15 @@
 """end() and pause() wait for a LangChain model call that another thread is still reporting."""
 
+import contextlib
 import contextvars
 import threading
 import time
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage
-from langchain_core.outputs import ChatGeneration, LLMResult
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, LLMResult
 
 from rudderstack.ai import _core, _span, configure, register_price, start_interaction
 from rudderstack.ai.langchain import RudderStackCallbackHandler
@@ -406,3 +408,80 @@ def test_the_chat_span_is_inactive_while_its_call_is_recorded(analytics, monkeyp
         return active
 
     assert contextvars.copy_context().run(scenario) == [None]
+
+
+def end_on_call_delivery(monkeypatch, interaction):
+    """End the interaction once the call event is delivered, as an analytics client's track() might."""
+    record_call = interaction.record_call
+
+    def delivered(**call):
+        record_call(**call)
+        interaction.end()
+
+    monkeypatch.setattr(interaction, "record_call", delivered)
+
+
+def chat_span_sends(monkeypatch):
+    """The error each chat span is sent with: None, its own error type, or "cancelled"."""
+    send, sent = _span._send, []
+
+    def spy(handle, error, *args):
+        if handle.name.startswith("chat"):
+            sent.append(error)
+        return send(handle, error, *args)
+
+    monkeypatch.setattr(_span, "_send", spy)
+    return sent
+
+
+def assert_chat_span(analytics, sent, outcome):
+    """The chat span goes out once, as its model call finished."""
+    (span,) = [
+        e["properties"]
+        for e in analytics.named("ai_otel_span")
+        if e["properties"]["span_name"].startswith("chat")
+    ]
+    assert (span["status_code"], sent) == (("ok", [None]) if outcome == "end" else ("error", ["timeout"]))
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_call_delivery_reentering_end_sends_the_chat_span_as_it_finished(analytics, monkeypatch, outcome):
+    """The span's outcome is set before its call is recorded: an end() from that delivery keeps it."""
+    handler = RudderStackCallbackHandler()
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    run_id = started_call(handler, interaction, spans=True)
+    end_on_call_delivery(monkeypatch, interaction)
+    sent = chat_span_sends(monkeypatch)
+    report(handler, run_id, outcome)
+    assert_reported(analytics, outcome)
+    assert_chat_span(analytics, sent, outcome)
+
+
+class Streamed(GenericFakeChatModel):
+    fail: bool = False
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        usage = {"input_tokens": 100, "output_tokens": 5, "total_tokens": 105}
+        chunk = ChatGenerationChunk(message=AIMessageChunk(content="ok", usage_metadata=usage))
+        if run_manager:
+            run_manager.on_llm_new_token("ok", chunk=chunk)
+        yield chunk
+        if self.fail:
+            raise TimeoutError("slow")
+
+
+@pytest.mark.parametrize("outcome", ["end", "error"])
+def test_a_streamed_calls_delivery_reentering_end_sends_the_chat_span_as_it_finished(
+    analytics, monkeypatch, outcome
+):
+    configure(emit_llm_calls=True, emit_spans=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    end_on_call_delivery(monkeypatch, interaction)
+    sent = chat_span_sends(monkeypatch)
+    model = Streamed(messages=iter([]), fail=outcome == "error")
+    with interaction.activate(), contextlib.suppress(TimeoutError):
+        for _ in model.stream("q", config={"callbacks": [RudderStackCallbackHandler()]}):
+            pass
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call.get("error_type")) == (100, None if outcome == "end" else "timeout")
+    assert_chat_span(analytics, sent, outcome)

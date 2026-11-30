@@ -910,7 +910,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         spans, ended_ns = _core._config.emit_spans, time.time_ns()
         try:
             if spans:
-                safe_call(prepare_span, info.span, info, "on_llm_end", (response,))
+                safe_call(prepare_span, info.span, info, "on_llm_end", (response,), ended_ns)
             safe_call(self._record_llm_result, info, response)
         finally:
             self._settle_model(info, spans, ended_ns)
@@ -928,7 +928,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         spans, ended_ns, span_error = _core._config.emit_spans, time.time_ns(), None
         try:
             if spans:
-                span_error = safe_call(prepare_span, info.span, info, "on_llm_error", (error,))
+                span_error = safe_call(prepare_span, info.span, info, "on_llm_error", (error,), ended_ns)
             kind = error_type_for_exception(error)
             # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
             if not safe_call(_already_recorded, error):

@@ -121,10 +121,13 @@ def prepare(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) ->
     return error
 
 
-def prepare_model(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> str | None:
+def prepare_model(
+    handle: _span.SpanHandle | None, info: Any, name: str, args: Any, ended_ns: int
+) -> str | None:
     """Set a model span's final attributes and deactivate it, as its call is recorded before it is sent."""
     error = prepare(handle, info, name, args)
     if handle is not None:
+        handle.completed = (error, ended_ns)  # an end() during the record sends it completed, not cancelled
         restore(handle, info)
     return error
 

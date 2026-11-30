@@ -162,6 +162,8 @@ class SpanHandle:
     sending: bool = False
     integration_span: SpanHandle | None = None
     finished_ns: int | None = None
+    completed: tuple[Any, int] | None = None
+    """Framework work done but still being reported: (error, ended_ns), which cancellation sends instead."""
     masked_content_keys: set[str] = field(default_factory=set)
     seq: int = 0
     """Start order, compared with OTel model-call spans to tell which one is nested."""
@@ -206,7 +208,10 @@ class SpanHandle:
 
     def finish_cancelled(self) -> None:
         """Settle unfinished framework work when its interaction ends."""
-        self._end("cancelled", failed=True)
+        if self.completed is not None:
+            finish_integration(self, *self.completed)
+        else:
+            self._end("cancelled", failed=True)
 
     def detach_from_interaction(self) -> None:
         """Keep framework work open across an owned interaction's conclusion."""
