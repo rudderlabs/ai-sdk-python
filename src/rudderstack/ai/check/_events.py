@@ -18,9 +18,10 @@ if TYPE_CHECKING:
 
 SDK_NAMES = (
     "@rudderstack/ai",
+    "ai-sdk-dotnet",
     "ai-sdk-go",
     "rudderstack-ai",
-)  # context.wrapperLibrary.name: Node.js, Go, Python
+)  # context.wrapperLibrary.name: Node.js, .NET, Go, Python
 SPEC_EVENTS = {
     "ai_user_prompt_created",
     "ai_response_received",

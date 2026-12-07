@@ -34,7 +34,7 @@
           "type": "object",
           "required": ["name", "version", "integration"],
           "properties": {
-            "name": { "enum": ["@rudderstack/ai", "rudderstack-ai", "ai-sdk-go"] },
+            "name": { "enum": ["@rudderstack/ai", "rudderstack-ai", "ai-sdk-go", "ai-sdk-dotnet"] },
             "version": { "type": "string" },
             "integration": { "enum": ["tracing", "tracing/vercel-ai-sdk"] },
             "wrapperLibrary": { "type": "object" }
