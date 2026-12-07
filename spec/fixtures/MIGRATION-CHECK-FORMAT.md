@@ -1,6 +1,6 @@
 # Migration check fixture format (`migration-check-v0.1.json`)
 
-Shared, byte for byte, by the Node.js (`npx @rudderstack/ai check`), Python (`python -m rudderstack.ai.check`), Go (`aicheck`) and .NET (`dnx RudderStack.AI.Check`) migration checkers. Each SDK runs every case and compares its exit code and stdout with the expected ones, so the four print the same lines for the same capture.
+Shared, byte for byte, by the Node.js (`npx @rudderstack/ai check`), Python (`python -m rudderstack.ai.check`), Go (`aicheck`) and .NET (`dnx RudderStack.AI.Check check`) migration checkers. Each SDK runs every case and compares its exit code and stdout with the expected ones, so the four print the same lines for the same capture.
 
 ```json
 {
@@ -13,7 +13,7 @@ Shared, byte for byte, by the Node.js (`npx @rudderstack/ai check`), Python (`py
 }
 ```
 
-A driver runs the checker in process with the arguments `[what-changes]? <captures...> <args...>`: `what-changes` first for that command (Node.js also puts `check` first for the other), then each capture as the path `migration-check/<capture>.jsonl` next to this file (a capture without a file, such as `does-not-exist`, is a missing file), then `args` unchanged. It compares the exit code, and stdout exactly unless `stdout` is `null` (`--help`, whose usage names the SDK's own command). stderr is not compared. Every checker uses its bundled schemas: `spec/ai-events-v0.4.schema.json` and `spec/ai-client-events-v0.2.schema.json`.
+A driver runs the checker in process with the arguments `[what-changes]? <captures...> <args...>`: `what-changes` first for that command (Node.js and .NET also put `check` first for the other), then each capture as the path `migration-check/<capture>.jsonl` next to this file (a capture without a file, such as `does-not-exist`, is a missing file), then `args` unchanged. It compares the exit code, and stdout exactly unless `stdout` is `null` (`--help`, whose usage names the SDK's own command). stderr is not compared. Every checker uses its bundled schemas: `spec/ai-events-v0.4.schema.json` and `spec/ai-client-events-v0.2.schema.json`.
 
 The captures come from the `rudder-ai-events-verify` skill's tested fixtures and from real recordings of the four SDKs (`dotnet_recorder`, `go_recorder`, `node_recorder`, `python_recorder`); `formatting`, `mcp`, `duplicates`, `wc_edge_*` and the error captures cover the output rules below. The Python checker generates `stdout` and `exit_code`; regenerate them after an intended change and review the diff.
 
