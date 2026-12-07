@@ -9,7 +9,7 @@ dependencies = [
     "fastapi==0.143.0",
     "uvicorn==0.54.0",
     "openai==3.26.1",
-    "opentelemetry-instrumentation-fastapi==0.66b1",
+    "opentelemetry-instrumentation-fastapi==0.66b2",
     "opentelemetry-instrumentation-openai-v2==2.4b0",
     # 2.4b0 imports opentelemetry.util.genai.instruments, which 1.2b0 removed.
     "opentelemetry-util-genai==1.1b0",
