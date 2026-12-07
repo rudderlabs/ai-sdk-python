@@ -14,6 +14,23 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.18.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.17.0...v0.18.0) (2026-12-07)
+
+
+### Features
+
+* **check:** accept the .NET SDK's events [SDK-7490] ([#167](https://github.com/rudderlabs/ai-sdk-python/issues/167)) ([7950f9e](https://github.com/rudderlabs/ai-sdk-python/commit/7950f9ed194a8b89e3176e5d52902b93fcae1f27))
+
+
+### Miscellaneous
+
+* allow newer uv versions for dependabot ([#165](https://github.com/rudderlabs/ai-sdk-python/issues/165)) ([4f54b2f](https://github.com/rudderlabs/ai-sdk-python/commit/4f54b2fccc4fb3d4bd1a6219de9636f0381c894d))
+
+
+### Documentation
+
+* **spec:** correct the .NET checker invocation and changelog wording [SDK-7490] ([#168](https://github.com/rudderlabs/ai-sdk-python/issues/168)) ([c116de2](https://github.com/rudderlabs/ai-sdk-python/commit/c116de25a6088224019f71672e2c73dd7d360e53))
+
 ## [0.17.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.16.0...v0.17.0) (2026-11-30)
 
 
