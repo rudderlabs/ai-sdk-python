@@ -208,6 +208,29 @@ def test_chat_stream_collects_text_and_tool_call(analytics: Any, server: Any, oa
     assert p["output_tool_calls"] == [{"id": "call_9", "name": "lookup", "arguments": {"id": "9"}}]
 
 
+@pytest.mark.parametrize("later_id", ["", "call_other"])
+def test_streamed_tool_call_keeps_its_first_id(analytics: Any, server: Any, oai: Any, later_id: str) -> None:
+    # The output id is the call's tool_call_id: the first non-empty one streamed.
+    configure(emit_llm_calls=True, capture_content=True)
+    first = {"index": 0, "id": "call_9", "function": {"name": "lookup", "arguments": '{"id"'}}
+    later = {"index": 0, "id": later_id, "function": {"arguments": ':"9"}'}}
+    usage = {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12}
+    sse = "".join(
+        [
+            chunk({"tool_calls": [first]}),
+            chunk({"tool_calls": [later]}),
+            chunk({}, choices=[], usage=usage),
+            "data: [DONE]\n\n",
+        ]
+    )
+    server.script("chat", {"sse": sse})
+    with ai_interaction(user_id="u"):
+        for _ in oai.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True):
+            pass
+    (p,) = calls(analytics)
+    assert p["output_tool_calls"] == [{"id": "call_9", "name": "lookup", "arguments": {"id": "9"}}]
+
+
 def test_cut_off_stream_and_failed_call_keep_input(analytics: Any, server: Any, oai: Any) -> None:
     configure(emit_llm_calls=True, capture_content=True)
     server.script("chat", {"sse": chunk({"role": "assistant", "content": "Partial ans"}), "hang_after": True})

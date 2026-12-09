@@ -471,7 +471,7 @@ class _ChatStreamObserver(BaseStreamObserver):
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
                 shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
-                if get(tool_call, "id") is not None:
+                if get(tool_call, "id") and key not in self.shown_ids_by_key:  # the first ID, as tool_call_id
                     self.shown_ids_by_key[key] = get(shown, "id")
                 # a function tool's JSON arguments, or a custom tool's input
                 piece = get(get(tool_call, "function"), "arguments") or get(get(tool_call, "custom"), "input")
