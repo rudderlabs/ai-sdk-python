@@ -3,29 +3,18 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 import rudderstack.ai as ai
-from conftest import reset
 from rudderstack.ai import _json_safe
 from rudderstack.ai._call_content import MAX_NODES
 from rudderstack.ai._json_safe import app_map
-from test_cyclic_app_values import MemoryClient, record_call
+from test_cyclic_app_values import record_call
 
 # Unbounded, this graph takes minutes; bounded, well under a second. Loose for loaded CI runners.
 LIMIT_SECONDS = 5
-
-
-@pytest.fixture
-def memory_client() -> Iterator[MemoryClient]:
-    reset()
-    client = MemoryClient()
-    ai.configure(analytics=client, emit_llm_calls=True)
-    yield client
-    reset()
 
 
 def shared_graph(depth: int = 30) -> dict[str, Any]:
@@ -38,19 +27,17 @@ def shared_graph(depth: int = 30) -> dict[str, Any]:
     return {"keep": "x", "graph": level}
 
 
+@pytest.mark.parametrize("status", ["success", "error", "timeout", "cancelled", "incomplete"])
 @pytest.mark.parametrize("target", ["context", "extra_properties"])
-def test_shared_reference_graph_is_sent_in_bounded_time(memory_client: MemoryClient, target: str) -> None:
+def test_shared_reference_graph_is_sent_in_bounded_time(analytics: Any, target: str, status: str) -> None:
+    ai.configure(emit_llm_calls=True)
     values = shared_graph()
     started = time.perf_counter()
     run = ai.start_interaction(user_id="u", context=values if target == "context" else None)
     record_call(run)
-    run.end(extra_properties=values if target == "extra_properties" else None)
+    run.end(status=status, extra_properties=values if target == "extra_properties" else None)
     assert time.perf_counter() - started < LIMIT_SECONDS
-    assert [event["event"] for event in memory_client.events] == [
-        "ai_user_prompt_created",
-        "ai_llm_response_received",
-        "ai_response_received",
-    ]
+    assert analytics.names() == ["ai_user_prompt_created", "ai_llm_response_received", "ai_response_received"]
 
 
 def test_walk_stops_once_the_bound_is_reached(monkeypatch: pytest.MonkeyPatch) -> None:
