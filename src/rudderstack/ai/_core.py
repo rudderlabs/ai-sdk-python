@@ -3340,7 +3340,9 @@ class Interaction:
             fallback_used: Whether the app selected a fallback model or provider.
             byok: Whether the call used the end customer's provider key.
             first_token_ns: Observed first streamed output timestamp in time.time_ns() units. On a
-                successful call it also sets the answer's ``time_to_first_token_ms`` (earliest wins).
+                successful call with valid call timing (``started_ns`` supplied and the token within
+                the call's start/end boundaries), it also sets the answer's ``time_to_first_token_ms``
+                (earliest wins).
             server_tool_calls: Provider-hosted tool calls billed per call, by kind: ``{"web_search": 2}``.
 
         Returns:

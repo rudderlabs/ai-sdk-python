@@ -263,6 +263,50 @@ def test_record_call_first_token_that_is_not_the_answers(analytics, case):
     assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
 
 
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "valid",
+        "default_end",
+        "missing_start",
+        "invalid_start",
+        "invalid_end",
+        "token_before_start",
+        "token_after_end",
+    ],
+)
+@pytest.mark.parametrize("error_type", [None, "api_error", "timeout", "cancelled"])
+def test_documented_answer_ttft_requires_valid_call_timing(analytics, monkeypatch, boundary, error_type):
+    from rudderstack.ai import _core
+
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        monkeypatch.setattr(_core.time, "time_ns", lambda: start + 90_000_000)
+        started = None if boundary == "missing_start" else math.nan if boundary == "invalid_start" else start
+        ended = (
+            None
+            if boundary == "default_end"
+            else math.nan
+            if boundary == "invalid_end"
+            else start + 90_000_000
+        )
+        token_ms = -30 if boundary == "token_before_start" else 120 if boundary == "token_after_end" else 30
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=started,
+            ended_ns=ended,
+            first_token_ns=start + token_ms * 1_000_000,
+            error_type=error_type,
+        )
+    answer = analytics.one("ai_response_received")["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    valid = boundary in ("valid", "default_end")
+    assert call.get("time_to_first_token_ms") == (30 if valid else None)
+    assert answer.get("time_to_first_token_ms") == (30 if valid and error_type is None else None)
+
+
 def test_context_limit_message_cannot_override_http_auth_error():
     error = Exception("context window is unavailable")
     error.status_code = 403

@@ -72,8 +72,9 @@ Provider wrappers accept `call_purpose`, `fallback_used`, and `byok`; manual `re
 them too. Usage is grouped by call purpose as well as agent, provider, model, and service tier.
 Observed call boundaries produce per-call `latency_ms` and streamed `time_to_first_token_ms`.
 Manual integrations can supply `started_ns`, `ended_ns`, and `first_token_ns` using wall-clock
-nanoseconds. Unknown boundaries stay absent. A successful call's `first_token_ns` also sets the
-answer's `time_to_first_token_ms` (earliest wins).
+nanoseconds. Unknown boundaries stay absent. With valid call timing (`started_ns` supplied and
+`first_token_ns` within the call's start/end boundaries), a successful call's `first_token_ns`
+also sets the answer's `time_to_first_token_ms` (earliest wins).
 
 Declared tool events include `mcp_server` and the UTF-8 `result_size_bytes` of observed results,
 without copying result content. Report `error=True, error_type="denied"` to emit `tool_status="denied"`.
