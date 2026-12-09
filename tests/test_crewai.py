@@ -851,3 +851,20 @@ def test_openai_available_function_records_real_request(analytics, server, instr
         4,
         1,
     )
+
+
+def test_gemini_tool_request_keeps_the_function_call_id(analytics, instrumented):
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
+    part = {"function_call": {"id": "g1", "name": "lookup", "args": {"city": "Paris"}}}
+    event = events.LLMCallCompletedEvent(
+        call_id="c",
+        response=[part],
+        call_type="tool_call",
+        model="gemini-2.5-flash",
+        usage={"prompt_token_count": 2},
+    )
+    with ai_interaction(user_id="u"):
+        emit(SimpleNamespace(provider="gemini"), event)
+        flush()
+    p = analytics.one("ai_llm_response_received")["properties"]
+    assert p["output_tool_calls"] == [{"id": "g1", "name": "lookup", "arguments": {"city": "Paris"}}]

@@ -166,7 +166,7 @@ def _tool(call: Any, capture: bool) -> dict[str, Any]:
     if arguments is None:
         arguments = get(function, "args", get(function, "arguments"))
     return {
-        "id": get(call, "call_id") or get(call, "id") or get(call, "toolUseId"),
+        "id": get(call, "call_id") or get(call, "id") or get(call, "toolUseId") or get(function, "id"),
         "name": get(function, "name"),
         "args": parse_arguments(arguments) if capture else None,
     }
