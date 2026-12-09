@@ -1,6 +1,6 @@
 # Tracing reference
 
-`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]==0.15.0"`), which `all` does not include; importing it without the extra raises an `ImportError` that names it. Wrapper and manual spans need no OpenTelemetry SDK; they use an active OpenTelemetry API context when that optional API is importable. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload. Use it to analyse spans in the warehouse or forward them to an OTLP endpoint through a RudderStack destination; skip it if product events are all you need.
+`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]"`), which `all` does not include; importing it without the extra raises an `ImportError` that names it. Wrapper and manual spans need no OpenTelemetry SDK; they use an active OpenTelemetry API context when that optional API is importable. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload. Use it to analyse spans in the warehouse or forward them to an OTLP endpoint through a RudderStack destination; skip it if product events are all you need.
 
 | | Product events | Tracing |
 | --- | --- | --- |

@@ -25,7 +25,7 @@ Python 3.12 or later. Install the extra for each library you use ([extras and
 compatibility](docs/integrations.md#installation-extras)).
 
 ```bash
-pip install "rudderstack-ai[openai]==0.15.0"  # or: uv add "rudderstack-ai[openai]==0.15.0"
+pip install "rudderstack-ai[openai]" rudder-sdk-python  # or: uv add "rudderstack-ai[openai]" rudder-sdk-python
 ```
 
 No dependencies of its own. Events use your
