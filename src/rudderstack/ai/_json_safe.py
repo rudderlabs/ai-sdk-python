@@ -21,9 +21,9 @@ _KEPT = (str, bool, numbers.Number, type(None))
 # are, so a subclass's method runs once, below, and the client gets its result.
 _CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
-# Exactly these types are kept as they are, by the walk and by ``clean()``: no call needed to decide.
-# A tuple, not a set: membership must not hash a subclass's class.
-_SCALARS = (str, int, float, bool, type(None))
+# Exactly str, int, float, bool and None are kept as they are, by the walk and by ``clean()``: no call
+# needed to decide. Checked by identity, inline, so an app metaclass's __eq__ or __hash__ never runs.
+_NONE = type(None)
 _DROP = object()
 _CUT = object()
 
@@ -45,8 +45,12 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
             out = {}
             changed = False
             for key, item in value.items():
+                if not left[0]:
+                    changed = True  # the rest is left out
+                    break
                 # Counted and kept without a call: a built-in scalar is never on the path.
-                if type(item) in _SCALARS and left[0]:
+                t = type(item)
+                if t is str or t is int or t is float or t is bool or t is _NONE:
                     left[0] -= 1
                     out[key] = item
                     continue
@@ -58,7 +62,11 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
         items = []
         changed = False
         for item in value:
-            if type(item) in _SCALARS and left[0]:
+            if not left[0]:
+                changed = True
+                break
+            t = type(item)
+            if t is str or t is int or t is float or t is bool or t is _NONE:
                 left[0] -= 1
                 items.append(item)
                 continue
@@ -86,7 +94,10 @@ def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None 
     left = [MAX_NODES]
     out = {}
     for key, value in fields.items():
-        if type(value) in _SCALARS and left[0]:
+        if not left[0]:
+            break
+        t = type(value)
+        if t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
             out[key] = value
             continue
@@ -115,7 +126,10 @@ def _plain(value: Any, path: set[int] | None = None, depth: int = 0) -> bool:
         path.add(id(value))
         try:
             for item in value.values() if type(value) is dict else value:
-                if type(item) not in _SCALARS and not _plain(item, path, depth + 1):
+                t = type(item)
+                if not (t is str or t is int or t is float or t is bool or t is _NONE) and not _plain(
+                    item, path, depth + 1
+                ):
                     return False
             return True
         finally:

@@ -10,6 +10,9 @@ import pytest
 
 import rudderstack.ai as ai
 from conftest import reset
+from rudderstack.ai import _json_safe
+from rudderstack.ai._call_content import MAX_NODES
+from rudderstack.ai._json_safe import app_map
 from test_cyclic_app_values import MemoryClient, record_call
 
 # Unbounded, this graph takes minutes; bounded, well under a second. Loose for loaded CI runners.
@@ -48,3 +51,20 @@ def test_shared_reference_graph_is_sent_in_bounded_time(memory_client: MemoryCli
         "ai_llm_response_received",
         "ai_response_received",
     ]
+
+
+def test_walk_stops_once_the_bound_is_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    bounded = _json_safe._bounded
+
+    def counted(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return bounded(*args)
+
+    monkeypatch.setattr(_json_safe, "_bounded", counted)
+    values: dict[str, Any] = {}
+    values["refs"] = [values] * 300_000
+    values["more"] = [values] * 300_000
+    assert app_map(values) == {"refs": []}
+    assert calls <= MAX_NODES + 2
