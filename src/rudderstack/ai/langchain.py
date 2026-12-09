@@ -308,6 +308,16 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
     return messages(out)
 
 
+def _streamed_chunk_ids(msg: Any) -> list[dict[str, Any]]:
+    """The tool-call IDs a streamed message chunk carries, by chunk index."""
+    out: list[dict[str, Any]] = []
+    for raw in get(msg, "tool_call_chunks") or []:
+        c = _mapping(raw) or {}
+        if _text(c.get("id")):
+            out.append({"index": c["index"] if isinstance(c.get("index"), int) else 0, "id": c["id"]})
+    return out
+
+
 def _generation_tool_calls(msg: Any) -> list[dict[str, Any]]:
     """Tool calls a generation requested."""
     return [
@@ -865,27 +875,38 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             return
         info.seen = _clock()
         message = getattr(chunk, "message", None)
-        if info.content is not None:
-            safe_call(self._add_content, info.content, token, getattr(message, "tool_call_chunks", None))
-        if token or getattr(message, "tool_call_chunks", None):
+        tool_chunks = getattr(message, "tool_call_chunks", None)
+        # Marked before content capture, which can run the app's serializer.
+        if token or tool_chunks:
             if info.first_token_ns is None:
                 info.first_token_ns = time.time_ns()
             safe_call(info.interaction.mark_first_token)
+        if info.content is not None:
+            ids = None
+            if tool_chunks:
+                # IDs as the app's serializer shows them, as a finished message's are.
+                with info.interaction._sdk_scope():
+                    ids = safe_call(capture_value, message, _streamed_chunk_ids)
+            safe_call(self._add_content, info.content, token, tool_chunks, ids)
         safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
 
     @staticmethod
-    def _add_content(content: _Content, token: Any, tool_chunks: Any) -> None:
+    def _add_content(content: _Content, token: Any, tool_chunks: Any, ids: Any) -> None:
         """Streamed text and tool-call chunks (by index), so a stream that breaks keeps what arrived."""
         if isinstance(token, str) and len(content.text) < MAX_CHARS:  # output_text is cut there
             content.text += token[: MAX_CHARS - len(content.text)]
+        shown: dict[Any, Any] = {}
+        for e in ids if isinstance(ids, list) else []:
+            if isinstance(e, dict):
+                shown.setdefault(e.get("index"), e.get("id"))  # the first ID, as tool_call_id
         for raw in tool_chunks if isinstance(tool_chunks, list) else []:
             c = _mapping(raw) or {}
             index: int = c["index"] if isinstance(c.get("index"), int) else 0
             call = content.tool_chunks.setdefault(index, {"args": ""})
             if not call.get("name") and _text(c.get("name")):
                 call["name"] = c["name"]
-            if not call.get("id") and _text(c.get("id")):
-                call["id"] = c["id"]
+            if not call.get("id") and _text(shown.get(index)):
+                call["id"] = shown[index]
             if isinstance(c.get("args"), str):
                 call["args"] += c["args"]
 

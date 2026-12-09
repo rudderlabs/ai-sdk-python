@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -108,6 +109,57 @@ def test_langchain_broken_stream_keeps_input_and_partial_output(analytics: Recor
     assert p["input_messages"][0]["parts"] == [{"type": "text", "content": "Hi"}]
     assert p["output_text"] == "Looking"
     assert p["output_tool_calls"] == [{"id": "c1", "name": "lookup", "arguments": {"id": 7}}]
+
+
+class _AppChunk(AIMessageChunk):
+    """A chunk whose app serializer shows its own tool-call ID, after an optional delay."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        _AppChunk.on_dump()
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [{**c, "id": "app_9"} for c in data["tool_call_chunks"]]
+        return data
+
+    @staticmethod
+    def on_dump() -> None:
+        pass
+
+
+@pytest.mark.parametrize("raw_id", [None, "raw_9"])
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+def test_langchain_cut_off_stream_takes_tool_call_ids_from_the_serializer(
+    analytics: Recorder, capture: None, raw_id: str | None, end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        chunks = [{"index": 0, "name": "lookup", "args": '{"id": 7}', "id": raw_id}]
+        msg = _AppChunk(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    p = llm_call(analytics)
+    assert p["output_tool_calls"] == [{"id": "app_9", "name": "lookup", "arguments": {"id": 7}}]
+    assert "raw_9" not in json.dumps(p)
+
+
+def test_langchain_stream_marks_the_first_token_before_reading_its_content(
+    analytics: Recorder, capture: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1_000_000_000_000]
+    monkeypatch.setattr(time, "time_ns", lambda: now[0])
+    monkeypatch.setattr(_AppChunk, "on_dump", staticmethod(lambda: now.__setitem__(0, now[0] + 40_000_000)))
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        now[0] += 100_000_000
+        chunks = [{"index": 0, "name": "lookup", "args": "{}", "id": "c1"}]
+        msg = _AppChunk(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert llm_call(analytics)["time_to_first_token_ms"] == 100
 
 
 def test_langchain_content_is_off_without_capture(analytics: Recorder) -> None:
