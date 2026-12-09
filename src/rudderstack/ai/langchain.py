@@ -663,7 +663,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         elif finished is not None:
             info.parent_tool = finished.parent_tool
         with self._lock:
-            if active is None and lineage is not None and lineage.ended:  # ended meanwhile, as checked above
+            if info.interaction.ended:  # ended meanwhile: as above, nowhere to count it
                 self._remember_closed_locked(run_id)
                 return None
             evicted = self._runs.set_silent(run_id, info)

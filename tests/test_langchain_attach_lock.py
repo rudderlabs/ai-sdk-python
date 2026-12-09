@@ -5,11 +5,12 @@ one with an open model call takes the handler's lock to detach that call.
 """
 
 import threading
+from contextlib import nullcontext
 from uuid import uuid4
 
 import pytest
 
-from rudderstack.ai import _core, configure, start_interaction
+from rudderstack.ai import _core, ai_interaction, configure, start_interaction
 from rudderstack.ai.langchain import RudderStackCallbackHandler
 
 
@@ -112,21 +113,24 @@ def test_a_root_run_that_ends_an_interaction_with_an_open_call_does_not_hang(ana
         assert (response["response_status"], response["end_reason"]) == ("incomplete", "ttl_expired")
 
 
-def test_a_model_run_whose_parent_ends_while_it_starts_is_not_kept(analytics):
-    """Its parent's interaction ends (here from its metadata, as from another thread) before it is added."""
+@pytest.mark.parametrize("owner", ["parent run", "active scope"])
+def test_a_model_run_whose_interaction_ends_while_it_starts_is_not_kept(analytics, owner):
+    """The interaction ends (here from its metadata, as from another thread) before the run is added."""
     handler = RudderStackCallbackHandler()
-    root = uuid4()
-    handler.on_chain_start({}, {}, run_id=root, metadata={"user_id": "u"})
-    parent = handler._runs[root].interaction
-    child = uuid4()
-    handler.on_chat_model_start(
-        {},
-        [[]],
-        run_id=child,
-        parent_run_id=root,
-        metadata={"ls_provider": "openai", "agent_name": Ender(parent.end)},
-        invocation_params={"model": "gpt-4o"},
-    )
-    assert parent.ended
+    root = uuid4() if owner == "parent run" else None
+    with ai_interaction(user_id="u") if root is None else nullcontext() as scope:
+        if root is not None:
+            handler.on_chain_start({}, {}, run_id=root, metadata={"user_id": "u"})
+        interaction = scope or handler._runs[root].interaction
+        child = uuid4()
+        handler.on_chat_model_start(
+            {},
+            [[]],
+            run_id=child,
+            parent_run_id=root,
+            metadata={"ls_provider": "openai", "agent_name": Ender(interaction.end)},
+            invocation_params={"model": "gpt-4o"},
+        )
+    assert interaction.ended
     assert child not in handler._runs, "an ended interaction can't finish its open call, so the run stays"
-    assert not parent._open_streams
+    assert not interaction._open_streams
