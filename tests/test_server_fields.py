@@ -304,6 +304,22 @@ def test_span_twin_first_token_does_not_mark_a_call_that_stays_failed(analytics)
     assert "time_to_first_token_ms" not in props
 
 
+@pytest.mark.parametrize("span_first", [False, True])
+def test_twin_first_token_before_the_start_keeps_the_others(analytics, span_first):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "response_id": "r1"}
+        call |= {"started_ns": start - 10_000_000, "ended_ns": start + 90_000_000}
+        reports = [
+            lambda: interaction.record_call(**call, first_token_ns=start - 5_000_000),
+            lambda: interaction._record(**call, from_span=True, first_token_ns=start + 5_000_000),
+        ]
+        for report in reversed(reports) if span_first else reports:
+            report()
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 5
+
+
 def test_record_call_first_token_past_the_call_cap_marks_the_answer(analytics):
     configure(analytics=analytics, limits={"max_calls_per_interaction": 1})
     with ai_interaction(user_id="u") as interaction:

@@ -3798,6 +3798,8 @@ class Interaction:
                 and started_ns is not None
                 # The call's window was clamped when it ends before it starts; such timing is not valid.
                 and started_ns <= first_token_ns
+                # One before the segment start is not the answer's, and kept it would hide a twin's valid one.
+                and first_token_ns >= self._started_ns
                 and error_type is None
                 and not self._ended
                 and self._paused_at is None
