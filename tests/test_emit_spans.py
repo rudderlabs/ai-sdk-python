@@ -1011,6 +1011,25 @@ def test_captured_dates_match_in_product_events_and_spans(analytics: Any, enable
         assert not analytics.named("ai_otel_span")
 
 
+def test_wrapper_span_tool_call_parts_carry_the_call_id(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True, capture_content=True)
+    with ai.ai_interaction():
+        intercepted(
+            lambda **kwargs: {
+                "output_tool_calls": [
+                    {"id": "call_1", "name": "lookup", "arguments": '{"q": 1}'},
+                    {"id": "", "name": "noop"},
+                ]
+            }
+        )(model="m")
+    calls = [{"id": "call_1", "name": "lookup", "arguments": {"q": 1}}, {"name": "noop"}]
+    assert analytics.one("ai_llm_response_received")["properties"]["output_tool_calls"] == calls
+    span = attrs(analytics.one("ai_otel_span"))
+    assert span["gen_ai.output.messages"] == [
+        {"role": "assistant", "parts": [{"type": "tool_call", **c} for c in calls]}
+    ]
+
+
 @pytest.mark.parametrize("kind", ["dataclass", "object", "model", "tuple", "mapping"])
 @pytest.mark.parametrize("levels", [40, 64, 65])
 def test_typed_containers_count_one_depth_level(kind: str, levels: int) -> None:

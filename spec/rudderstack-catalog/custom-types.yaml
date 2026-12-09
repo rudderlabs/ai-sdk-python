@@ -118,6 +118,7 @@ spec:
       type: object
       description: Since v0.4 (SDK-6797). Requested tool call with OpenTelemetry GenAI-compatible naming; additional fields are allowed.
       properties:
+        - property: '#property:gen_ai_tool_call_id'
         - property: '#property:name'
           required: true
         - property: '#property:arguments'

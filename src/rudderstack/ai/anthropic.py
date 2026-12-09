@@ -212,7 +212,7 @@ def _record_message(provider: str) -> Any:
                     message,
                     lambda m: tool_calls(
                         [
-                            {"name": get(b, "name"), "args": get(b, "input")}
+                            {"id": get(b, "id"), "name": get(b, "name"), "args": get(b, "input")}
                             for b in get(m, "content") or []
                             if get(b, "type") in _TOOL_BLOCKS
                         ]
@@ -338,7 +338,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(block, "id"))
                 self.tool_names.append(get(block, "name"))
                 self.tool_args.append(get(block, "input"))
-                self.tool_shown[len(self.tool_args) - 1] = get(self.shown(block), "input")
+                shown = self.shown(block)
+                self.tool_shown[len(self.tool_args) - 1] = get(shown, "input")
+                self.tool_shown_ids[len(self.tool_args) - 1] = get(shown, "id")
                 self.mcp_servers.append(_mcp_server(block))
         elif kind == "content_block_delta":
             self.note_first_token()

@@ -348,7 +348,7 @@ def _draft_blocks(draft: _Draft, content: Any) -> None:
         elif kind in ("tool_use", "server_tool_use", "mcp_tool_use"):
             name = get(block, "name")
             if isinstance(name, str) and name:
-                draft.tools.append({"name": name, "arguments": get(block, "input")})
+                draft.tools.append({"id": get(block, "id"), "name": name, "arguments": get(block, "input")})
             draft.parts.extend(tool_call_part(get(block, "id"), name, get(block, "input")))
         else:
             draft.parts.extend(other_part(kind))

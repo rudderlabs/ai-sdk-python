@@ -188,7 +188,9 @@ def _responses_input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _chat_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
-    return tool_calls([{"name": _chat_tool_name(c), "args": _chat_tool_arguments(c)} for c in calls])
+    return tool_calls(
+        [{"id": get(c, "id"), "name": _chat_tool_name(c), "args": _chat_tool_arguments(c)} for c in calls]
+    )
 
 
 # Responses API incomplete reasons in Chat Completions' finish_reason terms.
@@ -441,6 +443,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
         self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
         self.shown_by_key: dict[tuple[Any, Any], list[str]] = {}  # as the tool call's serializer shows it
+        self.shown_ids_by_key: dict[tuple[Any, Any], Any] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -467,11 +470,13 @@ class _ChatStreamObserver(BaseStreamObserver):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
+                shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
+                if get(tool_call, "id") is not None:
+                    self.shown_ids_by_key[key] = get(shown, "id")
                 # a function tool's JSON arguments, or a custom tool's input
                 piece = get(get(tool_call, "function"), "arguments") or get(get(tool_call, "custom"), "input")
                 if piece:
                     self.arguments_by_key.setdefault(key, []).append(piece)
-                    shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
                     self.shown_by_key.setdefault(key, []).append(
                         get(get(shown, "function"), "arguments") or get(get(shown, "custom"), "input") or ""
                     )
@@ -488,6 +493,7 @@ class _ChatStreamObserver(BaseStreamObserver):
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         self.model = self.served_model or self.model
         self.tool_call_ids = list(self.tool_ids.values())
+        self.tool_shown_ids = {at: self.shown_ids_by_key.get(key) for at, key in enumerate(self.tool_ids)}
         self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
         self.tool_args = [
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
@@ -636,7 +642,11 @@ def _record_response(provider: str) -> Any:
                     response,
                     lambda r: tool_calls(
                         [
-                            {"name": _response_tool_name(i), "args": _response_tool_arguments(i)}
+                            {
+                                "id": get(i, "call_id") or get(i, "id"),
+                                "name": _response_tool_name(i),
+                                "args": _response_tool_arguments(i),
+                            }
                             for i in get(r, "output") or []
                             if str(get(i, "type") or "").endswith("_call")
                         ]
@@ -703,7 +713,9 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
                 self.tool_names.append(_response_tool_name(item))
                 self.tool_args.append(_response_tool_arguments(item))
-                self.tool_shown[len(self.tool_args) - 1] = _response_tool_arguments(self.shown(item))
+                shown = self.shown(item)
+                self.tool_shown[len(self.tool_args) - 1] = _response_tool_arguments(shown)
+                self.tool_shown_ids[len(self.tool_args) - 1] = get(shown, "call_id") or get(shown, "id")
                 self.mcp_servers.append(_response_mcp_server(item))
         elif kind == "response.output_item.done":  # the item with its full arguments
             item = get(chunk, "item")
@@ -711,7 +723,9 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             if item_id in self.tool_call_ids:
                 at = self.tool_call_ids.index(item_id)
                 self.tool_args[at] = _response_tool_arguments(item)
-                self.tool_shown[at] = _response_tool_arguments(self.shown(item))
+                shown = self.shown(item)
+                self.tool_shown[at] = _response_tool_arguments(shown)
+                self.tool_shown_ids[at] = get(shown, "call_id") or get(shown, "id")
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:

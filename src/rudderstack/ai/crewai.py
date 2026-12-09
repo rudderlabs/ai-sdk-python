@@ -339,7 +339,10 @@ def _handle_event(source: Any, event: Any) -> None:
                     "input_messages": _input(data["provider"], get(event, "messages")),
                     "output_text": response if isinstance(response, str) else None,
                     "output_tool_calls": tool_calls(
-                        [{"name": c["name"], "args": c["args"]} for c in data["requested_tools"]]
+                        [
+                            {"id": c["id"], "name": c["name"], "args": c["args"]}
+                            for c in data["requested_tools"]
+                        ]
                     ),
                 }
         elif kind == "llm_call_failed":

@@ -75,7 +75,7 @@ def test_langchain_chat_input_and_output(analytics: Recorder, capture: None) -> 
         },
     ]
     assert p["output_text"] == "Refunding."
-    assert p["output_tool_calls"] == [{"name": "refund", "arguments": {"id": 7}}]
+    assert p["output_tool_calls"] == [{"id": "c2", "name": "refund", "arguments": {"id": 7}}]
     assert "AAAA" not in json.dumps(p)
 
 
@@ -107,7 +107,7 @@ def test_langchain_broken_stream_keeps_input_and_partial_output(analytics: Recor
     p = llm_call(analytics)
     assert p["input_messages"][0]["parts"] == [{"type": "text", "content": "Hi"}]
     assert p["output_text"] == "Looking"
-    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": 7}}]
+    assert p["output_tool_calls"] == [{"id": "c1", "name": "lookup", "arguments": {"id": 7}}]
 
 
 def test_langchain_content_is_off_without_capture(analytics: Recorder) -> None:
@@ -141,7 +141,7 @@ async def test_agents_tool_loop_inputs_and_outputs(analytics: Recorder, capture:
         {"role": "system", "parts": [{"type": "text", "content": "Be brief."}]},
         {"role": "user", "parts": [{"type": "text", "content": "Where is it?"}]},
     ]
-    assert first["output_tool_calls"] == [{"name": "lookup", "arguments": {}}]
+    assert first["output_tool_calls"] == [{"id": "c1", "name": "lookup", "arguments": {}}]
     roles = [m["role"] for m in second["input_messages"]]
     assert roles == ["system", "user", "assistant", "tool"]
     assert second["input_messages"][2]["parts"][0]["name"] == "lookup"

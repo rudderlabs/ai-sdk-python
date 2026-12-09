@@ -230,6 +230,39 @@ def test_zero_timing_false_flags_and_unknown_timing(analytics):
     assert "time_to_first_token_ms" not in second
 
 
+def test_record_call_first_token_marks_the_answers_first_token_earliest_wins(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        for first_token_ms in (60, 30):
+            interaction.record_call(
+                provider="openai",
+                model="m",
+                started_ns=start,
+                ended_ns=start + 90_000_000,
+                first_token_ns=start + first_token_ms * 1_000_000,
+            )
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 30
+
+
+@pytest.mark.parametrize("case", ["before_the_interaction", "failed_call"])
+def test_record_call_first_token_that_is_not_the_answers(analytics, case):
+    configure(analytics=analytics, emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        before = case == "before_the_interaction"
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=start - 60_000_000 if before else start,
+            ended_ns=start + 90_000_000,
+            first_token_ns=start - 30_000_000 if before else start + 30_000_000,
+            error_type=None if before else "rate_limit",
+        )
+    assert analytics.one("ai_llm_response_received")["properties"]["time_to_first_token_ms"] == 30
+    assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
+
+
 def test_context_limit_message_cannot_override_http_auth_error():
     error = Exception("context window is unavailable")
     error.status_code = 403

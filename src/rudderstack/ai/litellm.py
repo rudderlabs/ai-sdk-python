@@ -226,6 +226,7 @@ class _StreamObserver(BaseStreamObserver):
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
         self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
         self.shown_by_key: dict[tuple[Any, Any], list[str]] = {}  # as the tool call's serializer shows it
+        self.shown_ids_by_key: dict[tuple[Any, Any], Any] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -250,10 +251,12 @@ class _StreamObserver(BaseStreamObserver):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
+                shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
+                if get(tool_call, "id") is not None:
+                    self.shown_ids_by_key[key] = get(shown, "id")
                 piece = get(get(tool_call, "function"), "arguments")
                 if piece:
                     self.arguments_by_key.setdefault(key, []).append(piece)
-                    shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
                     self.shown_by_key.setdefault(key, []).append(
                         get(get(shown, "function"), "arguments") or ""
                     )
@@ -264,6 +267,7 @@ class _StreamObserver(BaseStreamObserver):
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         self.tool_call_ids = list(self.tool_ids.values())
+        self.tool_shown_ids = {at: self.shown_ids_by_key.get(key) for at, key in enumerate(self.tool_ids)}
         self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
         self.tool_args = [
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None

@@ -3328,8 +3328,9 @@ class Interaction:
             input_messages: What was sent on this call, as GenAI messages
                 (``[{"role": "user", "parts": [{"type": "text", "content": "..."}]}]``). Sent as
                 ``input_messages`` (with ``input_truncated`` when the size cap cut it) under the same rule.
-            output_tool_calls: Tool calls the model requested (``{"name", "arguments"}``; JSON-string
-                arguments are parsed), sent as ``output_tool_calls`` under the same rule.
+            output_tool_calls: Tool calls the model requested (``{"id", "name", "arguments"}``; ``id`` is
+                the call's ``tool_call_id``, JSON-string arguments are parsed), sent as ``output_tool_calls``
+                under the same rule.
             integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
             service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
                 normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
@@ -3338,7 +3339,8 @@ class Interaction:
             call_purpose: App-set purpose; included in the usage grouping.
             fallback_used: Whether the app selected a fallback model or provider.
             byok: Whether the call used the end customer's provider key.
-            first_token_ns: Observed first streamed output timestamp in time.time_ns() units.
+            first_token_ns: Observed first streamed output timestamp in time.time_ns() units. On a
+                successful call it also sets the answer's ``time_to_first_token_ms`` (earliest wins).
             server_tool_calls: Provider-hosted tool calls billed per call, by kind: ``{"web_search": 2}``.
 
         Returns:
@@ -3782,6 +3784,17 @@ class Interaction:
                     else None
                 ),
             )
+            # The answer's first token, as a wrapper marks it; a failed attempt's is not the answer's.
+            if (
+                call.time_to_first_token_ms is not None
+                and first_token_ns is not None
+                and error_type is None
+                and not self._ended
+                and self._paused_at is None
+            ):
+                mark = self._started + (first_token_ns - self._started_ns) / 1e9
+                if mark >= self._started and (self._first_token is None or mark < self._first_token):
+                    self._first_token = mark
             # Match an unmatched counterpart by provider, compatible model, and closest overlapping window.
             cap = _limits().max_calls_per_interaction
             if duplicate is None:

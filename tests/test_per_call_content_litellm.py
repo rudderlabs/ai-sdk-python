@@ -156,7 +156,7 @@ async def test_async_stream_collects_text_and_tool_calls(analytics: Any, server:
     (p,) = calls(analytics)
     assert p["call_index"] == 1 and p["input_messages"] == [text("user", "Weather?")]
     assert p["output_text"] == "Checking."
-    assert p["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert p["output_tool_calls"] == [{"id": "call_w", "name": "get_weather", "arguments": {"city": "Paris"}}]
 
 
 def test_tool_calls_and_their_results_in_the_next_call(analytics: Any, server: Any, lite: Any) -> None:
@@ -176,7 +176,9 @@ def test_tool_calls_and_their_results_in_the_next_call(analytics: Any, server: A
         litellm.completion(model="openai/gpt-4o-mini", messages=messages, **lite)
     first, second = calls(analytics)
     assert first["call_index"] == 1 and "output_text" not in first
-    assert first["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert first["output_tool_calls"] == [
+        {"id": "call_w", "name": "get_weather", "arguments": {"city": "Paris"}}
+    ]
     assert second["call_index"] == 2 and second["output_text"] == "It is 20C."
     assert second["input_messages"] == [
         text("user", "Weather in Paris?"),

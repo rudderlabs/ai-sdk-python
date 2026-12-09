@@ -311,15 +311,23 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
 def _generation_tool_calls(msg: Any) -> list[dict[str, Any]]:
     """Tool calls a generation requested."""
     return [
-        {"name": p["name"], **({"arguments": p["arguments"]} if "arguments" in p else {})}
+        {
+            **({"id": p["id"]} if "id" in p else {}),
+            "name": p["name"],
+            **({"arguments": p["arguments"]} if "arguments" in p else {}),
+        }
         for p in _message_tool_calls(msg)
     ]
 
 
 def _streamed_tool_calls(chunks: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Streamed tool-call chunks of one run: the name and the arguments' JSON so far."""
+    """Streamed tool-call chunks of one run: the ID, the name and the arguments' JSON so far."""
     return [
-        {"name": c["name"], **({"arguments": parse_tool_value(c["args"])} if c["args"] else {})}
+        {
+            **({"id": c["id"]} if c.get("id") else {}),
+            "name": c["name"],
+            **({"arguments": parse_tool_value(c["args"])} if c["args"] else {}),
+        }
         for c in chunks.values()
         if c.get("name")
     ]
@@ -876,6 +884,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             call = content.tool_chunks.setdefault(index, {"args": ""})
             if not call.get("name") and _text(c.get("name")):
                 call["name"] = c["name"]
+            if not call.get("id") and _text(c.get("id")):
+                call["id"] = c["id"]
             if isinstance(c.get("args"), str):
                 call["args"] += c["args"]
 
