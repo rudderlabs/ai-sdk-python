@@ -3790,6 +3790,9 @@ class Interaction:
             if (
                 call.time_to_first_token_ms is not None
                 and first_token_ns is not None
+                and started_ns is not None
+                # The call's window was clamped when it ends before it starts; such timing is not valid.
+                and started_ns <= first_token_ns
                 and error_type is None
                 and not self._ended
                 and self._paused_at is None

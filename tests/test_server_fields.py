@@ -263,6 +263,20 @@ def test_record_call_first_token_that_is_not_the_answers(analytics, case):
     assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
 
 
+def test_record_call_with_reversed_boundaries_is_not_the_answers_first_token(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=start + 90_000_000,
+            ended_ns=start + 30_000_000,
+            first_token_ns=start + 30_000_000,
+        )
+    assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
+
+
 @pytest.mark.parametrize(
     "boundary",
     [
