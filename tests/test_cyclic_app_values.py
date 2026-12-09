@@ -593,3 +593,14 @@ def test_deep_decoder_output_keeps_the_existing_encoding_failure(
     assert not memory_client.events
     assert decoder.calls == 1
     assert "track failed (RecursionError)" in caplog.text
+
+
+def test_scalar_subclass_with_an_unhashable_class_is_kept() -> None:
+    class Unhashable(type):
+        __hash__ = None  # type: ignore[assignment]
+
+    class Text(str, metaclass=Unhashable):
+        pass
+
+    value = Text("x")
+    assert app_map({"a": value, "b": [value]}) == {"a": value, "b": [value]}

@@ -22,7 +22,8 @@ _KEPT = (str, bool, numbers.Number, type(None))
 _CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
 # Exactly these types are kept as they are, by the walk and by ``clean()``: no call needed to decide.
-_SCALARS = frozenset((str, int, float, bool, type(None)))
+# A tuple, not a set: membership must not hash a subclass's class.
+_SCALARS = (str, int, float, bool, type(None))
 _DROP = object()
 _CUT = object()
 
