@@ -277,8 +277,9 @@ class _ConverseStreamObserver(BaseStreamObserver):
         if tool is not None:
             self.tool_positions[get(start_event, "contentBlockIndex")] = len(self.tool_call_ids)
             self.tool_call_ids.append(get(tool, "toolUseId"))
-            shown = get(self.shown(get(start_event, "start")), "toolUse")
-            self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "toolUseId")
+            if self.interaction.captures_wrapper_content:
+                shown = get(self.shown(get(start_event, "start")), "toolUse")
+                self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "toolUseId")
             self.tool_names.append(get(tool, "name"))
             self.tool_args.append(None)
         delta_event = get(chunk, "contentBlockDelta")

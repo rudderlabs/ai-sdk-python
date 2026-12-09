@@ -513,8 +513,9 @@ class _GoogleStreamObserver(BaseStreamObserver):
                 for part in _parts(content):
                     if (call := _function_call(part)) is not None:
                         self.tool_call_ids.append(get(call, "id"))
-                        shown = _function_call(self.shown(part))
-                        self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "id")
+                        if self.interaction.captures_wrapper_content:
+                            shown = _function_call(self.shown(part))
+                            self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "id")
                         self.tool_names.append(get(call, "name"))
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
@@ -537,7 +538,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.tool_names.append(None)
             self.tool_args.append(None)
         self.tool_call_ids[index] = self.tool_call_ids[index] or get(call, "id")
-        if get(call, "id") is not None:
+        if get(call, "id") and index not in self.tool_shown_ids:  # the first ID, as tool_call_id
             self.tool_shown_ids[index] = get(shown, "id")
         self.tool_names[index] = self.tool_names[index] or get(call, "name")
         args = _assembled_args(call, self.tool_args[index])
