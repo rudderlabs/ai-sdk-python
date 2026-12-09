@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
+from importlib.metadata import version
 from typing import Any
 
 import pytest
@@ -164,7 +165,7 @@ async def test_client_seen_and_tool_calls(local_analytics):
     seen = local_analytics.one("mcp_client_seen")
     assert seen["properties"] == {
         "server_name": "workspace-mcp",
-        "server_version": "1.30.0",
+        "server_version": version("mcp"),  # FastMCP's default: the mcp package version
         "client_name": "claude-ai",
         "client_title": "Claude",
         "client_version": "0.9.2",

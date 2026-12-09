@@ -29,24 +29,27 @@ dependencies = []
 [project.optional-dependencies]
 # Ranges are the tested window: CI runs the lowest and the highest versions they allow.
 openai = ["openai>=2.0.0,<4"]
-anthropic = ["anthropic>=1.0.0,<2"]
+# 0.68.0: the first release with the beta tool runner (anthropic.beta_tool).
+anthropic = ["anthropic>=0.68.0,<3"]
 # 1.37.24: first release whose Converse usage carries cacheReadInputTokens / cacheWriteInputTokens.
 bedrock = ["boto3>=1.37.24,<2", "botocore>=1.37.24,<2"]
 # 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
 langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
-google-genai = ["google-genai>=2.0.0,<3"]
+# 1.51.0: the first release whose FunctionCall carries partial_args (streamed tool arguments).
+google-genai = ["google-genai>=1.51.0,<4"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
 openai-agents = ["openai-agents>=0.8.4,<0.27"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
-# Native-provider event bus fields verified on 1.15.39.
-crewai = ["crewai>=1.15.39,<2"]
-# Tool callback signatures and async context behavior verified on 3.4.1.
-dspy = ["dspy>=3.4.1,<4"]
+# 1.15.23: the first release with BaseLLM._wrap_call_method, which the native-provider hook wraps.
+crewai = ["crewai>=1.15.23,<2"]
+# 3.3.0: the first release whose ToolCall carries the provider call ID, used to join native tool calls.
+dspy = ["dspy>=3.3.0,<4"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
-# earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
-mcp = ["mcp>=1.30.0,<3"]
+# earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.28.0: the tested
+# floor; on 1.27 and earlier the 1.x adapter keeps a remembered client's name past a new initialize.
+mcp = ["mcp>=1.28.0,<3"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
@@ -271,6 +274,8 @@ filterwarnings = [
     "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google.genai.*",
     # Newer LiteLLM builds pydantic models from ReadOnly TypedDicts; pydantic warns, which `error` would raise.
     "ignore:Items? .* (is|are) using the `ReadOnly` qualifier:UserWarning",
+    # FastMCP settings before mcp 1.29 leave a forward reference that current pydantic-settings warns about.
+    "ignore:Field 'lifespan' has an incomplete definition:UserWarning",
 ]
 
 [tool.coverage.run]

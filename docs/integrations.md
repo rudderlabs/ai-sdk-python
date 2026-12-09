@@ -46,7 +46,7 @@ Kickoffs flush their events automatically.
 - **Cost:** register prices for your models. CrewAI events have token usage, but no billed cost. Cache reads and writes receive their registered rates. Anthropic's event does not retain cache-write TTL, so this integration uses the default cache-write rate; one-hour cache writes cannot be priced separately from these events.
 - **Errors:** LLM failures carry only a string, with no exception/status attribute on the source. Explicit HTTP codes and exception names in it feed the shared classifier: a 401 is `auth_error`, a 429 `rate_limit`; a missing model's 404 and unstructured text become `api_error`. Tool error events retain exceptions and use the full classifier. Error strings are never stored as content.
 - **Tools:** requested tools in native responses count even with content capture off or when execution never follows. Provider request IDs and tool names join them with usage events so each execution counts once. Usage events record the name, agent, outcome and measured duration. `ToolUsageErrorEvent`, `ToolUsageFinishedEvent.failure` and `ToolFailureDetectedEvent` mark failures; cache hits count as successful logical uses with zero execution duration. Started/error/finished events of the same execution are counted once, including provider-wrapper tool calls matched through the core. Failure-detected events join the execution by agent identity and tool name even though CrewAI emits them from the agent rather than the tool. Args/results reach declared tool-event rules only with `capture_content=True`; emitted content uses the shared masking pipeline. With content capture off, no prompt, answer, tool args or result text is retained by this integration.
-- **Lifecycle:** instrumentation is idempotent. `uninstrument_crewai()` flushes, restores emit and kickoff methods it still owns. The tested floor is CrewAI 1.15.39 (`>=1.15.39,<2`). Its dependency constraints require OpenAI 2, MCP 1 and Pydantic below 2.13; the repository tests it in a separate pinned `crewai` group.
+- **Lifecycle:** instrumentation is idempotent. `uninstrument_crewai()` flushes, restores emit and kickoff methods it still owns. The tested floor is CrewAI 1.15.23 (`>=1.15.23,<2`). Its dependency constraints require OpenAI 2, MCP 1 and Pydantic below 2.13; the repository tests it in a separate pinned `crewai` group.
 
 For `Agent.kickoff`, `LiteAgent` or `Flow.kickoff` without a crew, flush explicitly **before leaving the interaction**, even on failures. RudderStack's general `flush()` does not wait for CrewAI event recording:
 
@@ -140,7 +140,7 @@ from rudderstack.ai.anthropic import wrap_anthropic
 client = wrap_anthropic(Anthropic())
 ```
 
-`wrap_anthropic(client, *, analytics=None, provider="anthropic")`. Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async, and `with_options()` / `copy()` copies. `with_raw_response` emits only wrapper spans with `emit_spans=True`, without parsing the body or recording product calls. `AnthropicBedrock` and `AnthropicVertex` are not detected: pass `provider="aws.bedrock"` or `"gcp.vertex_ai"`. Extra: `anthropic>=1.0.0,<2`.
+`wrap_anthropic(client, *, analytics=None, provider="anthropic")`. Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async, and `with_options()` / `copy()` copies. `with_raw_response` emits only wrapper spans with `emit_spans=True`, without parsing the body or recording product calls. `AnthropicBedrock` and `AnthropicVertex` are not detected: pass `provider="aws.bedrock"` or `"gcp.vertex_ai"`. Extra: `anthropic>=0.68.0,<3`; `messages.parse` exists from 0.77.0.
 
 - `finish_reason` is Anthropic's `stop_reason` as sent (`end_turn`, `tool_use`, `max_tokens`, `refusal`...). A last answer at `max_tokens` is `incomplete` with `error_type: length`; `refusal` stays `success`. A stream that ends without `message_stop` is a failed call (`api_error`) with the tokens seen so far, unpriced.
 - `input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also `cached_input_tokens`, writes `cache_write_tokens`, and one-hour writes (`cache_creation.ephemeral_1h_input_tokens`) `cache_write_1h_tokens`. `usage.output_tokens_details.thinking_tokens`, when reported, is `reasoning_tokens`.
@@ -157,7 +157,7 @@ client = wrap_google_genai(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 vertex = wrap_google_genai(genai.Client(vertexai=True, project="my-project", location="us-central1"))
 ```
 
-`wrap_google_genai(client, *, analytics=None, provider=None)`. Tracks `models.generate_content`, `models.generate_content_stream` and the `send_message` / `send_message_stream` of chats from `chats.create`, sync and async (`client.aio`), including parallel function calls and automatic function calling. Provider is `gcp.gemini` for the Gemini API and `gcp.vertex_ai` for a Vertex AI client (`vertexai=True`), as in every other integration; `provider=` overrides it, used as given. The two are priced separately: register a price for each provider you call. A price registered for `google` still prices `gcp.gemini`, and one for `google.vertex` `gcp.vertex_ai` (a price for the exact provider wins). `model` is the response's `model_version`, else the requested model. Extra: `google-genai>=2.0.0,<3`.
+`wrap_google_genai(client, *, analytics=None, provider=None)`. Tracks `models.generate_content`, `models.generate_content_stream` and the `send_message` / `send_message_stream` of chats from `chats.create`, sync and async (`client.aio`), including parallel function calls and automatic function calling. Provider is `gcp.gemini` for the Gemini API and `gcp.vertex_ai` for a Vertex AI client (`vertexai=True`), as in every other integration; `provider=` overrides it, used as given. The two are priced separately: register a price for each provider you call. A price registered for `google` still prices `gcp.gemini`, and one for `google.vertex` `gcp.vertex_ai` (a price for the exact provider wins). `model` is the response's `model_version`, else the requested model. Extra: `google-genai>=1.51.0,<4`.
 
 - Tokens: input is `prompt_token_count` (which already includes `cached_content_token_count`) plus `tool_use_prompt_token_count`; output is `candidates_token_count` plus `thoughts_token_count`, and `thoughts_token_count` is also `reasoning_tokens`. So input + output equals Google's `total_token_count`, and thinking tokens are priced once, at the output rate. `cached_content_token_count` is `cached_input_tokens`. Without `thoughts_token_count` there is no `reasoning_tokens`.
 - Streamed `usage_metadata` is a running total: the last value wins, never a sum.
@@ -418,15 +418,15 @@ LangGraph and Deep Agents are covered through LangChain.
 | --- | --- | --- |
 | Python | 3.12+ | 3.12, 3.13, 3.14 |
 | `openai` | `>=2.0.0,<4` | 2.0.0 and latest |
-| `anthropic` | `>=1.0.0,<2` | 1.0.0 and latest |
-| `google-genai` | `>=2.0.0,<3` | 2.0.0 and latest |
+| `anthropic` | `>=0.68.0,<3` | 0.68.0 and latest |
+| `google-genai` | `>=1.51.0,<4` | 1.51.0 and latest |
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
 | `openai-agents` | `>=0.8.4,<0.27` | 0.8.4 and latest |
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
-| `crewai` | `>=1.15.39,<2` | 1.15.39, native Anthropic and the real event bus |
+| `crewai` | `>=1.15.23,<2` | 1.15.39, native Anthropic and the real event bus |
 | `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |
-| `mcp` (MCP servers) | `>=1.30.0,<3` | 1.30.0 and latest |
+| `mcp` (MCP servers) | `>=1.28.0,<3` | 1.28.0, 1.30.0 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` (tracing) | `>=1.30.0,<2` | 1.30.0 and latest |
 | `rudder-sdk-python` | 2.1.4 or later 2.x (earlier releases refuse a message over 32 KiB as they send it, ASCII-escaped, so non-ASCII events within the budget can be refused), or any object with its `track()` signature | 2.2.1 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |

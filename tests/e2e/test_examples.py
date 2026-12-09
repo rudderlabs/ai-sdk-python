@@ -307,9 +307,10 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     write_key = f"wk_google_{uuid.uuid4().hex[:6]}"
     result = run_script("google-genai-quickstart", example_env(data_plane, write_key, False, "GEMINI"))
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
-    assert [r["_path"] for r in data_plane.requests] == [
-        "/v1beta/models/gemini-3.5-flash-lite:generateContent",
-        "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent",
+    # google-genai 3.x calls v1, earlier releases v1beta.
+    assert [r["_path"].split("/", 2)[2] for r in data_plane.requests] == [
+        "models/gemini-3.5-flash-lite:generateContent",
+        "models/gemini-3.5-flash-lite:streamGenerateContent",
     ]
     events = events_for(data_plane, write_key, 2)
     assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]

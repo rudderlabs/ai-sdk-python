@@ -388,7 +388,10 @@ async def test_async_client_generate_and_stream(analytics, server):
 def test_embed_content_passes_through_untracked(analytics, server):
     with pytest.raises(errors.APIError):  # the mock has no embeddings route
         wrap_google_genai(client(server)).models.embed_content(model="gemini-embedding-001", contents="Hi")
-    assert [r["_path"] for r in server.requests] == ["/v1beta/models/gemini-embedding-001:batchEmbedContents"]
+    # google-genai 3.x calls v1, earlier releases v1beta.
+    assert [r["_path"].split("/", 2)[2] for r in server.requests] == [
+        "models/gemini-embedding-001:batchEmbedContents"
+    ]
     assert analytics.events == []
 
 
