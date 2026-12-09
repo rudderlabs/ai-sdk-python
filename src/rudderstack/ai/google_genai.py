@@ -425,8 +425,13 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
     target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
 
 
-# Errors of a request that was sent: the SDK's API error, or its HTTP client's (httpx, aiohttp).
-_REQUEST_ERRORS = (("google.genai.errors", "APIError"), ("httpx", "HTTPError"), ("aiohttp", "ClientError"))
+# Errors of a request that was sent: the SDK's API error, or its HTTP client's (httpx, httpx2, aiohttp).
+_REQUEST_ERRORS = (
+    ("google.genai.errors", "APIError"),
+    ("httpx", "HTTPError"),
+    ("httpx2", "HTTPError"),
+    ("aiohttp", "ClientError"),
+)
 
 
 def _from_request(exc: BaseException | None) -> bool:

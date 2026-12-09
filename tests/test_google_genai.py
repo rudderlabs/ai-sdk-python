@@ -460,3 +460,19 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
             observer.finish("error", exc)
     counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
     assert counts == [1, 2]
+
+
+@pytest.mark.parametrize("module", ["httpx", "httpx2"])
+def test_a_transport_error_after_a_tool_call_counts_as_another_call(analytics, module):
+    # google-genai 3.x sends through httpx2 when it is installed.
+    http = pytest.importorskip(module)
+    from rudderstack.ai.google_genai import _GoogleStreamObserver
+
+    chunk = types.GenerateContentResponse.model_validate(
+        reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
+    )
+    with ai_interaction(user_id="u") as interaction:
+        observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
+        observer.on_chunk(chunk)
+        observer.finish("error", http.ConnectError("connection refused"))
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
