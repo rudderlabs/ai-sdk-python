@@ -42,8 +42,8 @@ google-genai = ["google-genai>=1.51.0,<4"]
 openai-agents = ["openai-agents>=0.8.4,<0.27"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
-# 1.15.23: the first release with BaseLLM._wrap_call_method, which the native-provider hook wraps.
-crewai = ["crewai>=1.15.23,<2"]
+# Native-provider event bus fields verified on 1.15.39.
+crewai = ["crewai>=1.15.39,<2"]
 # 3.3.0: the first release whose ToolCall carries the provider call ID, used to join native tool calls.
 dspy = ["dspy>=3.3.0,<4"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
