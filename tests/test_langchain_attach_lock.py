@@ -110,3 +110,23 @@ def test_a_root_run_that_ends_an_interaction_with_an_open_call_does_not_hang(ana
     assert response["llm_call_count"] == 1
     if trigger in ("ttl", "cap"):
         assert (response["response_status"], response["end_reason"]) == ("incomplete", "ttl_expired")
+
+
+def test_a_model_run_whose_parent_ends_while_it_starts_is_not_kept(analytics):
+    """Its parent's interaction ends (here from its metadata, as from another thread) before it is added."""
+    handler = RudderStackCallbackHandler()
+    root = uuid4()
+    handler.on_chain_start({}, {}, run_id=root, metadata={"user_id": "u"})
+    parent = handler._runs[root].interaction
+    child = uuid4()
+    handler.on_chat_model_start(
+        {},
+        [[]],
+        run_id=child,
+        parent_run_id=root,
+        metadata={"ls_provider": "openai", "agent_name": Ender(parent.end)},
+        invocation_params={"model": "gpt-4o"},
+    )
+    assert parent.ended
+    assert child not in handler._runs, "an ended interaction can't finish its open call, so the run stays"
+    assert not parent._open_streams
