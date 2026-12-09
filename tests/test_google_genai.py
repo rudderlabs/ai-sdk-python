@@ -462,16 +462,72 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
     assert counts == [1, 2]
 
 
-def test_an_httpx2_error_after_a_tool_call_counts_as_another_call(analytics):
-    # google-genai 3.x sends through httpx2 when it is installed.
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize("error", ["ConnectError", "ReadTimeout"])
+async def test_an_httpx2_error_after_a_tool_call_counts_as_another_call(analytics, asynchronous, chat, error):
     httpx2 = pytest.importorskip("httpx2")
-    from rudderstack.ai.google_genai import _GoogleStreamObserver
+    if int(genai.__version__.split(".")[0]) < 3:
+        pytest.skip("httpx2 transport support requires google-genai 3.x")
 
-    chunk = types.GenerateContentResponse.model_validate(
-        reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
+    requests = []
+    failure = getattr(httpx2, error)("transport failed")
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 2:
+            raise failure
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))["sse"],
+        )
+
+    transport = httpx2.MockTransport(respond)
+    http_client = httpx2.Client(transport=transport)
+    async_http_client = httpx2.AsyncClient(transport=transport)
+    original = genai.Client(
+        api_key="test-key",
+        http_options=types.HttpOptions(
+            httpx_client=http_client,
+            httpx_async_client=async_http_client,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
     )
-    with ai_interaction(user_id="u") as interaction:
-        observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
-        observer.on_chunk(chunk)
-        observer.finish("error", httpx2.ConnectError("connection refused"))
-    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+    google = wrap_google_genai(original)
+    config = types.GenerateContentConfig(tools=[get_weather])
+    target = google.aio if asynchronous else google
+    chunks = []
+
+    async def read():
+        if chat:
+            conversation = target.chats.create(model=MODEL, config=config)
+            stream = conversation.send_message_stream("Weather in Paris?")
+        else:
+            stream = target.models.generate_content_stream(
+                model=MODEL, contents="Weather in Paris?", config=config
+            )
+        if asynchronous:
+            async for chunk in await stream:
+                chunks.append(chunk)
+        else:
+            chunks.extend(stream)
+
+    try:
+        with ai_interaction(user_id="u"), pytest.raises(type(failure)) as caught:
+            await read()
+        assert caught.value is failure
+    finally:
+        await original.aio.aclose()
+        original.close()
+        await async_http_client.aclose()
+        http_client.close()
+
+    assert len(requests) == 2
+    assert any(chunk.function_calls for chunk in chunks)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (10, 3)
+    assert (p["response_status"], p["error_type"]) == (
+        ("timeout", "timeout") if error == "ReadTimeout" else ("error", "api_error")
+    )
