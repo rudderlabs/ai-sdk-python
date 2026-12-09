@@ -1536,6 +1536,7 @@ class _Call:
     byok: bool | None = None
     latency_ms: int | None = None
     time_to_first_token_ms: int | None = None
+    answer_first_token_ns: int | None = None  # also the answer's, while the call's outcome is success
     fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
     call_index: int | None = (
         None  # 1-based order in the interaction (the first call a folded group stands for)
@@ -1588,6 +1589,9 @@ class _Call:
         ):
             if getattr(self, name) is None:
                 setattr(self, name, getattr(later, name))
+        # Either report may hold the first token; the merged outcome decides whether the answer uses it.
+        tokens = [t for t in (self.answer_first_token_ns, later.answer_first_token_ns) if t is not None]
+        self.answer_first_token_ns = min(tokens, default=None)
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.cost_explicit = other.cost_explicit
@@ -3787,6 +3791,7 @@ class Interaction:
                 ),
             )
             # The answer's first token, as a wrapper marks it; a failed attempt's is not the answer's.
+            # Kept on the call, since a twin report can still correct the call to a failure.
             if (
                 call.time_to_first_token_ms is not None
                 and first_token_ns is not None
@@ -3797,9 +3802,7 @@ class Interaction:
                 and not self._ended
                 and self._paused_at is None
             ):
-                mark = self._started + (first_token_ns - self._started_ns) / 1e9
-                if mark >= self._started and (self._first_token is None or mark < self._first_token):
-                    self._first_token = mark
+                call.answer_first_token_ns = first_token_ns
             # Match an unmatched counterpart by provider, compatible model, and closest overlapping window.
             cap = _limits().max_calls_per_interaction
             if duplicate is None:
@@ -3968,6 +3971,10 @@ class Interaction:
                 if len(self._calls) < cap:
                     self._calls.append(call)
                 else:
+                    if call.answer_first_token_ns is not None:
+                        # A call past the cap is never merged again: its first token is settled now.
+                        self._first_token = self._earlier_token(self._first_token, call.answer_first_token_ns)
+                        call.answer_first_token_ns = None
                     call.span_id = None
                     call.answer_text = None
                     call.content = None  # calls past the cap only keep totals
@@ -4000,6 +4007,11 @@ class Interaction:
         self._emit_pending_calls(ready_only=True)
         self._report_cap()
         return True
+
+    def _earlier_token(self, earliest: float | None, first_token_ns: int) -> float | None:
+        """``earliest`` or a call's first token, whichever is first; one before the segment is not its own."""
+        mark = self._started + (first_token_ns - self._started_ns) / 1e9
+        return mark if mark >= self._started and (earliest is None or mark < earliest) else earliest
 
     def _stamp_call(self, call: _Call) -> None:
         """A model call by an agent settles the wait on that agent's earlier tool calls."""
@@ -6078,8 +6090,13 @@ class Interaction:
                 props["primary_provider"] = primary[0]
 
         props["latency_ms"] = round_half_up((time.monotonic() - self._started) * 1000)
-        if self._first_token is not None:
-            props["time_to_first_token_ms"] = round_half_up((self._first_token - self._started) * 1000)
+        first_token = self._first_token
+        # A recorded call's first token counts only while the call's merged outcome is a success.
+        for c in calls:
+            if c.answer_first_token_ns is not None and c.error_type is None:
+                first_token = self._earlier_token(first_token, c.answer_first_token_ns)
+        if first_token is not None:
+            props["time_to_first_token_ms"] = round_half_up((first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
         # Pending forced tools and tools the pause waits on stay in the snapshot; a later segment counts them.

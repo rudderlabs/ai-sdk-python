@@ -277,6 +277,43 @@ def test_record_call_with_reversed_boundaries_is_not_the_answers_first_token(ana
     assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
 
 
+def test_record_call_first_token_is_dropped_when_a_span_twin_fails_the_call(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call, response_id="r1", first_token_ns=start + 5_000_000)
+        # The tracing report of the same response corrects it to a failure.
+        assert interaction.record_span_call(**call, response_id="r1", error_type="timeout")
+        interaction.record_call(**call, response_id="retry", first_token_ns=start + 30_000_000)
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["usage_breakdown"][0]["error_count"]) == (2, 1)
+    assert props["time_to_first_token_ms"] == 30
+
+
+def test_span_twin_first_token_does_not_mark_a_call_that_stays_failed(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call, response_id="r2", error_type="timeout")
+        # _record, not record_span_call: the tracing path's own mark ignores the call's outcome.
+        assert interaction._record(**call, response_id="r2", from_span=True, first_token_ns=start + 5_000_000)
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["usage_breakdown"][0]["error_count"]) == (1, 1)
+    assert "time_to_first_token_ms" not in props
+
+
+def test_record_call_first_token_past_the_call_cap_marks_the_answer(analytics):
+    configure(analytics=analytics, limits={"max_calls_per_interaction": 1})
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call)
+        interaction.record_call(**call, first_token_ns=start + 30_000_000)
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 30
+
+
 @pytest.mark.parametrize(
     "boundary",
     [
