@@ -928,14 +928,6 @@ def _json_bytes(ch: str) -> int:
     return len(json.dumps(ch, ensure_ascii=False).encode(errors="backslashreplace")) - 2
 
 
-def _longest(pool: list[_Leaf]) -> _Leaf | None:
-    best: _Leaf | None = None
-    for leaf in pool:
-        if leaf[2] > (best[2] if best else 0):
-            best = leaf
-    return best
-
-
 def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMessage] | None:
     """Input messages within ``over`` bytes of the budget (the event's compact JSON, in UTF-8 bytes).
 
@@ -949,25 +941,28 @@ def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMe
     """
     kept = list(messages)
     first = next((i for i, m in enumerate(kept) if m.get("role") != "system"), len(kept))
-    while over > 0 and len(kept) > first + 1:
-        dropped = kept.pop(first)
-        over -= _bytes(dropped) + 1
+    end = first
+    while over > 0 and len(kept) > end + 1:
+        over -= _bytes(kept[end]) + 1
+        end += 1
+    del kept[first:end]  # one cut: a pop per message is quadratic in long histories
     if over <= 0:
         return kept
     copied = copy.deepcopy(kept)
-    while over > 0:
-        leaves: list[_Leaf] = []
-        for m in copied:
-            _leaves(m, leaves, m.get("role") == "system")
-        target = _longest([leaf for leaf in leaves if not leaf[3]]) or _longest(leaves)
-        if target is None:
-            return None
-        holder, key, _, _ = target
+    leaves: list[_Leaf] = []
+    for m in copied:
+        _leaves(m, leaves, m.get("role") == "system")
+    # Each cut empties its string or ends the trim, and no other length changes, so one stable sort gives
+    # the order picking the longest each time would: non-system first, then longest, ties in message order.
+    order = sorted((leaf for leaf in leaves if leaf[2]), key=lambda leaf: (leaf[3], -leaf[2]))
+    for holder, key, _, _ in order:
         chars = list(holder[key])
         while chars and over > 0:
             over -= _json_bytes(chars.pop())
         holder[key] = "".join(chars)
-    return copied
+        if over <= 0:
+            return copied
+    return None
 
 
 # Shared builders keep request parts consistent across integrations; masking and caps happen later.
