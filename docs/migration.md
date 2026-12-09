@@ -13,7 +13,7 @@ app.analytics = Recorder("events.jsonl")  # wherever the app's rudderstack.analy
 The recorder creates the file in the current folder, where it's easy to commit by accident: record outside the repo (for example in a temp folder) or add the capture file to `.gitignore`.
 
 ```bash
-pip install "rudderstack-ai[check]==0.15.0"
+pip install "rudderstack-ai[check]"
 python -m rudderstack.ai.check events.jsonl --expect-legacy chatTurnCompleted \
   --feature support_bot --surface web --user-id demo_user_1 --expect-joins
 python -m rudderstack.ai.check legacy-off.jsonl --absent chatTurnCompleted

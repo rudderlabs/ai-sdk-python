@@ -20,7 +20,7 @@
 
 ## Setup
 
-Install the `mcp` extra (`pip install "rudderstack-ai[mcp]==0.15.0"`, `mcp>=1.30.0,<3`, so an app already on 1.x keeps it); the module itself imports without it. Call `wrap_mcp_server` once, before serving. It returns the same server; tools, resources and prompts stay untouched.
+Install the `mcp` extra (`pip install "rudderstack-ai[mcp]"`, `mcp>=1.30.0,<3`, so an app already on 1.x keeps it); the module itself imports without it. Call `wrap_mcp_server` once, before serving. It returns the same server; tools, resources and prompts stay untouched.
 
 ```python
 from mcp.server.mcpserver import MCPServer
