@@ -14,7 +14,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from ._call_content import MAX_DEPTH
+from ._call_content import MAX_DEPTH, MAX_NODES
 
 _KEPT = (str, bool, numbers.Number, type(None))
 # The client calls these types' own float(), isoformat() or decode(): only the built-ins pass as they
@@ -25,7 +25,11 @@ _DROP = object()
 _CUT = object()
 
 
-def _bounded(value: Any, path: set[int], depth: int) -> Any:
+def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
+    # Each place counts, so shared references can't multiply the work past the capture node budget.
+    if not left[0]:
+        return _CUT
+    left[0] -= 1
     if id(value) in path:
         return _CUT
     if not isinstance(value, _CONTAINERS):
@@ -38,7 +42,7 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
             out = {}
             changed = False
             for key, item in value.items():
-                copied = _bounded(item, path, depth + 1)
+                copied = _bounded(item, path, depth + 1, left)
                 changed |= copied is not item
                 if copied is not _CUT:
                     out[key] = copied
@@ -46,7 +50,7 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
         items = []
         changed = False
         for item in value:
-            copied = _bounded(item, path, depth + 1)
+            copied = _bounded(item, path, depth + 1, left)
             changed |= copied is not item
             if copied is not _CUT:
                 items.append(copied)
@@ -60,13 +64,17 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
 
 
 def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Copy app containers without cycles or excess depth, rooted at the original map before filtering."""
+    """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
+
+    Rooted at the original map before filtering.
+    """
     if fields is None:
         return {}
     path = {id(fields if root is None else root)}
+    left = [MAX_NODES]
     out = {}
     for key, value in fields.items():
-        copied = _bounded(value, path, 1)
+        copied = _bounded(value, path, 1, left)
         if copied is not _CUT:
             out[key] = copied
     return out

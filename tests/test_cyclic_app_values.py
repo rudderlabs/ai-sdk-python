@@ -571,9 +571,10 @@ def test_unencodable_array_item_still_drops_the_whole_array(
     assert "value with no JSON form" in caplog.text
 
 
-def test_app_maps_have_no_capture_node_budget() -> None:
+def test_app_maps_reach_at_most_the_capture_node_budget() -> None:
     values = {"items": [None] * 100_001}
-    assert len(app_map(values)["items"]) == 100_001
+    # The list is one of the 100,000 values reached.
+    assert len(app_map(values)["items"]) == 99_999
 
 
 def test_deep_decoder_output_keeps_the_existing_encoding_failure(
