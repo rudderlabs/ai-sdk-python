@@ -21,6 +21,8 @@ _KEPT = (str, bool, numbers.Number, type(None))
 # are, so a subclass's method runs once, below, and the client gets its result.
 _CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
+# Exactly these types are kept as they are, by the walk and by ``clean()``: no call needed to decide.
+_SCALARS = frozenset((str, int, float, bool, type(None)))
 _DROP = object()
 _CUT = object()
 
@@ -42,6 +44,11 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
             out = {}
             changed = False
             for key, item in value.items():
+                # Counted and kept without a call: a built-in scalar is never on the path.
+                if type(item) in _SCALARS and left[0]:
+                    left[0] -= 1
+                    out[key] = item
+                    continue
                 copied = _bounded(item, path, depth + 1, left)
                 changed |= copied is not item
                 if copied is not _CUT:
@@ -50,6 +57,10 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
         items = []
         changed = False
         for item in value:
+            if type(item) in _SCALARS and left[0]:
+                left[0] -= 1
+                items.append(item)
+                continue
             copied = _bounded(item, path, depth + 1, left)
             changed |= copied is not item
             if copied is not _CUT:
@@ -74,6 +85,10 @@ def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None 
     left = [MAX_NODES]
     out = {}
     for key, value in fields.items():
+        if type(value) in _SCALARS and left[0]:
+            left[0] -= 1
+            out[key] = value
+            continue
         copied = _bounded(value, path, 1, left)
         if copied is not _CUT:
             out[key] = copied
@@ -98,8 +113,10 @@ def _plain(value: Any, path: set[int] | None = None, depth: int = 0) -> bool:
             return False
         path.add(id(value))
         try:
-            items = value.values() if type(value) is dict else value
-            return all(_plain(v, path, depth + 1) for v in items)
+            for item in value.values() if type(value) is dict else value:
+                if type(item) not in _SCALARS and not _plain(item, path, depth + 1):
+                    return False
+            return True
         finally:
             path.remove(id(value))
     # Anything else is copied by _clean, so the client reads that copy, not the app's object again.

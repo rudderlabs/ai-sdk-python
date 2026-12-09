@@ -111,6 +111,18 @@ def test_interaction_manual() -> None:
     record(measure(Scenario("interaction/manual", "ai_interaction with one record_call", sdk=sdk)))
 
 
+def test_interaction_app_context() -> None:
+    settings()
+    context = {f"key_{i}": {"a": i, "b": f"value-{i}", "c": [1, 2, 3], "d": {"e": True}} for i in range(50)}
+
+    def sdk() -> None:
+        with ai_interaction(**USER, context=context) as interaction:
+            interaction.record_call(provider="openai", model="gpt-4.1-mini", input_tokens=12, output_tokens=5)
+
+    what = "ai_interaction with one record_call and a 50-key nested context"
+    record(measure(Scenario("interaction/app-context", what, sdk=sdk)))
+
+
 def test_interaction_openai() -> None:
     settings()
     record(measure(openai_scenario("interaction/openai", "one wrapped chat completion")))
