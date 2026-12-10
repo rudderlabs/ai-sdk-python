@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import copy
 import functools
+import inspect
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ._call_content import (
@@ -424,35 +425,79 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
     target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
 
 
-_REQUEST_HOOK = "google_genai_request"  # call details key: the reading stream's callback per request started
+_SENT = "google_genai_sent"  # call details key: the call's _Sent
+
+
+@dataclass
+class _Sent:
+    """The requests google-genai sent for one call; automatic function calling sends one per round."""
+
+    count: int = 0
+    first: int | None = None  # contents in the first request
+    calls: list[Any] = field(default_factory=list)  # function calls the latest request sent back
+
+    def sending(self, request_dict: Any) -> None:
+        contents = list(get(request_dict, "contents") or [])
+        self.count += 1
+        if self.first is None:
+            self.first = len(contents)
+        else:
+            self.calls = [
+                call
+                for content in contents[self.first :]
+                for p in _parts(content)
+                if (call := _function_call(p))
+            ]
 
 
 def _track_requests() -> None:
-    """Tell a tracked stream when google-genai starts another streamed request while it reads."""
+    """Note each request google-genai sends during a tracked call (patched once per process)."""
     from google.genai._api_client import BaseApiClient
 
-    sync, asynchronous = BaseApiClient.request_streamed, BaseApiClient.async_request_streamed
-    if getattr(sync, "_rudderstack", False):
-        return
+    def sending(request_dict: Any) -> None:
+        sent = (_call_details.get() or {}).get(_SENT)
+        if sent is not None:
+            sent.sending(request_dict)
 
-    def started() -> None:
-        hook = (_call_details.get() or {}).get(_REQUEST_HOOK)
-        if hook is not None:
-            safe_call(hook)
+    def tracked(original: Callable[..., Any]) -> Callable[..., Any]:
+        if inspect.iscoroutinefunction(original):
 
-    @functools.wraps(sync)
-    def request_streamed(self: Any, *args: Any, **kwargs: Any) -> Any:
-        started()
-        return sync(self, *args, **kwargs)
+            @functools.wraps(original)
+            async def send_async(
+                self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any
+            ) -> Any:
+                safe_call(sending, request_dict)
+                return await original(self, http_method, path, request_dict, *a, **k)
 
-    @functools.wraps(asynchronous)
-    async def async_request_streamed(self: Any, *args: Any, **kwargs: Any) -> Any:
-        started()
-        return await asynchronous(self, *args, **kwargs)
+            send: Any = send_async
+        else:
 
-    request_streamed._rudderstack = True  # type: ignore[attr-defined]
-    cast(Any, BaseApiClient).request_streamed = request_streamed
-    cast(Any, BaseApiClient).async_request_streamed = async_request_streamed
+            @functools.wraps(original)
+            def send(self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any) -> Any:
+                safe_call(sending, request_dict)
+                return original(self, http_method, path, request_dict, *a, **k)
+
+        send._rudderstack = True
+        return cast(Callable[..., Any], send)
+
+    for name in ("request", "request_streamed", "async_request", "async_request_streamed"):
+        original = getattr(BaseApiClient, name)
+        if not getattr(original, "_rudderstack", False):
+            setattr(BaseApiClient, name, tracked(original))
+
+
+def _failed_calls(interaction: Interaction, details: dict[str, Any]) -> int:
+    """A failed call's model calls: one per request sent, with the function calls of earlier rounds."""
+    sent = details.get(_SENT)
+    if sent is None or sent.count < 2:
+        return 1
+    if sent.calls:
+        interaction.record_tool_call(
+            tool_call_ids=[get(c, "id") for c in sent.calls],
+            tool_names=[get(c, "name") for c in sent.calls],
+            tool_args=[get(c, "args") for c in sent.calls],
+        )
+    return int(sent.count)
 
 
 class _GoogleStreamObserver(BaseStreamObserver):
@@ -468,14 +513,9 @@ class _GoogleStreamObserver(BaseStreamObserver):
         self._current: _Usage | None = None
         self._request_finished = False
         self._request_called_tool = False
-        self._next_request_started = False
         self.afc_enabled = True
         self._open: int | None = None  # the tool call whose arguments are still streaming
         self._history_turns: list[tuple[Any, Any]] = []
-        self.details[_REQUEST_HOOK] = self._request_started
-
-    def _request_started(self) -> None:
-        self._next_request_started = self._request_finished
 
     def on_chunk(self, chunk: Any) -> bool:
         parts = _response_parts(chunk)
@@ -509,7 +549,6 @@ class _GoogleStreamObserver(BaseStreamObserver):
         if reason:
             self.finish_reason = reason
             self._request_finished = True
-            self._next_request_started = False
         turns = _afc_turns(chunk)
         if len(turns) > len(self._history_turns):
             self._history_turns = turns
@@ -542,8 +581,16 @@ class _GoogleStreamObserver(BaseStreamObserver):
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
             self.usage_complete = False
-        if status == "error" and self._request_finished and self._next_request_started:
-            self.call_count += 1  # the next request (automatic function calling's) is the one that failed
+        sent = self.details.get(_SENT)
+        if status == "error" and sent is not None and sent.count > self.call_count:
+            # Every request sent is a call: the failed one, and rounds the SDK read without yielding.
+            unseen_calls = sent.calls[len(self.tool_call_ids) :]
+            for call in unseen_calls:
+                self.tool_call_ids.append(get(call, "id"))
+                self.tool_names.append(get(call, "name"))
+                self.tool_args.append(get(call, "args"))
+            self.usage_complete = self.usage_complete and not unseen_calls
+            self.call_count = sent.count
         super().finish(status, exc)
 
     def _note_call(self, call: Any, shown: Any = None) -> None:
@@ -642,6 +689,9 @@ def _interceptor(
     def on_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
         _record_request(interaction, kwargs)
         safe_call(_note_input, interaction, kwargs, chat)
+        details = _call_details.get()
+        if details is not None:
+            details[_SENT] = _Sent()  # runs in the call's own details
 
     return build_interceptor(
         provider=provider,
@@ -654,6 +704,7 @@ def _interceptor(
         is_stream=lambda _: stream,
         request=_request,
         model=lambda kwargs: kwargs.get("model") or chat_model,
+        failed_calls=_failed_calls,
     )
 
 

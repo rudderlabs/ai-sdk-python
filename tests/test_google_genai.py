@@ -449,61 +449,98 @@ def test_a_tool_failing_during_automatic_function_calling_counts_no_extra_call(a
 def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytics):
     from google.genai import errors as genai_errors
 
-    from rudderstack.ai.google_genai import _REQUEST_HOOK, _GoogleStreamObserver
+    from rudderstack.ai.google_genai import _SENT, _GoogleStreamObserver, _Sent
 
     chunk = types.GenerateContentResponse.model_validate(
         reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
     )
-    for started in (False, True):  # an error after the tool call, before or after the next request starts
+    user = {"role": "user", "parts": [{"text": "Hi"}]}
+    result = {"role": "user", "parts": [{"functionResponse": {"name": "get_weather", "response": {}}}]}
+    # An error after the tool call, before or after automatic function calling sends the next request.
+    for requests in ([[user]], [[user], [user, {"role": "model", "parts": [weather("w1")]}, result]]):
         with ai_interaction(user_id="u") as interaction:
             observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
+            observer.details[_SENT] = sent = _Sent()
+            for contents in requests:
+                sent.sending({"contents": contents})
             observer.on_chunk(chunk)
-            if started:
-                observer.details[_REQUEST_HOOK]()
             observer.finish("error", genai_errors.APIError(429, {}))
-    counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
-    assert counts == [1, 2]
+    counts = [
+        (e["properties"]["llm_call_count"], e["properties"]["tool_call_count"])
+        for e in analytics.named("ai_response_received")
+    ]
+    assert counts == [(1, 1), (2, 1)]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize(("drop", "sent"), [("abort", 2), ("abort_body", 2), ("abort_after", 1)])
-async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_for_a_sent_request(
-    analytics, server, asynchronous, drop, sent
+@pytest.mark.parametrize(
+    "method", ["generate_content", "generate_content_stream", "send_message", "send_message_stream"]
+)
+@pytest.mark.parametrize(
+    ("drop", "sent"),
+    [
+        ("abort", 2),  # a follow-up request gets no answer
+        ("abort", 3),
+        ("abort_body", 2),  # a follow-up answers, then drops before its first chunk
+        ("abort_body", 3),
+        ("abort_after", 1),  # the response that called the tool is cut off
+    ],
+)
+async def test_a_dropped_connection_counts_every_request_sent(
+    analytics, server, asynchronous, method, drop, sent
 ):
-    # Real sockets: httpx or httpx2 (sync) and aiohttp (async), whichever the installed SDK uses.
-    sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))
-    if drop == "abort":  # the follow-up request gets no answer; aiohttp retries it once on a new connection
-        server.script("google.stream", sse, {"abort": True}, {"abort": True})
-    elif drop == "abort_body":  # the follow-up answers, then drops before its first chunk
-        server.script("google.stream", sse, {"sse": "", "abort_after": True})
-    else:  # the response that called the tool is cut off
-        server.script("google.stream", {**sse, "abort_after": True})
-    google = wrap_google_genai(client(server))
+    # Real sockets: httpx or httpx2 (sync) and aiohttp or httpx (async), whichever the installed SDK uses.
+    stream = method.endswith("_stream")
+    route = "google.stream" if stream else "google.generate"
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    if drop == "abort_after":
+        body = (
+            as_sse(reply([weather("w1")], usage))["sse"]
+            if stream
+            else json.dumps(reply([weather("w1")], usage))
+        )
+        server.script(route, {"sse": body[: len(body) // 2], "abort_after": True})
+    else:
+        rounds = [(as_sse if stream else as_json)(reply([weather(f"w{i}")], usage)) for i in range(1, sent)]
+        failed = {"abort": True} if drop == "abort" else {"sse": "", "abort_after": True}
+        # aiohttp under google-genai 1.x resends a request that got no answer once, on a new connection.
+        server.script(route, *rounds, failed, {"abort": True})
+    # One attempt: the SDK would otherwise resend a request that got no answer, after a backoff.
+    original = genai.Client(
+        api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
+    )
+    google = wrap_google_genai(original)
+    target = google.aio if asynchronous else google
     config = types.GenerateContentConfig(tools=[get_weather])
-    chunks = []
 
-    async def read():
-        if asynchronous:
-            stream = await google.aio.models.generate_content_stream(
-                model=MODEL, contents="Hi", config=config
-            )
-            async for chunk in stream:
-                chunks.append(chunk)
+    async def call():
+        if method.startswith("send_message"):
+            conversation = target.chats.create(model=MODEL, config=config)
+            result = getattr(conversation, method)("Hi")
         else:
-            chunks.extend(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
+            result = getattr(target.models, method)(model=MODEL, contents="Hi", config=config)
+        if asynchronous:
+            result = await result
+            if stream:
+                async for _ in result:
+                    pass
+        elif stream:
+            for _ in result:
+                pass
 
     # Each transport raises its own error class.
     transports = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
     request_errors = tuple(getattr(sys.modules[m], name) for m, name in transports if m in sys.modules)
     with ai_interaction(user_id="u"), pytest.raises(request_errors):
-        await read()
-    # A transport may resend a follow-up that got no answer (aiohttp does, once).
+        await call()
     assert sent <= len(server.requests) <= sent + (drop == "abort")
-    if sent == 2:
-        assert "functionResponse" in json.dumps(server.requests[1]["contents"])
-    if any(chunk.function_calls for chunk in chunks):  # older SDKs don't stream the function-calling request
-        p = analytics.one("ai_response_received")["properties"]
-        assert (p["llm_call_count"], p["tool_call_count"]) == (sent, 1)
+    if sent > 1:  # the failed request sent the earlier rounds' tool results
+        assert json.dumps(server.requests[sent - 1]["contents"]).count("functionResponse") == sent - 1
+    p = analytics.one("ai_response_received")["properties"]
+    if drop == "abort_after":
+        assert p["llm_call_count"] == 1
+    else:
+        assert (p["llm_call_count"], p["tool_call_count"]) == (sent, sent - 1)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
