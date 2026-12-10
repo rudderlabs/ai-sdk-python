@@ -68,7 +68,7 @@ def test_google_sends_system_history_tool_result_and_answer_masked(analytics, se
     assert contents == GOOGLE_CONTENTS
     [call] = llm_calls(analytics)
     assert call["call_index"] == 1 and call["output_text"] == "Sunny"
-    assert call["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert call["output_tool_calls"] == [{"id": "w2", "name": "get_weather", "arguments": {"city": "Paris"}}]
     assert call["input_messages"] == [
         text("system", "Be brief."),
         text("user", "Weather in Paris? Mail [email]"),
@@ -145,7 +145,7 @@ def test_google_streamed_call_collects_text_and_tool_calls(analytics, server):
         list(stream)
     [call] = llm_calls(analytics)
     assert call["output_text"] == "It is sunny"
-    assert call["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert call["output_tool_calls"] == [{"id": "w3", "name": "get_weather", "arguments": {"city": "Paris"}}]
     assert call["input_messages"] == [text("system", "Sys"), text("user", "Weather?")]
 
 
@@ -279,7 +279,7 @@ def test_bedrock_captures_system_every_block_kind_tool_results_and_output(analyt
     first, second = llm_calls(analytics)
     assert [first["call_index"], second["call_index"]] == [1, 2]
     assert first["output_text"] == "Shipped"
-    assert first["output_tool_calls"] == [{"name": "notify", "arguments": {"ok": 1}}]
+    assert first["output_tool_calls"] == [{"id": "t2", "name": "notify", "arguments": {"ok": 1}}]
     assert first["input_messages"] == [
         {"role": "system", "parts": [{"type": "text", "content": "You are brief."}, {"type": "cachePoint"}]},
         text("user", "Order for [email]?"),
@@ -362,7 +362,7 @@ def test_bedrock_stream_collects_output_and_keeps_input_on_a_cut_off_one(analyti
         list(bedrock.converse_stream(modelId=BEDROCK_MODEL, system=SYSTEM, messages=messages)["stream"])
     first, cut = llm_calls(analytics)
     assert first["output_text"] == "Hello"
-    assert first["output_tool_calls"] == [{"name": "lookup", "arguments": {"order": 7}}]
+    assert first["output_tool_calls"] == [{"id": "t9", "name": "lookup", "arguments": {"order": 7}}]
     assert first["input_messages"][-1] == text("user", "Hi")
     assert len(first["input_messages"]) == 2
     assert cut["call_index"] == 2 and cut["output_text"] == "Hello"
@@ -419,14 +419,16 @@ async def test_google_async_generate_and_stream_collect_content(analytics, serve
     plain, streamed = llm_calls(analytics)
     assert [plain["call_index"], streamed["call_index"]] == [1, 2]
     assert plain["output_text"] == "Sunny"
-    assert plain["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert plain["output_tool_calls"] == [{"id": "w2", "name": "get_weather", "arguments": {"city": "Paris"}}]
     assert plain["input_messages"][:2] == [
         text("system", "Be brief."),
         text("user", "Weather in Paris? Mail [email]"),
     ]
     assert "AAAA" not in str(plain)
     assert streamed["output_text"] == "It is sunny"
-    assert streamed["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert streamed["output_tool_calls"] == [
+        {"id": "w3", "name": "get_weather", "arguments": {"city": "Paris"}}
+    ]
     assert streamed["input_messages"] == [text("system", "Sys"), text("user", "Weather?")]
 
 

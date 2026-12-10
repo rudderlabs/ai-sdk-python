@@ -234,6 +234,12 @@ def test_tool_calls_without_arguments_keep_their_budget() -> None:
     assert len(calls) == 40_000
 
 
+def test_a_tool_call_id_counts_one_value_of_the_budget() -> None:
+    calls = _tool_calls_of([{"id": "c", "name": "t"}] * 33_334)  # the field, then 3 values a call
+    assert len(calls) == 33_333
+    assert calls[-1] == {"id": "c", "name": "t"}
+
+
 class ToolUse:
     def model_dump(self) -> dict[str, Any]:
         return {"content": [{"input": {"vals": list(range(60_000))}}]}

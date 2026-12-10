@@ -375,7 +375,11 @@ def _call_output(response: Any) -> dict[str, Any]:
         if get(c, "type") == "output_text" and isinstance(text := get(c, "text"), str)
     ]
     calls = [
-        {"name": _tool_name(item), "args": get(item, "arguments") or get(item, "input")}
+        {
+            "id": _text(get(item, "call_id")) or _text(get(item, "id")),
+            "name": _tool_name(item),
+            "args": get(item, "arguments") or get(item, "input"),
+        }
         for item in _tool_calls(get(response, "output"))
     ]
     return _output_fields(texts, calls)
@@ -390,7 +394,13 @@ def _chat_output(output: Any) -> dict[str, Any]:
             texts.append(get(item, "content"))
         for c in get(item, "tool_calls") or []:
             fn = get(c, "function") or get(c, "custom")
-            calls.append({"name": get(fn, "name"), "args": get(fn, "arguments") or get(fn, "input")})
+            calls.append(
+                {
+                    "id": get(c, "id"),
+                    "name": get(fn, "name"),
+                    "args": get(fn, "arguments") or get(fn, "input"),
+                }
+            )
     return _output_fields(texts, calls)
 
 

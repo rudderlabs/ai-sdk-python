@@ -356,7 +356,7 @@ def _record_response(
                 response,
                 lambda r: tool_calls(
                     [
-                        {"name": get(c, "name"), "args": get(c, "args")}
+                        {"id": get(c, "id"), "name": get(c, "name"), "args": get(c, "args")}
                         if (c := _function_call(p)) is not None
                         else {"name": CODE_EXECUTION}
                         for p in [*(p for call, _ in afc_turns(r) for p in _parts(call)), *_response_parts(r)]
@@ -513,6 +513,9 @@ class _GoogleStreamObserver(BaseStreamObserver):
                 for part in _parts(content):
                     if (call := _function_call(part)) is not None:
                         self.tool_call_ids.append(get(call, "id"))
+                        if self.interaction.captures_wrapper_content:
+                            shown = _function_call(self.shown(part))
+                            self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "id")
                         self.tool_names.append(get(call, "name"))
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
@@ -535,6 +538,8 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.tool_names.append(None)
             self.tool_args.append(None)
         self.tool_call_ids[index] = self.tool_call_ids[index] or get(call, "id")
+        if index not in self.tool_shown_ids and get(shown, "id"):  # the first ID shown, as tool_call_id
+            self.tool_shown_ids[index] = get(shown, "id")
         self.tool_names[index] = self.tool_names[index] or get(call, "name")
         args = _assembled_args(call, self.tool_args[index])
         if args is not None:

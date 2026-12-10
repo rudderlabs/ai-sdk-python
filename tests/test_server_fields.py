@@ -230,6 +230,150 @@ def test_zero_timing_false_flags_and_unknown_timing(analytics):
     assert "time_to_first_token_ms" not in second
 
 
+def test_record_call_first_token_marks_the_answers_first_token_earliest_wins(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        for first_token_ms in (60, 30):
+            interaction.record_call(
+                provider="openai",
+                model="m",
+                started_ns=start,
+                ended_ns=start + 90_000_000,
+                first_token_ns=start + first_token_ms * 1_000_000,
+            )
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 30
+
+
+@pytest.mark.parametrize("case", ["before_the_interaction", "failed_call"])
+def test_record_call_first_token_that_is_not_the_answers(analytics, case):
+    configure(analytics=analytics, emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        before = case == "before_the_interaction"
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=start - 60_000_000 if before else start,
+            ended_ns=start + 90_000_000,
+            first_token_ns=start - 30_000_000 if before else start + 30_000_000,
+            error_type=None if before else "rate_limit",
+        )
+    assert analytics.one("ai_llm_response_received")["properties"]["time_to_first_token_ms"] == 30
+    assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
+
+
+def test_record_call_with_reversed_boundaries_is_not_the_answers_first_token(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=start + 90_000_000,
+            ended_ns=start + 30_000_000,
+            first_token_ns=start + 30_000_000,
+        )
+    assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
+
+
+def test_record_call_first_token_is_dropped_when_a_span_twin_fails_the_call(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call, response_id="r1", first_token_ns=start + 5_000_000)
+        # The tracing report of the same response corrects it to a failure.
+        assert interaction.record_span_call(**call, response_id="r1", error_type="timeout")
+        interaction.record_call(**call, response_id="retry", first_token_ns=start + 30_000_000)
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["usage_breakdown"][0]["error_count"]) == (2, 1)
+    assert props["time_to_first_token_ms"] == 30
+
+
+def test_span_twin_first_token_does_not_mark_a_call_that_stays_failed(analytics):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call, response_id="r2", error_type="timeout")
+        # _record, not record_span_call: the tracing path's own mark ignores the call's outcome.
+        assert interaction._record(**call, response_id="r2", from_span=True, first_token_ns=start + 5_000_000)
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["usage_breakdown"][0]["error_count"]) == (1, 1)
+    assert "time_to_first_token_ms" not in props
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+def test_twin_first_token_before_the_start_keeps_the_others(analytics, span_first):
+    configure(analytics=analytics)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "response_id": "r1"}
+        call |= {"started_ns": start - 10_000_000, "ended_ns": start + 90_000_000}
+        reports = [
+            lambda: interaction.record_call(**call, first_token_ns=start - 5_000_000),
+            lambda: interaction._record(**call, from_span=True, first_token_ns=start + 5_000_000),
+        ]
+        for report in reversed(reports) if span_first else reports:
+            report()
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 5
+
+
+def test_record_call_first_token_past_the_call_cap_marks_the_answer(analytics):
+    configure(analytics=analytics, limits={"max_calls_per_interaction": 1})
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        call = {"provider": "openai", "model": "m", "started_ns": start, "ended_ns": start + 90_000_000}
+        interaction.record_call(**call)
+        interaction.record_call(**call, first_token_ns=start + 30_000_000)
+    assert analytics.one("ai_response_received")["properties"]["time_to_first_token_ms"] == 30
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "valid",
+        "default_end",
+        "missing_start",
+        "invalid_start",
+        "invalid_end",
+        "token_before_start",
+        "token_after_end",
+    ],
+)
+@pytest.mark.parametrize("error_type", [None, "api_error", "timeout", "cancelled"])
+def test_documented_answer_ttft_requires_valid_call_timing(analytics, monkeypatch, boundary, error_type):
+    from rudderstack.ai import _core
+
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        start = interaction._started_ns
+        monkeypatch.setattr(_core.time, "time_ns", lambda: start + 90_000_000)
+        started = None if boundary == "missing_start" else math.nan if boundary == "invalid_start" else start
+        ended = (
+            None
+            if boundary == "default_end"
+            else math.nan
+            if boundary == "invalid_end"
+            else start + 90_000_000
+        )
+        token_ms = -30 if boundary == "token_before_start" else 120 if boundary == "token_after_end" else 30
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            started_ns=started,
+            ended_ns=ended,
+            first_token_ns=start + token_ms * 1_000_000,
+            error_type=error_type,
+        )
+    answer = analytics.one("ai_response_received")["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    valid = boundary in ("valid", "default_end")
+    assert call.get("time_to_first_token_ms") == (30 if valid else None)
+    assert answer.get("time_to_first_token_ms") == (30 if valid and error_type is None else None)
+
+
 def test_context_limit_message_cannot_override_http_auth_error():
     error = Exception("context window is unavailable")
     error.status_code = 403

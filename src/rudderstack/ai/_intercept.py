@@ -918,6 +918,7 @@ class BaseStreamObserver(StreamObserver):
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.tool_shown: dict[int, Any] = {}  # position -> arguments as the app's serializers show them
+        self.tool_shown_ids: dict[int, Any] = {}  # captured IDs, separate from bookkeeping identities
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self._text_chars = 0
         self.text_parts: list[str] = []  # the answer's text, only for a classifier, evaluator or output_text
@@ -974,7 +975,10 @@ class BaseStreamObserver(StreamObserver):
         if not self.tool_call_ids or not self.interaction.captures_wrapper_content:
             return None
         return tool_calls(
-            [{"name": n, "args": a} for n, a in zip(self.tool_names, self.capture_args(), strict=False)]
+            [
+                {"id": self.tool_shown_ids.get(at), "name": n, "args": a}
+                for at, (n, a) in enumerate(zip(self.tool_names, self.capture_args(), strict=False))
+            ]
         )
 
     def on_stream(self, stream: Any) -> None:

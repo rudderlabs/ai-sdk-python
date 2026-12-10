@@ -6,6 +6,7 @@ Tracks ``converse`` and ``converse_stream`` without importing boto3; real client
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import time
 from collections.abc import Callable
@@ -232,7 +233,7 @@ def _record_response(interaction: Interaction, response: Any, model: str | None,
             content,
             lambda blocks: tool_calls(
                 [
-                    {"name": get(t, "name"), "args": get(t, "input")}
+                    {"id": get(t, "toolUseId"), "name": get(t, "name"), "args": get(t, "input")}
                     for b in blocks
                     if (t := get(b, "toolUse")) is not None
                 ]
@@ -269,6 +270,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
         self.input_json: dict[Any, list[str]] = {}
         self.shown_json: dict[Any, list[str]] = {}  # the same, as the delta's serializer shows it
         self.tool_positions: dict[Any, int] = {}
+        self.tool_starts: dict[int, Any] = {}  # position -> the start holding its ID, read at finish
         self.stopped = False
 
     def on_chunk(self, chunk: Any) -> bool:
@@ -277,6 +279,10 @@ class _ConverseStreamObserver(BaseStreamObserver):
         if tool is not None:
             self.tool_positions[get(start_event, "contentBlockIndex")] = len(self.tool_call_ids)
             self.tool_call_ids.append(get(tool, "toolUseId"))
+            if self.interaction.captures_wrapper_content:  # a copy: the app may change the yielded chunk
+                self.tool_starts[len(self.tool_call_ids) - 1] = safe_call(
+                    copy.deepcopy, get(start_event, "start")
+                )
             self.tool_names.append(get(tool, "name"))
             self.tool_args.append(None)
         delta_event = get(chunk, "contentBlockDelta")
@@ -306,6 +312,8 @@ class _ConverseStreamObserver(BaseStreamObserver):
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        for at, start in self.tool_starts.items():  # serialized after the stream, not before its first token
+            self.tool_shown_ids[at] = get(get(self.shown(start), "toolUse"), "toolUseId")
         for index, parts in self.input_json.items():
             if index in self.tool_positions and "".join(parts):
                 self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))

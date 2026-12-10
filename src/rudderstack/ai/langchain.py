@@ -308,18 +308,49 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
     return messages(out)
 
 
+def _chunk_index(raw: Any, fallback: int = 0) -> int:
+    """A streamed tool-call fragment's index: the call it belongs to."""
+    index = (_mapping(raw) or {}).get("index")
+    return index if isinstance(index, int) else fallback
+
+
+def _streamed_chunk_ids(msg: Any, original: list[Any]) -> list[dict[str, Any]]:
+    """The tool-call IDs a streamed message chunk carries, by chunk index.
+
+    A serialized fragment that omits its optional index takes the original fragment's index only
+    when each holds one fragment, as the match is otherwise uncertain; else its ID is left out.
+    """
+    out: list[dict[str, Any]] = []
+    chunks = list(get(msg, "tool_call_chunks") or [])
+    single = len(chunks) == 1 and len(original) == 1
+    for raw in chunks:
+        c = _mapping(raw) or {}
+        index = _chunk_index(c, _chunk_index(original[0]) if single else -1)
+        if _text(c.get("id")) and index >= 0:
+            out.append({"index": index, "id": c["id"]})
+    return out
+
+
 def _generation_tool_calls(msg: Any) -> list[dict[str, Any]]:
     """Tool calls a generation requested."""
     return [
-        {"name": p["name"], **({"arguments": p["arguments"]} if "arguments" in p else {})}
+        {
+            **({"id": p["id"]} if "id" in p else {}),
+            "name": p["name"],
+            **({"arguments": p["arguments"]} if "arguments" in p else {}),
+        }
         for p in _message_tool_calls(msg)
     ]
 
 
 def _streamed_tool_calls(chunks: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Streamed tool-call chunks of one run: the name and the arguments' JSON so far."""
+    """Streamed tool-call chunks of one run: the ID, the name and the arguments' JSON so far."""
     return [
-        {"name": c["name"], **({"arguments": parse_tool_value(c["args"])} if c["args"] else {})}
+        {
+            **({"id": c["id"]} if c.get("id") else {}),
+            "name": c["name"],
+            **({"arguments": parse_tool_value(c["args"])} if c["args"] else {}),
+        }
         for c in chunks.values()
         if c.get("name")
     ]
@@ -863,25 +894,39 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             return
         info.seen = _clock()
         message = getattr(chunk, "message", None)
-        if info.content is not None:
-            safe_call(self._add_content, info.content, token, getattr(message, "tool_call_chunks", None))
-        if token or getattr(message, "tool_call_chunks", None):
+        tool_chunks = getattr(message, "tool_call_chunks", None)
+        # Marked before content capture, which can run the app's serializer.
+        if token or tool_chunks:
             if info.first_token_ns is None:
                 info.first_token_ns = time.time_ns()
             safe_call(info.interaction.mark_first_token)
+        if info.content is not None:
+            ids = None
+            if tool_chunks and info.interaction.captures_wrapper_content:
+                # IDs as the app's serializer shows them, as a finished message's are.
+                with info.interaction._sdk_scope():
+                    original = tool_chunks if isinstance(tool_chunks, list) else []
+                    ids = safe_call(capture_value, message, lambda view: _streamed_chunk_ids(view, original))
+            safe_call(self._add_content, info.content, token, tool_chunks, ids)
         safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
 
     @staticmethod
-    def _add_content(content: _Content, token: Any, tool_chunks: Any) -> None:
+    def _add_content(content: _Content, token: Any, tool_chunks: Any, ids: Any) -> None:
         """Streamed text and tool-call chunks (by index), so a stream that breaks keeps what arrived."""
         if isinstance(token, str) and len(content.text) < MAX_CHARS:  # output_text is cut there
             content.text += token[: MAX_CHARS - len(content.text)]
+        shown: dict[Any, Any] = {}
+        for e in ids if isinstance(ids, list) else []:
+            if isinstance(e, dict):
+                shown.setdefault(e.get("index"), e.get("id"))  # the first ID, as tool_call_id
         for raw in tool_chunks if isinstance(tool_chunks, list) else []:
             c = _mapping(raw) or {}
-            index: int = c["index"] if isinstance(c.get("index"), int) else 0
+            index = _chunk_index(c)
             call = content.tool_chunks.setdefault(index, {"args": ""})
             if not call.get("name") and _text(c.get("name")):
                 call["name"] = c["name"]
+            if not call.get("id") and _text(shown.get(index)):
+                call["id"] = shown[index]
             if isinstance(c.get("args"), str):
                 call["args"] += c["args"]
 

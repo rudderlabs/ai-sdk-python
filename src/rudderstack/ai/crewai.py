@@ -22,7 +22,7 @@ from weakref import WeakKeyDictionary
 
 from . import _core
 from ._bounded import BoundedDict
-from ._call_content import tool_calls
+from ._call_content import Projection, tool_calls
 from ._core import AnalyticsClient, Interaction, current_interaction, safe_call
 from ._intercept import get, parse_arguments
 from ._providers import gemini_finish_reason, normalize_provider, router_vendor
@@ -166,10 +166,25 @@ def _tool(call: Any, capture: bool) -> dict[str, Any]:
     if arguments is None:
         arguments = get(function, "args", get(function, "arguments"))
     return {
-        "id": get(call, "call_id") or get(call, "id") or get(call, "toolUseId"),
+        "id": get(call, "call_id") or get(call, "id") or get(call, "toolUseId") or get(function, "id"),
         "name": get(function, "name"),
         "args": parse_arguments(arguments) if capture else None,
     }
+
+
+def _shown_tool_calls(requested: list[dict[str, Any]]) -> Callable[[Any], Any]:
+    """``requested`` as captured content, each ID as the response's serializers show it."""
+
+    def project(shown: Any) -> Any:
+        ids = [_tool(s, False)["id"] for s in shown] if isinstance(shown, list) else []
+        return tool_calls(
+            [
+                {"id": ids[n] if n < len(ids) else None, "name": c["name"], "args": c["args"]}
+                for n, c in enumerate(requested)
+            ]
+        )
+
+    return project
 
 
 def _observe_response(cls: Any, extractor: str, usage: str | None, shape: str) -> None:
@@ -338,9 +353,8 @@ def _handle_event(source: Any, event: Any) -> None:
                 data["content"] = {
                     "input_messages": _input(data["provider"], get(event, "messages")),
                     "output_text": response if isinstance(response, str) else None,
-                    "output_tool_calls": tool_calls(
-                        [{"name": c["name"], "args": c["args"]} for c in data["requested_tools"]]
-                    ),
+                    # The native IDs stay in requested_tools for tool bookkeeping.
+                    "output_tool_calls": Projection(calls, _shown_tool_calls(data["requested_tools"])),
                 }
         elif kind == "llm_call_failed":
             if _wrapped_failure(source):

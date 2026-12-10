@@ -811,6 +811,7 @@ def normalise(
     exact_durations: bool = False,
     exact_call_timing: bool = False,
     per_call_content: bool = False,
+    exact_tool_call_ids: bool = False,
 ) -> list[dict[str, Any]]:
     aliases: dict[tuple[str, str], str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
@@ -873,6 +874,12 @@ def normalise(
         # Legacy scenarios omit call_index; per_call_content scenarios include it.
         if not per_call_content and event["event"] == "ai_llm_response_received":
             props.pop("call_index", None)
+        # Mock providers mint random tool-call IDs.
+        if not exact_tool_call_ids and isinstance(props.get("output_tool_calls"), list):
+            props["output_tool_calls"] = [
+                {**t, "id": "<id>"} if isinstance(t.get("id"), str) and t["id"] else t
+                for t in props["output_tool_calls"]
+            ]
         for key in (
             "latency_ms",
             "time_to_first_token_ms",
@@ -1080,6 +1087,7 @@ async def test_conformance(server, scenario):
             emitted,
             exact_call_timing=scenario.get("exact_call_timing", False),
             per_call_content=scenario.get("per_call_content", False),
+            exact_tool_call_ids=scenario.get("exact_tool_call_ids", False),
         ),
         expected,
         exact=scenario.get("exact_numbers", False),

@@ -807,15 +807,18 @@ def _tool_calls_of(output_tool_calls: Any, plain: Callable[..., Any] = _plain_or
             break
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
-        if not budget.take(1 if t.get("arguments") is None else 2):  # its name and any arguments
+        call_id = {"id": t["id"]} if isinstance(t.get("id"), str) and t["id"] != "" else {}
+        if not budget.take(1 + len(call_id) + (t.get("arguments") is not None)):  # name, id, any arguments
             break
         arguments = plain(t.get("arguments"), budget)
         if arguments is None:
-            calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})
+            calls.append(
+                {**call_id, "name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})}
+            )
         else:
             # Parsed JSON is capped too; a copied value is already plain, so it isn't walked twice.
             parsed = plain(parse_tool_value(arguments), budget) if isinstance(arguments, str) else arguments
-            calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
+            calls.append({**call_id, "name": t["name"], **({} if parsed is None else {"arguments": parsed})})
     return calls
 
 
@@ -1072,7 +1075,8 @@ def tool_calls(tools: Sequence[Mapping[str, Any]]) -> list[GenAiToolCall]:
     for t in tools:
         if not t.get("name"):
             continue
-        call: GenAiToolCall = {"name": t["name"]}
+        call: GenAiToolCall = {"id": t["id"]} if isinstance(t.get("id"), str) and t["id"] != "" else {}
+        call["name"] = t["name"]
         if t.get("args") is not None:
             call["arguments"] = parse_tool_value(t["args"])
         out.append(call)

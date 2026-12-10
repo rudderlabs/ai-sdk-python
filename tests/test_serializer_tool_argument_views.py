@@ -274,7 +274,11 @@ def test_stream_tool_arguments_honour_the_chunk_serializer(analytics, provider, 
     assert HIDDEN not in json.dumps(analytics.events)
     shown = {"q": VISIBLE} if keep else None
     assert declared_input(analytics) == [shown]
-    assert captured_calls(analytics) == [[{"name": "lookup", **({"arguments": shown} if keep else {})}]]
+    call_id = "t" if provider == "bedrock" else "c"
+    captured_id = {"id": call_id} if keep or provider == "bedrock" else {}
+    assert captured_calls(analytics) == [
+        [{**captured_id, "name": "lookup", **({"arguments": shown} if keep else {})}]
+    ]
 
 
 @pytest.mark.parametrize("provider", ["openai_chat", "litellm_chat"])
@@ -563,7 +567,8 @@ def test_non_text_streamed_argument_view_keeps_the_call(analytics, provider, sho
         ]
         _drive(bedrock._ConverseStreamObserver(interaction, False, "m"), chunks)
     interaction.end()
-    assert captured_calls(analytics) == [[{"name": "lookup"}]]
+    call_id = "c" if provider.endswith("_chat") else "t"
+    assert captured_calls(analytics) == [[{"id": call_id, "name": "lookup"}]]
 
 
 def _indexed_call(index, args):
@@ -590,8 +595,8 @@ def test_streamed_tool_arguments_match_the_delta_view_by_index(analytics, provid
     interaction = start_interaction(user_id="u", emit_prompt=False)
     _drive(_chat_observer(provider, interaction), _chat_chunks(delta))
     interaction.end()
-    first = {"name": "t0", "arguments": {"a": "shown0"}} if mode == "reordered" else {"name": "t0"}
-    assert captured_calls(analytics) == [[first, {"name": "t1", "arguments": {"b": "shown1"}}]]
+    first = {"name": "t0", **({"id": "c0", "arguments": {"a": "shown0"}} if mode == "reordered" else {})}
+    assert captured_calls(analytics) == [[first, {"id": "c1", "name": "t1", "arguments": {"b": "shown1"}}]]
 
 
 @pytest.mark.parametrize("spans", [True, False])

@@ -730,6 +730,10 @@
         "name"
       ],
       "properties": {
+        "id": {
+          "type": "string",
+          "description": "Since v0.4 (SDK-7547). The provider's tool-call ID, when the provider or app gave one: the tool_call_id of the call's tool event and the id of its tool_call and tool_call_response parts in later input_messages."
+        },
         "name": {
           "type": "string"
         },
@@ -780,7 +784,7 @@
           "items": {
             "$ref": "#/$defs/gen_ai_tool_call"
           },
-          "description": "Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. Tool calls requested by this call, using OpenTelemetry GenAI-compatible name and arguments keys; masked like prompt_text."
+          "description": "Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. Tool calls requested by this call, using OpenTelemetry GenAI-compatible id, name and arguments keys; masked like prompt_text."
         },
         "agent_name": {
           "type": "string"
