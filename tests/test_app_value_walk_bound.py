@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -102,3 +103,40 @@ def test_walk_never_reads_the_first_value_past_the_bound(
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
     read = items.read if nested else context.read  # type: ignore[attr-defined]
     assert "past" not in read
+
+
+def _media_past_the_bound(payload: Any, marker: dict[str, Any]) -> dict[str, Any]:
+    """The payload counts first; back-references then use up the bound before the media marker."""
+    media: dict[str, Any] = {"data": payload}
+    media["pad"] = [media] * (_json_safe.MAX_NODES + 10)
+    media.update(marker)
+    return media
+
+
+@pytest.mark.parametrize(
+    ("payload", "marker"),
+    [
+        ("PRIVATE_MEDIA_SENTINEL", {"type": "image"}),
+        ("PRIVATE_MEDIA_SENTINEL", {"mimeType": "image/png"}),
+        (list(b"PRIVATE"), {"type": "Buffer"}),
+    ],
+    ids=["type", "mime_key", "buffer"],
+)
+@pytest.mark.parametrize("path", ["cookie_session", "resumed"])
+def test_span_drops_payload_whose_marker_the_bound_cut(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, path: str, payload: Any, marker: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(_json_safe, "MAX_NODES", 50)
+    ai.configure(emit_spans=True)
+    cookies = {"rl_session": '{"id":1760342400123}'} if path == "cookie_session" else None
+    run = ai.start_interaction(
+        user_id="u", context={"media": _media_past_the_bound(payload, marker)}, cookies=cookies
+    )
+    if path == "resumed":
+        run = ai.start_interaction(resume=json.loads(json.dumps(run.pause())))
+    with run.activate(), ai.span(name="s", operation="execute_tool"):
+        pass
+    run.end()
+    spans = [e for e in analytics.events if e["event"] == "ai_otel_span"]
+    assert len(spans) == 1
+    assert json.dumps(payload) not in json.dumps(spans[0])

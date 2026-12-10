@@ -1289,9 +1289,11 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
     return None if anonymous_id else cookie.user_id
 
 
-def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
+def _with_session(
+    context: Mapping[str, Any] | None, session_id: Any, *, span: bool = False
+) -> Mapping[str, Any] | None:
     """``context.sessionId`` from the cookies, unless the app set its own."""
-    current = _current_context(context)
+    current = _current_context(context, span=span)
     if session_id is None:
         return current
     has_session = (
@@ -1301,7 +1303,7 @@ def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping
     )
     if has_session:
         return current
-    return {**app_map(current), "sessionId": session_id}
+    return {**app_map(current, span=span), "sessionId": session_id}
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -2002,20 +2004,20 @@ class _RestoredContext(Mapping[str, Any]):
         self._stored = stored
         self._live = live
 
-    def merged(self) -> dict[str, Any]:
+    def merged(self, *, span: bool = False) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        return self._merged()[0]
+        return self._merged(span)[0]
 
-    def _merged(self) -> tuple[dict[str, Any], set[str]]:
+    def _merged(self, span: bool) -> tuple[dict[str, Any], set[str]]:
         """Merge values and original key presence together, reading each supplying map once."""
         if isinstance(self._live, _RestoredContext):
-            out, live_keys = self._live._merged()
+            out, live_keys = self._live._merged(span)
         else:
             live = dict(self._live.items())
             live_keys = set(live)
-            out = app_map(live, root=self._live)
+            out = app_map(live, root=self._live, span=span)
         stored = {key: value for key, value in self._stored.items() if key not in live_keys}
-        out.update(app_map(stored, root=self._stored))
+        out.update(app_map(stored, root=self._stored, span=span))
         return out, live_keys | self._stored.keys()
 
     def has_key(self, key: str) -> bool:
@@ -2034,9 +2036,9 @@ class _RestoredContext(Mapping[str, Any]):
         return len(self.merged())
 
 
-def _current_context(context: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+def _current_context(context: Mapping[str, Any] | None, *, span: bool = False) -> Mapping[str, Any] | None:
     """The context as it is now: a restored one merged once."""
-    return context.merged() if isinstance(context, _RestoredContext) else context
+    return context.merged(span=span) if isinstance(context, _RestoredContext) else context
 
 
 def _restored_body_context(interaction: Interaction, body: AIContext) -> Mapping[str, Any] | None:
@@ -5159,7 +5161,8 @@ class Interaction:
             hides_session = False
             try:
                 with self._sdk_scope():
-                    current = _current_context(self._track_context)
+                    # In span form: a resumed span can't classify a payload whose media marker the walk cut.
+                    current = _current_context(self._track_context, span=True)
                     hides_session = (
                         self._track_context.has_key("sessionId")
                         if isinstance(self._track_context, _RestoredContext)
@@ -5170,7 +5173,7 @@ class Interaction:
                         if current is not None
                         else {}
                     )
-                    app = app_map(kept, root=current)
+                    app = app_map(kept, root=current, span=True)
                     if app:
                         # In the JSON form the client sends it, so the snapshot always serializes.
                         safe = client_safe("pause snapshot", app, bounded=False)

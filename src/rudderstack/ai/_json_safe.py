@@ -14,7 +14,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from ._call_content import MAX_DEPTH, MAX_NODES
+from ._call_content import _MEDIA_KEYS, _MEDIA_TYPES, MAX_DEPTH, MAX_NODES, _without_payload
 
 _KEPT = (str, bool, numbers.Number, type(None))
 # The client calls these types' own float(), isoformat() or decode(): only the built-ins pass as they
@@ -28,7 +28,7 @@ _DROP = object()
 _CUT = object()
 
 
-def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
+def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool) -> Any:
     # Each place counts, so shared references can't multiply the work past the capture node budget.
     if not left[0]:
         return _CUT
@@ -54,14 +54,16 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
                         left[0] -= 1
                         out[key] = item
                     else:
-                        copied = _bounded(item, path, depth + 1, left)
+                        copied = _bounded(item, path, depth + 1, left, span)
                         changed |= copied is not item
                         if copied is not _CUT:
                             out[key] = copied
                     if not left[0]:
                         changed = True
                         break
-            return out if changed else value
+            if not changed:
+                return value
+            return _without_payload(out) if span and _lost_marker(value, out) else out
         items = []
         changed = not left[0]
         if left[0]:
@@ -71,7 +73,7 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
                     left[0] -= 1
                     items.append(item)
                 else:
-                    copied = _bounded(item, path, depth + 1, left)
+                    copied = _bounded(item, path, depth + 1, left, span)
                     changed |= copied is not item
                     if copied is not _CUT:
                         items.append(copied)
@@ -87,28 +89,48 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
         path.remove(id(value))
 
 
-def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def app_map(
+    fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None, span: bool = False
+) -> dict[str, Any]:
     """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
 
-    Rooted at the original map before filtering.
+    Rooted at the original map before filtering. With ``span``, a map that loses its media marker to the
+    walk loses its payload too: span capture strips media by the marker.
     """
     if fields is None:
         return {}
     path = {id(fields if root is None else root)}
     left = [MAX_NODES]
     out = {}
+    cut = False
     for key, value in fields.items():
         t = type(value)
         if t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
             out[key] = value
         else:
-            copied = _bounded(value, path, 1, left)
-            if copied is not _CUT:
+            copied = _bounded(value, path, 1, left, span)
+            if copied is _CUT:
+                cut = True
+            else:
                 out[key] = copied
         if not left[0]:  # checked before the next read, so no value past the bound is read
+            cut = True
             break
-    return out
+    return _without_payload(out) if span and cut and _lost_marker(fields, out) else out
+
+
+def _lost_marker(value: Mapping[str, Any], out: dict[str, Any]) -> bool:
+    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out.
+
+    Looked up with ``dict``'s own methods, so no app code runs for entries past the bound.
+    """
+    if not isinstance(value, dict):
+        return True  # an app Mapping can't be looked into without running its code
+    kind = None if "type" in out else dict.get(value, "type")
+    return (isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")) or any(
+        k not in out and dict.__contains__(value, k) for k in _MEDIA_KEYS
+    )
 
 
 def _kept(value: Any) -> bool:
