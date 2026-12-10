@@ -691,11 +691,25 @@ def data_uri_mime(uri: str) -> str | None:
     return (match[1] if match else "") or None
 
 
+_URL_CUT = re.compile(r"[?#]")
+
+
+def without_query(url: str) -> str:
+    """A URL without its query string and fragment, as span URLs are sent: presigned URLs hold credentials."""
+    return _URL_CUT.split(url, maxsplit=1)[0]
+
+
 def _inline_free(part: GenAiPart) -> GenAiPart:
-    """A part never carries inline bytes: ``blob`` loses its ``content``, a ``data:`` URI becomes a blob."""
+    """A part never carries inline bytes or URL credentials.
+
+    ``blob`` loses its ``content``, a ``data:`` URI becomes a blob, and any other URI loses its query
+    string and fragment.
+    """
     if part["type"] == "blob":
         return {k: v for k, v in part.items() if k != "content"}
     uri = part.get("uri")
+    if part["type"] == "uri" and isinstance(uri, str) and uri[:5].lower() != "data:":
+        return {**part, "uri": without_query(uri)}
     if part["type"] == "uri" and isinstance(uri, str) and uri[:5].lower() == "data:":
         mime = part.get("mime_type")
         rest = {k: v for k, v in part.items() if k not in ("uri", "mime_type", "type")}
@@ -1021,7 +1035,7 @@ def uri_part(modality: str, uri: Any, mime_type: Any = None) -> list[GenAiPart]:
         return []
     if uri[:5].lower() == "data:":  # inline data: the kind only, never the bytes
         return [blob_part(modality, mime_type or data_uri_mime(uri))]
-    part: GenAiPart = {"type": "uri", "modality": modality, "uri": uri}
+    part: GenAiPart = {"type": "uri", "modality": modality, "uri": without_query(uri)}
     if isinstance(mime_type, str) and mime_type:
         part["mime_type"] = mime_type
     return [part]

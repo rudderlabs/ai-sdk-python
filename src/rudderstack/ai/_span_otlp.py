@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._call_content import byte_free as strip_binary
+from ._call_content import without_query
 from ._capture import SpanKinds
 from ._redact import mask_value
 from ._span_content import (
@@ -22,7 +22,6 @@ JsonDict = dict[str, Any]
 Mask = Callable[[str], str | None]
 _TOOL_CALL_KEYS = frozenset(TOOL_CALL_CONTENT_ATTRIBUTE_KEYS)
 _HTTP_KEYS = frozenset(HTTP_URL_ATTRIBUTE_KEYS)
-_URL_CUT = re.compile(r"[?#]")
 _TOOL_SPAN_MARKERS = (
     ("gen_ai.operation.name", "execute_tool"),
     ("openinference.span.kind", "TOOL"),
@@ -74,7 +73,7 @@ def _url(key: str, value: Any, mask: Mask | None) -> Any:
         return kept or None
     if not isinstance(value, str):
         return None
-    url = value if key == "url.path" else _URL_CUT.split(value, maxsplit=1)[0]
+    url = value if key == "url.path" else without_query(value)
     return mask(url) if mask is not None else url
 
 

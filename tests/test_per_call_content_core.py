@@ -377,6 +377,52 @@ def test_uri_part_turns_a_data_uri_into_a_blob(uri: str, expected: list[dict[str
     assert uri_part("image", uri) == expected
 
 
+S3 = (
+    "https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+    "&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"
+)
+SAS = "https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2"
+
+
+def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
+    # Presigned media URLs carry credentials in the query string, which span URL attributes cut too.
+    configure(emit_llm_calls=True, capture_content=True)
+    parts = [
+        {"type": "uri", "modality": "image", "uri": S3},
+        {"type": "uri", "modality": "document", "uri": SAS, "mime_type": "application/pdf"},
+        {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4#t=10"},
+        {"type": "uri", "modality": "image", "uri": "DATA:image/png;base64,SECRETSIG"},
+    ]
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    out = json.dumps(analytics.events)
+    for leaked in ("SECRET", "X-Amz", "sig="):
+        assert leaked not in out
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "uri", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"},
+                {
+                    "type": "uri",
+                    "modality": "document",
+                    "uri": "https://acct.blob.core.windows.net/c/doc.pdf",
+                    "mime_type": "application/pdf",
+                },
+                {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4"},
+                {"type": "blob", "modality": "image", "mime_type": "image/png"},
+            ],
+        }
+    ]
+
+
+def test_uri_part_cuts_the_query_string() -> None:
+    # Every integration builds its parts with uri_part, SDK span attributes included.
+    assert uri_part("image", S3) == [
+        {"type": "uri", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"}
+    ]
+
+
 def test_pending_call_records_keep_call_index() -> None:
     configure(emit_llm_calls=True)
     i = start_interaction(user_id="u")

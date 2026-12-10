@@ -30,6 +30,8 @@ with ai_interaction(user_id="u", capture_content={"llm_calls": False}):  # the r
 
 Levels, most general first: `configure()`, then the interaction or task (it resolves when it starts), the MCP wrapper, or the tracing exporter (both read `configure()` on each request or export). A bool at any level sets every kind at that level, as before: `True` and `False` behave exactly as in earlier versions. Custom properties named like a content field follow that field's key. Masking and length caps always apply. In the mapping form, an unknown key or a non-bool value raises `TypeError`; any other value is read with `bool()` as before, with a warning when it is not a bool.
 
+**Media URLs.** A `uri` part of `input_messages` (an image or file given by URL) is sent without its query string and fragment, as span URL attributes are: a presigned URL (`X-Amz-Signature`, an Azure SAS `sig`) carries a short-lived credential there. This holds for every integration, for the messages you pass to `record_call`, and for the SDK's own spans; a `data:` URI part becomes a `blob` part without the bytes. A URL inside text, tool arguments or results, or other span content the SDK does not build as parts (such as another instrumentation's attributes) is sent as written, masked.
+
 ## Masking
 
 **Masking** is on by default for all captured text, the classifier's `intent_summary` and captured span content:
