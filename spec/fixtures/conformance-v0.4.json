@@ -50096,7 +50096,7 @@
     },
     {
       "name": "per_call_content_record_call",
-      "description": "RudderStack per-call content: record_call with input_messages, output_text and output_tool_calls (JSON-string arguments parsed, structured arguments kept, a tool-call id kept only when it is a non-empty string); a second call counts call_index 2, a third with call_count 3 starts at 3 and the fourth at 6; messages and arguments are masked; a uri part loses its query string and fragment.",
+      "description": "RudderStack per-call content: record_call with input_messages, output_text and output_tool_calls (JSON-string arguments parsed, structured arguments kept, a tool-call id kept only when it is a non-empty string); a second call counts call_index 2, a third with call_count 3 starts at 3 and the fourth at 6; messages and arguments are masked; a uri part loses its query string and fragment after masking, so a masked value that spans the ? stays masked.",
       "config": {
         "emit_llm_calls": true,
         "capture_content": true
@@ -50168,6 +50168,16 @@
                       "type": "uri",
                       "modality": "image",
                       "uri": "https://example.com/a.png?sv=2025-01-05&se=2026-12-10T10%3A00%3A00Z&sp=r&sig=SECRETSIG"
+                    },
+                    {
+                      "type": "uri",
+                      "modality": "image",
+                      "uri": "https://u:pa?ss@h/a.png"
+                    },
+                    {
+                      "type": "uri",
+                      "modality": "image",
+                      "uri": "https://example.com/password=abc?x"
                     }
                   ]
                 }
@@ -50301,6 +50311,16 @@
                     "type": "uri",
                     "modality": "image",
                     "uri": "https://example.com/a.png"
+                  },
+                  {
+                    "type": "uri",
+                    "modality": "image",
+                    "uri": "https://u:[secret]@h/a.png"
+                  },
+                  {
+                    "type": "uri",
+                    "modality": "image",
+                    "uri": "https://example.com/password=[secret]"
                   }
                 ]
               }

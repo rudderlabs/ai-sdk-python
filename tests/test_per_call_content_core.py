@@ -6,6 +6,7 @@ import copy
 import json
 import time
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -382,16 +383,22 @@ S3 = (
     "&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"
 )
 SAS = "https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2"
+# Masked values that span the `?`: masked whole, as without the cut.
+USERINFO = "https://u:pa?ss@h/a.png"
+PATH_SECRET = "https://example.com/password=abc?x"
+MASKED_WHOLE = ["https://u:[secret]@h/a.png", "https://example.com/password=[secret]"]
 
 
 def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
-    # Presigned media URLs carry credentials in the query string, which span URL attributes cut too.
+    # Presigned media URLs carry credentials in the query string; the cut follows masking.
     configure(emit_llm_calls=True, capture_content=True)
     parts = [
         {"type": "uri", "modality": "image", "uri": S3},
         {"type": "uri", "modality": "document", "uri": SAS, "mime_type": "application/pdf"},
         {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4#t=10"},
         {"type": "uri", "modality": "image", "uri": "DATA:image/png;base64,SECRETSIG"},
+        {"type": "uri", "modality": "image", "uri": USERINFO},
+        {"type": "uri", "modality": "image", "uri": PATH_SECRET},
     ]
     with ai_interaction(user_id="u") as i:
         i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
@@ -411,16 +418,48 @@ def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
                 },
                 {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4"},
                 {"type": "blob", "modality": "image", "mime_type": "image/png"},
+                *({"type": "uri", "modality": "image", "uri": u} for u in MASKED_WHOLE),
             ],
         }
     ]
 
 
-def test_uri_part_cuts_the_query_string() -> None:
-    # Every integration builds its parts with uri_part, SDK span attributes included.
-    assert uri_part("image", S3) == [
-        {"type": "uri", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"}
+def test_sdk_spans_cut_uris_after_masking(analytics: Any) -> None:
+    # LangChain spans carry the parts uri_part built; they are masked and cut at export.
+    from langchain_core.messages import HumanMessage
+    from langchain_core.outputs import Generation, LLMResult
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+    from test_emit_spans import attrs
+
+    configure(emit_llm_calls=True, emit_spans=True, capture_content=True)
+    h = RudderStackCallbackHandler(emit_prompt=False)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    rid = UUID(int=1)
+    blocks = [{"type": "image_url", "image_url": {"url": u}} for u in (S3, SAS, USERINFO, PATH_SECRET)]
+    with i.activate():
+        h.on_chat_model_start(
+            {},
+            [[HumanMessage(content=blocks)]],
+            run_id=rid,
+            parent_run_id=None,
+            invocation_params={"model": "m"},
+            metadata={"ls_provider": "openai"},
+        )
+        h.on_llm_end(LLMResult(generations=[[Generation(text="y")]]), run_id=rid)
+    i.end()
+    out = json.dumps(analytics.events)
+    for leaked in ("SECRET", "X-Amz", "sig="):
+        assert leaked not in out
+    uris = [
+        "https://bucket.s3.amazonaws.com/a.png",
+        "https://acct.blob.core.windows.net/c/doc.pdf",
+        *MASKED_WHOLE,
     ]
+    spans = [attrs(e) for e in analytics.events if e["event"] == "ai_otel_span"]
+    span_in = next(a["gen_ai.input.messages"] for a in spans if "gen_ai.input.messages" in a)
+    assert [p["uri"] for p in span_in[0]["parts"]] == uris
+    assert [p["uri"] for p in llm_events(analytics)[0]["input_messages"][0]["parts"]] == uris
 
 
 def test_pending_call_records_keep_call_index() -> None:

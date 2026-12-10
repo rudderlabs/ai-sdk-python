@@ -699,17 +699,34 @@ def without_query(url: str) -> str:
     return _URL_CUT.split(url, maxsplit=1)[0]
 
 
-def _inline_free(part: GenAiPart) -> GenAiPart:
-    """A part never carries inline bytes or URL credentials.
+def without_uri_queries(messages: Any) -> Any:
+    """Messages with each ``uri`` part's URL cut at its query string and fragment.
 
-    ``blob`` loses its ``content``, a ``data:`` URI becomes a blob, and any other URI loses its query
-    string and fragment.
+    Run after masking, so a masked value that spans the ``?`` or ``#`` stays masked.
     """
+    if not isinstance(messages, list):
+        return messages
+    return [
+        {
+            **m,
+            "parts": [
+                {**p, "uri": without_query(p["uri"])}
+                if isinstance(p, dict) and p.get("type") == "uri" and isinstance(p.get("uri"), str)
+                else p
+                for p in m["parts"]
+            ],
+        }
+        if isinstance(m, dict) and isinstance(m.get("parts"), list)
+        else m
+        for m in messages
+    ]
+
+
+def _inline_free(part: GenAiPart) -> GenAiPart:
+    """A part never carries inline bytes: ``blob`` loses its ``content``, a ``data:`` URI becomes a blob."""
     if part["type"] == "blob":
         return {k: v for k, v in part.items() if k != "content"}
     uri = part.get("uri")
-    if part["type"] == "uri" and isinstance(uri, str) and uri[:5].lower() != "data:":
-        return {**part, "uri": without_query(uri)}
     if part["type"] == "uri" and isinstance(uri, str) and uri[:5].lower() == "data:":
         mime = part.get("mime_type")
         rest = {k: v for k, v in part.items() if k not in ("uri", "mime_type", "type")}
@@ -896,7 +913,7 @@ def capture_call_content(
             hit = [False]
             masked = mask_value(_cap_strings(strip(messages), hit), mask)
             if masked is not None:
-                content["input_messages"] = masked
+                content["input_messages"] = without_uri_queries(masked)
                 if hit[0]:
                     content["input_truncated"] = True
     except Exception:
@@ -1035,7 +1052,7 @@ def uri_part(modality: str, uri: Any, mime_type: Any = None) -> list[GenAiPart]:
         return []
     if uri[:5].lower() == "data:":  # inline data: the kind only, never the bytes
         return [blob_part(modality, mime_type or data_uri_mime(uri))]
-    part: GenAiPart = {"type": "uri", "modality": modality, "uri": without_query(uri)}
+    part: GenAiPart = {"type": "uri", "modality": modality, "uri": uri}
     if isinstance(mime_type, str) and mime_type:
         part["mime_type"] = mime_type
     return [part]
