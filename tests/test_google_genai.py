@@ -102,10 +102,17 @@ def as_sse(*chunks):
     return {"sse": "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)}
 
 
-def transport_errors():
-    """The loaded HTTP clients' error classes: each transport raises its own."""
+RATE_LIMITED = {
+    "json": {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}},
+    "status": 429,
+}
+
+
+def request_errors():
+    """A failed request's errors: the SDK's API error, or the loaded HTTP clients' (each raises its own)."""
     names = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
-    return tuple(getattr(sys.modules[module], name) for module, name in names if module in sys.modules)
+    loaded = tuple(getattr(sys.modules[module], name) for module, name in names if module in sys.modules)
+    return (genai.errors.APIError, *loaded)
 
 
 def weather(call_id=None):
@@ -489,6 +496,8 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
         ("abort", 3),
         ("abort_body", 2),  # a follow-up answers, then drops before its first chunk
         ("abort_body", 3),
+        ("429", 2),  # a follow-up is rate limited
+        ("429", 3),
         ("abort_after", 1),  # the response that called the tool is cut off
     ],
 )
@@ -508,7 +517,11 @@ async def test_a_dropped_connection_counts_every_request_sent(
         server.script(route, {"sse": body[: len(body) // 2], "abort_after": True})
     else:
         rounds = [(as_sse if stream else as_json)(reply([weather(f"w{i}")], usage)) for i in range(1, sent)]
-        failed = {"abort": True} if drop == "abort" else {"sse": "", "abort_after": True}
+        failed = {
+            "abort": {"abort": True},
+            "abort_body": {"sse": "", "abort_after": True},
+            "429": RATE_LIMITED,
+        }[drop]
         # aiohttp under google-genai 1.x resends a request that got no answer once, on a new connection.
         server.script(route, *rounds, failed, {"abort": True})
     # One attempt: the SDK would otherwise resend a request that got no answer, after a backoff.
@@ -534,7 +547,7 @@ async def test_a_dropped_connection_counts_every_request_sent(
             for _ in result:
                 pass
 
-    with ai_interaction(user_id="u"), pytest.raises(transport_errors()):
+    with ai_interaction(user_id="u"), pytest.raises(request_errors()):
         await call()
     assert sent <= len(server.requests) <= sent + (drop == "abort")
     if sent > 1:  # the failed request sent the earlier rounds' tool results
@@ -548,21 +561,23 @@ async def test_a_dropped_connection_counts_every_request_sent(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_tool_s_other_google_requests_do_not_count_as_calls(analytics, server, stream):
+@pytest.mark.parametrize("other", ["count_tokens", "generate_content"])
+@pytest.mark.parametrize("failure", ["429", "abort_body"])
+def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, stream, other, failure):
     route = "google.stream" if stream else "google.generate"
     usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
-    server.script(
-        route,
-        (as_sse if stream else as_json)(reply([weather("w1")], usage)),
-        {"sse": "", "abort_after": True},
-    )
+    failed = RATE_LIMITED if failure == "429" else {"sse": "", "abort_after": True}
+    server.script(route, (as_sse if stream else as_json)(reply([weather("w1")], usage)))
+    if other == "generate_content":
+        server.script("google.generate", as_json(reply([{"text": "Sunny"}], usage)))
+    server.script(route, failed)
     original = genai.Client(
         api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
     )
 
     def get_weather(city: str) -> dict:
         """Weather for a city."""
-        original.models.count_tokens(model=MODEL, contents=city)  # its failure goes back to the model
+        getattr(original.models, other)(model=MODEL, contents=city)  # a failure goes back to the model
         return {"tempC": 20}
 
     google = wrap_google_genai(original)
@@ -573,15 +588,16 @@ def test_a_tool_s_other_google_requests_do_not_count_as_calls(analytics, server,
             return list(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
         return google.models.generate_content(model=MODEL, contents="Hi", config=config)
 
-    with ai_interaction(user_id="u"), pytest.raises(transport_errors()):
+    with ai_interaction(user_id="u"), pytest.raises(request_errors()):
         call()
     assert [r["_path"].rsplit(":", 1)[-1].split("?")[0] for r in server.requests] == [
         "streamGenerateContent" if stream else "generateContent",
-        "countTokens",
+        "countTokens" if other == "count_tokens" else "generateContent",
         "streamGenerateContent" if stream else "generateContent",
     ]
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert [b["error_count"] for b in p["usage_breakdown"]] == [1]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

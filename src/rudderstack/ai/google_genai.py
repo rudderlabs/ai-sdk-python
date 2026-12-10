@@ -435,13 +435,15 @@ class _Sent:
 
     count: int = 0
     first: int | None = None  # contents in the first request
+    last: Any = None  # the first request's last content: the call's later requests repeat it in place
     calls: list[Any] = field(default_factory=list)  # function calls the latest request sent back
 
     def sending(self, request_dict: Any) -> None:
         contents = list(get(request_dict, "contents") or [])
-        self.count += 1
         if self.first is None:
-            self.first = len(contents)
+            self.first, self.last = len(contents), contents[-1] if contents else None
+        elif len(contents) < self.first or (self.first and contents[self.first - 1] != self.last):
+            return  # another call's request, such as one a tool made with an unwrapped client
         else:
             self.calls = [
                 call
@@ -449,6 +451,7 @@ class _Sent:
                 for p in _parts(content)
                 if (call := _function_call(p))
             ]
+        self.count += 1
 
 
 def _track_requests() -> None:
