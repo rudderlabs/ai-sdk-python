@@ -155,8 +155,9 @@ def encode_span(
                     continue
             if clean is None and value is not None:
                 continue
-            if key == "gen_ai.input.messages":
-                # Media URLs are cut after masking, as captured call content is.
+            if key == "gen_ai.input.messages" and not content_masked and key not in masked_content_keys:
+                # Media URLs are cut after masking, as captured call content is; content masked before
+                # export was cut then.
                 clean = without_uri_queries(raw, clean, mask)
                 if clean is None and value is not None:
                     continue

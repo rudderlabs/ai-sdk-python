@@ -780,6 +780,25 @@ def test_wrapper_content_masked_once_and_spans_unsampled(analytics: Any) -> None
     assert not analytics.named("ai_response_received")
 
 
+def test_wrapper_span_keeps_a_question_mark_the_redact_hook_adds(analytics: Any) -> None:
+    ai.configure(
+        emit_spans=True,
+        emit_llm_calls=True,
+        capture_content=True,
+        redact=lambda text: text.replace("MASKME", "[redacted?]"),
+    )
+    parts = [{"type": "uri", "modality": "image", "uri": "https://example.com/MASKME.png"}]
+    with ai.ai_interaction(emit_prompt=False):
+        intercepted(
+            lambda **kwargs: {"output_text": "ok", "input_messages": [{"role": "user", "parts": parts}]}
+        )(model="m")
+    uri = "https://example.com/[redacted?].png"
+    assert (
+        analytics.one("ai_llm_response_received")["properties"]["input_messages"][0]["parts"][0]["uri"] == uri
+    )
+    assert attrs(analytics.one("ai_otel_span"))["gen_ai.input.messages"][0]["parts"][0]["uri"] == uri
+
+
 def test_billed_parse_exception_span_is_error(analytics: Any) -> None:
     ai.configure(emit_spans=True)
     error = RuntimeError("parse")
