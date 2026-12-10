@@ -66,7 +66,8 @@ jobs:
   test:
     name: Unit tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
+    timeout-minutes: 60
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -115,7 +116,8 @@ jobs:
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
+    timeout-minutes: 60
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -168,7 +170,8 @@ jobs:
     # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
     name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
+    timeout-minutes: 60
     permissions:
       contents: read # actions/checkout
     strategy:
