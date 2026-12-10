@@ -189,6 +189,43 @@ def test_a_container_is_read_once_for_the_client(analytics, monkeypatch, caplog,
     assert "8812" not in _logged(caplog)
 
 
+@pytest.mark.parametrize("scalar", [str, int, float, bool, type(None)])
+@pytest.mark.parametrize("shape", ["value", "dict", "list"])
+@pytest.mark.parametrize("error_type", [None, "api_error", "cancelled", "timeout", "empty_result"])
+def test_scalar_checks_never_trust_metaclass_equality(
+    analytics, monkeypatch, caplog, scalar, shape, error_type
+):
+    comparisons = []
+
+    class ScalarEquality(type):
+        __hash__ = type.__hash__
+
+        def __eq__(cls, other):
+            if any(other is builtin for builtin in (str, int, float, bool, type(None))):
+                comparisons.append(other)
+            return other is scalar
+
+    class AppDict(dict, metaclass=ScalarEquality):
+        pass
+
+    bad = AppDict(kept="safe", private=Opaque())
+    value = {"dict": {"nested": bad}, "list": [bad]}.get(shape, bad)
+    expected = {"dict": {"nested": {"kept": "safe"}}, "list": [{"kept": "safe"}]}.get(shape, {"kept": "safe"})
+    monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    caplog.set_level(logging.DEBUG, logger="rudderstack.ai")
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", context={"traits": {"extra": value}})
+    assert interaction.record_call(provider="openai", model="m", error_type=error_type)
+    interaction.end(extra_properties={"extra": value})
+
+    assert analytics.names() == ["ai_user_prompt_created", "ai_llm_response_received", "ai_response_received"]
+    for event in analytics.events:
+        assert event["context"]["traits"]["extra"] == expected
+    assert analytics.one("ai_response_received")["properties"]["extra"] == expected
+    assert SECRET not in _logged(caplog)
+    assert not comparisons
+
+
 class NoItemsDict(dict):  # type: ignore[type-arg]
     def items(self) -> Any:
         raise TypeError("no items")

@@ -1,5 +1,6 @@
 {
   "interaction/manual": 14600,
+  "interaction/app-context": 23500,
   "interaction/openai": 14600,
   "interaction/openai-stream": 17000,
   "interaction/openai+content": 39000,

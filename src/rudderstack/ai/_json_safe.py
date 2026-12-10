@@ -8,24 +8,35 @@ same level, so the event sent is unchanged and only the log line goes.
 from __future__ import annotations
 
 import numbers
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from ._call_content import MAX_DEPTH
+from ._call_content import _MEDIA_KEYS, _MEDIA_TYPES, MAX_DEPTH, MAX_NODES, _without_payload
 
 _KEPT = (str, bool, numbers.Number, type(None))
 # The client calls these types' own float(), isoformat() or decode(): only the built-ins pass as they
 # are, so a subclass's method runs once, below, and the client gets its result.
 _CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
+# Exactly str, int, float, bool and None are kept as they are, by the walk and by ``clean()``: no call
+# needed to decide. Checked by identity, inline, so an app metaclass's __eq__ or __hash__ never runs.
+_NONE = type(None)
 _DROP = object()
 _CUT = object()
 
 
-def _bounded(value: Any, path: set[int], depth: int) -> Any:
+class Walked(dict[str, Any]):
+    """An app map :func:`app_map` already bounded, plus SDK keys added after the bound: not walked again."""
+
+
+def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool) -> Any:
+    # Each place counts, so shared references can't multiply the work past the capture node budget.
+    if not left[0]:
+        return _CUT
+    left[0] -= 1
     if id(value) in path:
         return _CUT
     if not isinstance(value, _CONTAINERS):
@@ -34,22 +45,45 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
         return _CUT
     path.add(id(value))
     try:
+        # The budget is checked before the iterator advances, so no value past the bound is read; the
+        # rest, if any, is left out unread.
         if isinstance(value, dict):
             out = {}
-            changed = False
-            for key, item in value.items():
-                copied = _bounded(item, path, depth + 1)
-                changed |= copied is not item
-                if copied is not _CUT:
-                    out[key] = copied
-            return out if changed else value
+            changed = not left[0]
+            if left[0]:
+                for key, item in value.items():
+                    # Counted and kept without a call: a built-in scalar is never on the path.
+                    t = type(item)
+                    if t is str or t is int or t is float or t is bool or t is _NONE:
+                        left[0] -= 1
+                        out[key] = item
+                    else:
+                        copied = _bounded(item, path, depth + 1, left, span)
+                        changed |= copied is not item
+                        if copied is not _CUT:
+                            out[key] = copied
+                    if not left[0]:
+                        changed = True
+                        break
+            if not changed:
+                return value
+            return _without_payload(out) if span and _lost_marker(value, out) else out
         items = []
-        changed = False
-        for item in value:
-            copied = _bounded(item, path, depth + 1)
-            changed |= copied is not item
-            if copied is not _CUT:
-                items.append(copied)
+        changed = not left[0]
+        if left[0]:
+            for item in value:
+                t = type(item)
+                if t is str or t is int or t is float or t is bool or t is _NONE:
+                    left[0] -= 1
+                    items.append(item)
+                else:
+                    copied = _bounded(item, path, depth + 1, left, span)
+                    changed |= copied is not item
+                    if copied is not _CUT:
+                        items.append(copied)
+                if not left[0]:
+                    changed = True
+                    break
         if not changed:
             return value
         return tuple(items) if isinstance(value, tuple) else items
@@ -59,17 +93,79 @@ def _bounded(value: Any, path: set[int], depth: int) -> Any:
         path.remove(id(value))
 
 
-def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Copy app containers without cycles or excess depth, rooted at the original map before filtering."""
+def app_map(
+    fields: Mapping[str, Any] | None,
+    *,
+    span: bool = False,
+    skip: Callable[[Any], bool] | None = None,
+    reject: Callable[[Any, Any], bool] | None = None,
+    seen: set[Any] | None = None,
+) -> dict[str, Any]:
+    """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
+
+    Each value is read once, only while the bound has room. Keys ``skip`` matches are left out unread;
+    entries ``reject`` matches, given the value read, are left out unwalked but counted. Every key, past
+    the bound too, goes into ``seen`` in the same pass. With ``span``, a map that loses its media marker to
+    the walk loses its payload too: span capture strips media by the marker.
+    """
     if fields is None:
         return {}
-    path = {id(fields if root is None else root)}
-    out = {}
-    for key, value in fields.items():
-        copied = _bounded(value, path, 1)
-        if copied is not _CUT:
-            out[key] = copied
-    return out
+    if type(fields) is Walked:
+        # Already bounded: a second walk would count the SDK's own keys against the app's values.
+        return {k: v for k, v in fields.items() if skip is None or not skip(k)}
+    path = {id(fields)}
+    left = [MAX_NODES]
+    out: dict[str, Any] = {}
+    lost = False
+    # Only a plain dict yields its values with its keys without running app code; any other map is read
+    # by key, each value once it is reached.
+    plain = type(fields) is dict
+    entries: Iterator[Any] = iter(fields.items() if plain else fields)
+    for entry in entries:
+        key, value = entry if plain else (entry, None)
+        if seen is not None:
+            seen.add(key)
+        if skip is not None and skip(key):
+            continue
+        if not plain:
+            value = fields[key]
+        t = type(value)
+        if reject is not None and reject(key, value):
+            left[0] -= 1  # read, so it counts toward the bound
+        elif t is str or t is int or t is float or t is bool or t is _NONE:
+            left[0] -= 1
+            out[key] = value
+        else:
+            copied = _bounded(value, path, 1, left, span)
+            if copied is _CUT:
+                lost = lost or key in _MEDIA_KEYS  # a ``type`` marker is a string, never cut
+            else:
+                out[key] = copied
+        if not left[0]:  # checked before the next read, so no value past the bound is read
+            if span or seen is not None:
+                # Only the rest's keys are looked at: an unread media marker takes the payload with it.
+                for rest in entries:
+                    k = rest[0] if plain else rest
+                    if seen is not None:
+                        seen.add(k)
+                    lost = lost or k in _MEDIA_KEYS or (k == "type" and (not plain or _media_type(rest[1])))
+            break
+    return _without_payload(out) if span and lost else out
+
+
+def _media_type(kind: Any) -> bool:
+    """Whether a ``type`` value marks media or a serialized ``Buffer``, as span capture reads it."""
+    return isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
+
+
+def _lost_marker(value: dict[str, Any], out: dict[str, Any]) -> bool:
+    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out.
+
+    Looked up with ``dict``'s own methods, so no app code runs for entries past the bound.
+    """
+    return ("type" not in out and _media_type(dict.get(value, "type"))) or any(
+        k not in out and dict.__contains__(value, k) for k in _MEDIA_KEYS
+    )
 
 
 def _kept(value: Any) -> bool:
@@ -90,8 +186,13 @@ def _plain(value: Any, path: set[int] | None = None, depth: int = 0) -> bool:
             return False
         path.add(id(value))
         try:
-            items = value.values() if type(value) is dict else value
-            return all(_plain(v, path, depth + 1) for v in items)
+            for item in value.values() if type(value) is dict else value:
+                t = type(item)
+                if not (t is str or t is int or t is float or t is bool or t is _NONE) and not _plain(
+                    item, path, depth + 1
+                ):
+                    return False
+            return True
         finally:
             path.remove(id(value))
     # Anything else is copied by _clean, so the client reads that copy, not the app's object again.

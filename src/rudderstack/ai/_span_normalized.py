@@ -77,8 +77,7 @@ def _build_message(
     if "message" in status:
         props["status_message"] = status["message"]
     if extra_properties is not None:
-        kept = {key: value for key, value in extra_properties.items() if key not in props}
-        props.update(app_map(kept, root=extra_properties))
+        props.update(app_map(extra_properties, skip=props.__contains__))
     ids = identity if identity is not None else default_resolve_identity(span)
     message: dict[str, Any] = {
         "event": event_name,

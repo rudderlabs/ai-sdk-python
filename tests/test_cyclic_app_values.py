@@ -571,9 +571,10 @@ def test_unencodable_array_item_still_drops_the_whole_array(
     assert "value with no JSON form" in caplog.text
 
 
-def test_app_maps_have_no_capture_node_budget() -> None:
+def test_app_maps_reach_at_most_the_capture_node_budget() -> None:
     values = {"items": [None] * 100_001}
-    assert len(app_map(values)["items"]) == 100_001
+    # The list is one of the 100,000 values reached.
+    assert len(app_map(values)["items"]) == 99_999
 
 
 def test_deep_decoder_output_keeps_the_existing_encoding_failure(
@@ -592,3 +593,14 @@ def test_deep_decoder_output_keeps_the_existing_encoding_failure(
     assert not memory_client.events
     assert decoder.calls == 1
     assert "track failed (RecursionError)" in caplog.text
+
+
+def test_scalar_subclass_with_an_unhashable_class_is_kept() -> None:
+    class Unhashable(type):
+        __hash__ = None  # type: ignore[assignment]
+
+    class Text(str, metaclass=Unhashable):
+        pass
+
+    value = Text("x")
+    assert app_map({"a": value, "b": [value]}) == {"a": value, "b": [value]}

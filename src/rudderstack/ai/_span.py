@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 from . import _span_registry
-from ._call_content import _Pass, byte_free, capture_attributes, capture_value
+from ._call_content import _Pass, _without_payload, byte_free, capture_attributes, capture_value
 from ._capture import SpanKinds, resolve_capture
 from ._span_normalized import span_delivery_core, span_message
 from ._span_otlp import TOOL_SPAN_MARKER_KEYS, admits_attribute, is_tool_span, span_kinds
@@ -263,9 +263,11 @@ class SpanHandle:
                 _pending_wrappers.pop(self.span_id, None)
 
 
-def _capture_context(interaction: Any, value: Any) -> Any:
+def _capture_context(
+    interaction: Any, value: Any, project: Callable[[Any], Any] | None = None, capture: _Pass | None = None
+) -> Any:
     with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
-        return capture_value(value)
+        return capture_value(value, project, capture=capture)
 
 
 def _destination(interaction: Any) -> Any:
@@ -285,10 +287,46 @@ def _destination(interaction: Any) -> Any:
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
         # An interaction's spans carry its session like its other events.
-        track_context=_capture_context(
-            interaction, interaction._message_context if interaction else _current_context(scope.context)
-        ),
+        track_context=_span_context(interaction)
+        if interaction
+        else _capture_context(None, _current_context(scope.context, span=True)),
     )
+
+
+def _span_context(interaction: Any) -> Any:
+    """The run's context, captured as without a cookie session; then that session, unless the app set one."""
+    from ._core import _sets_key
+
+    context = _captured_context(interaction, interaction._track_context)
+    if interaction.session_id is None or _sets_key(interaction._track_context, "sessionId"):
+        return context
+    return {**(context if isinstance(context, dict) else {}), "sessionId": interaction.session_id}
+
+
+def _captured_context(interaction: Any, context: Any) -> Any:
+    """Span capture of a context: a restored run's live map as is, then the saved keys it lacks.
+
+    Merged before payloads are stripped, so a media marker on either side covers the merged map.
+    """
+    from ._core import _key_test, _RestoredContext
+
+    saved: list[dict[str, Any]] = []  # outermost first
+    while isinstance(context, _RestoredContext):
+        has = _key_test(context._live)
+        saved.append({k: v for k, v in context._stored.items() if not has(k)})
+        context = context._live
+    capture = _Pass()
+
+    def merged(live: Any) -> Any:
+        if not saved:
+            return live
+        out = dict(live) if isinstance(live, dict) else {}
+        for keys in reversed(saved):
+            out.update(keys)
+        # Capture cut the live media map, maybe its marker too: the saved payload goes with its own.
+        return _without_payload(out) if capture.media_cut else out
+
+    return _capture_context(interaction, context, merged, capture)
 
 
 def _can_send(handle: SpanHandle) -> bool:

@@ -56,7 +56,7 @@ from ._errors import (
     report_sdk,
     set_handler,
 )
-from ._json_safe import app_map, client_safe
+from ._json_safe import Walked, app_map, client_safe
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -1294,14 +1294,33 @@ def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping
     current = _current_context(context)
     if session_id is None:
         return current
-    has_session = (
-        context.has_key("sessionId")
-        if isinstance(context, _RestoredContext)
-        else context is not None and "sessionId" in context
-    )
-    if has_session:
-        return current
-    return {**app_map(current), "sessionId": session_id}
+    # Walked here, so a later walk can't count the cookie session against the app's values.
+    out = Walked(app_map(current))
+    if not _sets_key(context, "sessionId"):
+        out["sessionId"] = session_id
+    return out
+
+
+def _sets_key(context: Mapping[str, Any] | None, key: str) -> bool:
+    """Whether the app's map sets ``key``, looked up by key alone: no value is read."""
+    if context is None:
+        return False
+    if isinstance(context, _RestoredContext):
+        return context.has_key(key)
+    if type(context) is dict or type(context) is Walked:
+        return key in context
+    return any(k == key for k in context)
+
+
+def _key_test(context: Mapping[str, Any] | None) -> Callable[[Any], bool]:
+    """Whether the app's map sets a key, looked up by key alone: no value is read."""
+    if context is None:
+        return lambda _: False
+    if isinstance(context, _RestoredContext):
+        return context.has_key
+    if type(context) is dict or type(context) is Walked:
+        return context.__contains__
+    return set(context).__contains__  # any other map runs app code on a membership test
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -1939,8 +1958,8 @@ def _current_capture() -> ResolvedCapture:
     return active.capture if active is not None else resolve_capture([_config.capture_content])
 
 
-def _drop_custom_content(properties: Mapping[str, Any], capture: bool | ResolvedCapture) -> dict[str, Any]:
-    """Drops custom content properties whose kind of capture is off, warning once per name."""
+def _content_dropped(capture: bool | ResolvedCapture) -> Callable[[Any], bool]:
+    """Whether a custom property is content whose kind of capture is off, warning once per name."""
 
     def dropped(name: str) -> bool:
         field = _property_name(name)
@@ -1955,7 +1974,25 @@ def _drop_custom_content(properties: Mapping[str, Any], capture: bool | Resolved
         )
         return True
 
+    return dropped
+
+
+def _drop_custom_content(properties: Mapping[str, Any], capture: bool | ResolvedCapture) -> dict[str, Any]:
+    """Drops custom content properties whose kind of capture is off, warning once per name."""
+    dropped = _content_dropped(capture)
     return {k: v for k, v in properties.items() if not dropped(k)}
+
+
+# ``action_details`` keys the spec types as non-empty strings.
+_ACTION_TEXT_KEYS = ("feedback_type", "feedback_text", "card_kind", "target_type")
+
+
+def _wrong_action_type(key: Any, value: Any) -> bool:
+    """A wrong-typed spec string, dropped unwalked (with a warning) rather than sent in an invalid event."""
+    if key in _ACTION_TEXT_KEYS and not (isinstance(value, str) and value):
+        logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
+        return True
+    return False
 
 
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
@@ -2006,27 +2043,27 @@ class _RestoredContext(Mapping[str, Any]):
         self._stored = stored
         self._live = live
 
-    def merged(self) -> dict[str, Any]:
+    def merged(self, *, span: bool = False) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        return self._merged()[0]
+        return Walked(self._merged(span)[0])
 
-    def _merged(self) -> tuple[dict[str, Any], set[str]]:
-        """Merge values and original key presence together, reading each supplying map once."""
-        if isinstance(self._live, _RestoredContext):
-            out, live_keys = self._live._merged()
+    def _merged(self, span: bool) -> tuple[dict[str, Any], Callable[[Any], bool]]:
+        """Merge by key, reading values only while their map has budget; and whether either map sets a key."""
+        live = self._live
+        if isinstance(live, _RestoredContext):
+            out, live_has = live._merged(span)
+        elif type(live) is dict or type(live) is Walked:
+            out, live_has = app_map(live, span=span), live.__contains__
         else:
-            live = dict(self._live.items())
-            live_keys = set(live)
-            out = app_map(live, root=self._live)
-        stored = {key: value for key, value in self._stored.items() if key not in live_keys}
-        out.update(app_map(stored, root=self._stored))
-        return out, live_keys | self._stored.keys()
+            keys: set[Any] = set()  # any other map runs app code on a membership test
+            out, live_has = app_map(live, span=span, seen=keys), keys.__contains__
+        stored = self._stored
+        out.update(app_map(stored, span=span, skip=live_has))
+        return out, lambda key: live_has(key) or key in stored
 
     def has_key(self, key: str) -> bool:
         """Whether a supplying map sets the key, even when its value is omitted."""
-        return (
-            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in set(self._live)
-        ) or key in self._stored
+        return _sets_key(self._live, key) or key in self._stored
 
     def __getitem__(self, key: str) -> Any:
         return self.merged()[key]
@@ -2038,9 +2075,9 @@ class _RestoredContext(Mapping[str, Any]):
         return len(self.merged())
 
 
-def _current_context(context: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+def _current_context(context: Mapping[str, Any] | None, *, span: bool = False) -> Mapping[str, Any] | None:
     """The context as it is now: a restored one merged once."""
-    return context.merged() if isinstance(context, _RestoredContext) else context
+    return context.merged(span=span) if isinstance(context, _RestoredContext) else context
 
 
 def _restored_body_context(interaction: Interaction, body: AIContext) -> Mapping[str, Any] | None:
@@ -2912,13 +2949,7 @@ class Interaction:
                 )
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
-                kept = (
-                    _detached(
-                        app_map({k: v for k, v in stored.items() if k not in _SDK_CONTEXT_KEYS}, root=stored)
-                    )
-                    if stored
-                    else {}
-                )
+                kept = _detached(app_map(stored, skip=_SDK_CONTEXT_KEYS.__contains__)) if stored else {}
                 if kept:
                     # Merged at every use, not now: the restoring call's context object can change.
                     self._track_context = (
@@ -2928,7 +2959,7 @@ class Interaction:
                     )
                 session = snapshot.get("session_id")
                 # A cut app session still shadows the saved cookie, even when no context keys survive.
-                if stored is not None and "sessionId" in stored and "sessionId" not in kept:
+                if _sets_key(stored, "sessionId") and "sessionId" not in kept:
                     session = None
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
@@ -3031,13 +3062,15 @@ class Interaction:
     def _custom_properties(
         self, props: Mapping[str, Any], computed: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
-        kept = {
-            k: v
-            for k, v in _drop_custom_content(props, self.capture).items()
-            if _property_name(k) not in _RESERVED_PROPERTIES
-            and (computed is None or _property_name(k) not in computed)
-        }
-        return app_map(kept, root=props)
+        dropped = _content_dropped(self.capture)
+        return app_map(
+            props,
+            skip=lambda k: (
+                dropped(k)
+                or _property_name(k) in _RESERVED_PROPERTIES
+                or (computed is not None and _property_name(k) in computed)
+            ),
+        )
 
     def _sdk_scope(self, pricing: bool = False) -> _CallbackScope:
         return _CallbackScope(self, pricing)
@@ -5191,18 +5224,11 @@ class Interaction:
             hides_session = False
             try:
                 with self._sdk_scope():
-                    current = _current_context(self._track_context)
-                    hides_session = (
-                        self._track_context.has_key("sessionId")
-                        if isinstance(self._track_context, _RestoredContext)
-                        else current is not None and "sessionId" in current
-                    )
-                    kept = (
-                        {k: v for k, v in current.items() if k not in _SDK_CONTEXT_KEYS}
-                        if current is not None
-                        else {}
-                    )
-                    app = app_map(kept, root=current)
+                    # In span form: a resumed span can't classify a payload whose media marker the walk cut.
+                    # By key, before the walk: a walk that fails can't unhide the app's own session.
+                    hides_session = _sets_key(self._track_context, "sessionId")
+                    current = _current_context(self._track_context, span=True)
+                    app = app_map(current, span=True, skip=_SDK_CONTEXT_KEYS.__contains__)
                     if app:
                         # In the JSON form the client sends it, so the snapshot always serializes.
                         safe = client_safe("pause snapshot", app, bounded=False)
@@ -7289,19 +7315,15 @@ def track_action(
         props.update({k: v for k, v in run.items() if v})
         if action_details:
             # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
-            details = _drop_custom_content(action_details, _current_capture())
+            details = app_map(
+                action_details, skip=_content_dropped(_current_capture()), reject=_wrong_action_type
+            )
             if isinstance(details.get("feedback_text"), str):
                 masked = redact_text(details["feedback_text"])
-                if masked is None:
-                    details.pop("feedback_text")
-                else:
+                if masked:
                     details["feedback_text"] = masked
-            # The spec types these as strings: drop a wrong-typed value rather than send an invalid event.
-            for key in ("feedback_type", "feedback_text", "card_kind", "target_type"):
-                if key in details and not (isinstance(details[key], str) and details[key]):
-                    logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
-                    details.pop(key)
-            details = app_map(details, root=action_details)
+                else:
+                    details.pop("feedback_text")
             if details:  # absent, never empty
                 props["action_details"] = details
         cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)

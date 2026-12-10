@@ -108,7 +108,7 @@ See [delivered result content](mcp.md#delivered-result-content) for MCP capture 
 
 ## Custom properties
 
-App context and extra properties silently omit cyclic edges and containers beyond 64 levels (counting each app map as level 1), dropping only the affected key or array element; shared references and all other values keep their existing encoding.
+App context and extra properties silently omit cyclic edges, containers beyond 64 levels (counting each app map as level 1) and values past the first 100,000 one map reaches (a shared reference counts at each place, and so does a left-out cyclic edge), dropping only the affected key or array element; shared references and all other values keep their existing encoding. A map that is mostly left-out values can lose the values after them even when its event is small, the cookie `sessionId` included. When that cut leaves out a media map's marker (its `type`, `mime_type` or similar key), spans and the pause snapshot leave out its `data`, `bytes`, `base64` and `b64_json` too.
 
 Custom/extra properties named `prompt_text`, `response_text`, `feedback_text`, `intent_summary`,
 `explanation`, `call_reason` or `capability_detail` are dropped when content capture is off,

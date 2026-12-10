@@ -41,6 +41,7 @@ Batches with and without the SDK alternate after full garbage collections to red
 | Scenario | What runs |
 | --- | --- |
 | `interaction/manual` | `ai_interaction` with one `record_call`: all of it is SDK work, so it has no baseline |
+| `interaction/app-context` | `interaction/manual` with a 50-key nested context: each value is `{"a": i, "b": "value-i", "c": [1, 2, 3], "d": {"e": True}}` |
 | `interaction/openai` | `ai_interaction` with one wrapped chat completion |
 | `interaction/openai-stream` | The same, streamed: 100 content chunks |
 | `interaction/openai+content` | A 4 KB prompt and a 4 KB answer, `capture_content` and `emit_llm_calls` on, all masked |
