@@ -175,7 +175,7 @@ def test_langchain_cut_off_parallel_stream_keeps_each_tool_call_id(
     ]
 
 
-class _FilteredChunk(AIMessageChunk):
+class _DroppedChunk(AIMessageChunk):
     """A chunk whose app serializer drops the ``search`` fragment and each fragment's index."""
 
     def model_dump(self, **kwargs: Any) -> dict[str, Any]:
@@ -188,9 +188,21 @@ class _FilteredChunk(AIMessageChunk):
         return data
 
 
+class _ReorderedChunk(AIMessageChunk):
+    """A chunk whose app serializer reverses its fragments and drops each one's index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"} for c in reversed(data["tool_call_chunks"])
+        ]
+        return data
+
+
 @pytest.mark.parametrize("end", ["error", "cancelled"])
+@pytest.mark.parametrize("chunk_type", [_DroppedChunk, _ReorderedChunk], ids=["dropped", "reordered"])
 def test_langchain_stream_leaves_out_tool_call_ids_it_cannot_match(
-    analytics: Recorder, capture: None, end: str
+    analytics: Recorder, capture: None, chunk_type: type[AIMessageChunk], end: str
 ) -> None:
     handler = RudderStackCallbackHandler()
     run_id = uuid4()
@@ -200,7 +212,7 @@ def test_langchain_stream_leaves_out_tool_call_ids_it_cannot_match(
     ]
     with ai_interaction(user_id="u1"):
         handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
-        msg = _FilteredChunk(content="", tool_call_chunks=chunks)
+        msg = chunk_type(content="", tool_call_chunks=chunks)
         handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
         if end == "error":
             handler.on_llm_error(RuntimeError("boom"), run_id=run_id)

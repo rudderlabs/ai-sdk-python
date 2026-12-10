@@ -317,15 +317,15 @@ def _chunk_index(raw: Any, fallback: int = 0) -> int:
 def _streamed_chunk_ids(msg: Any, original: list[Any]) -> list[dict[str, Any]]:
     """The tool-call IDs a streamed message chunk carries, by chunk index.
 
-    A serialized fragment that omits its optional index takes the index of the original fragment
-    at its position, but only when the serializer kept every fragment; otherwise its ID is left out.
+    A serialized fragment that omits its optional index takes the original fragment's index only
+    when each holds one fragment, as the match is otherwise uncertain; else its ID is left out.
     """
     out: list[dict[str, Any]] = []
     chunks = list(get(msg, "tool_call_chunks") or [])
-    aligned = len(chunks) == len(original)
-    for i, raw in enumerate(chunks):
+    single = len(chunks) == 1 and len(original) == 1
+    for raw in chunks:
         c = _mapping(raw) or {}
-        index = _chunk_index(c, _chunk_index(original[i]) if aligned else -1)
+        index = _chunk_index(c, _chunk_index(original[0]) if single else -1)
         if _text(c.get("id")) and index >= 0:
             out.append({"index": index, "id": c["id"]})
     return out
