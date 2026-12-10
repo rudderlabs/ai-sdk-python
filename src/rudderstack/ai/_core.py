@@ -1289,15 +1289,13 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
     return None if anonymous_id else cookie.user_id
 
 
-def _with_session(
-    context: Mapping[str, Any] | None, session_id: Any, *, span: bool = False
-) -> Mapping[str, Any] | None:
+def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
     """``context.sessionId`` from the cookies, unless the app set its own."""
-    current = _current_context(context, span=span)
+    current = _current_context(context)
     if session_id is None:
         return current
     # Walked here, so a later walk can't count the cookie session against the app's values.
-    out = Walked(app_map(current, span=span))
+    out = Walked(app_map(current))
     if not _sets_key(context, "sessionId"):
         out["sessionId"] = session_id
     return out

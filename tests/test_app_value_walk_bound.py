@@ -147,9 +147,7 @@ _COOKIE_SESSION = 1760342400123
 @pytest.mark.parametrize("failing", [0, 1, 2, 3, None])
 @pytest.mark.parametrize("session_at", [0, 1, 2, 3, None])
 @pytest.mark.parametrize("kind", ["mapping", "dict_subclass"])
-@pytest.mark.parametrize(
-    "path", ["event", "span", "pause", "resumed", "end_extra_properties", "action_details"]
-)
+@pytest.mark.parametrize("path", ["event", "pause", "resumed", "end_extra_properties", "action_details"])
 def test_every_getter_position_against_the_bound_and_session_check(
     analytics: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -164,7 +162,6 @@ def test_every_getter_position_against_the_bound_and_session_check(
     nothing; one within it loses that map, and never lets the cookie session replace the app's own.
     """
     monkeypatch.setattr(_json_safe, "MAX_NODES", 2)
-    ai.configure(emit_spans=path == "span")
     keys = ["feedback_type", "b", "card_kind", "d"]
     if session_at is not None:
         keys = [*keys[:session_at], "sessionId", *keys[session_at:]][:4]
@@ -175,14 +172,9 @@ def test_every_getter_position_against_the_bound_and_session_check(
     # The app's own session, when its map has the key (cut or lost with the map: none); else the cookie's.
     session = kept.get("sessionId") if "sessionId" in keys else _COOKIE_SESSION
     sent: list[dict[str, Any]] = []
-    if path in ("event", "span"):
-        run = ai.start_interaction(user_id="u", context=lazy, cookies=_COOKIES)
-        if path == "span":
-            with run.activate(), ai.span(name="s", operation="execute_tool"):
-                pass
-        run.end()
-        name = "ai_otel_span" if path == "span" else "ai_response_received"
-        sent = [e["context"] for e in analytics.events if e["event"] == name and walked]
+    if path == "event":
+        ai.start_interaction(user_id="u", context=lazy, cookies=_COOKIES).end()
+        sent = [e["context"] for e in analytics.events if e["event"] == "ai_response_received" and walked]
         assert len(sent) == walked
     elif path == "pause":
         snapshot = ai.start_interaction(user_id="u", context=lazy, cookies=_COOKIES).pause()
@@ -227,19 +219,38 @@ class _City(dict[str, Any]):
         return {"display": "Madrid"}
 
 
-@pytest.mark.parametrize("cookies", [None, {"rl_session": '{"id":1760342400123}'}])
-def test_span_serializes_a_nested_dict_subclass_once_with_or_without_a_cookie_session(
-    analytics: Any, monkeypatch: pytest.MonkeyPatch, cookies: dict[str, str] | None
+def _span_context_of(shape: str) -> Any:
+    if shape == "nested":
+        return {"city": _City(name="madrid")}
+    if shape == "at_the_limit":  # the last entry takes the walk's last value
+        return {"city": _City(name="madrid", codes=[0] * (_json_safe.MAX_NODES - 3))}
+    if shape == "root":
+        return _City(name="madrid")
+    return {"a": 1, "sessionId": "app"}
+
+
+@pytest.mark.parametrize("shape", ["nested", "at_the_limit", "root", "app_session"])
+def test_span_context_is_captured_the_same_with_or_without_a_cookie_session(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    monkeypatch.setattr(_City, "dumps", 0)
+    """Span capture serializes the app's own objects; a cookie session only adds ``sessionId``."""
     ai.configure(emit_spans=True)
-    run = ai.start_interaction(user_id="u", context={"city": _City(name="madrid")}, cookies=cookies)
-    with run.activate(), ai.span(name="s", operation="execute_tool"):
-        pass
-    run.end()
-    [span] = [e for e in analytics.events if e["event"] == "ai_otel_span"]
-    assert span["context"]["city"] == {"display": "Madrid"}
-    assert _City.dumps == 1
+    sent = []
+    for cookies in (None, _COOKIES):
+        monkeypatch.setattr(_City, "dumps", 0)
+        run = ai.start_interaction(user_id="u", context=_span_context_of(shape), cookies=cookies)
+        with run.activate(), ai.span(name="s", operation="execute_tool"):
+            pass
+        run.end()
+        sent.append([e for e in analytics.events if e["event"] == "ai_otel_span"][-1]["context"])
+        assert _City.dumps == (0 if shape == "app_session" else 1)
+    plain, with_cookie = sent
+    if shape == "app_session":
+        assert with_cookie == plain
+        assert plain["sessionId"] == "app"
+    else:
+        assert with_cookie == {**plain, "sessionId": _COOKIE_SESSION}
+        assert (plain if shape == "root" else plain["city"])["display"] == "Madrid"
 
 
 class _Flipping(Mapping[str, Any]):
