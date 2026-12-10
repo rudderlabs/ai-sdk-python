@@ -464,24 +464,44 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("chat", [False, True])
-@pytest.mark.parametrize("error", ["ConnectError", "ReadTimeout"])
-async def test_an_httpx2_error_after_a_tool_call_counts_as_another_call(analytics, asynchronous, chat, error):
+@pytest.mark.parametrize(
+    ("error", "sent", "afc"),
+    [
+        ("ConnectError", 2, True),  # the follow-up request fails
+        ("ReadTimeout", 2, True),
+        ("ReadError", 1, True),  # reading the first response fails after its tool call
+        ("ReadError", 1, False),
+    ],
+)
+async def test_an_httpx2_error_after_a_tool_call_counts_another_call_only_for_a_sent_request(
+    analytics, asynchronous, chat, error, sent, afc
+):
     httpx2 = pytest.importorskip("httpx2")
     if int(genai.__version__.split(".")[0]) < 3:
         pytest.skip("httpx2 transport support requires google-genai 3.x")
 
     requests = []
     failure = getattr(httpx2, error)("transport failed")
+    sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))["sse"].encode()
+
+    class Body(httpx2.SyncByteStream, httpx2.AsyncByteStream):
+        """The whole stream, then a read failure when ``sent`` is 1."""
+
+        def __iter__(self):
+            yield sse
+            if sent == 1:
+                raise failure
+
+        async def __aiter__(self):
+            yield sse
+            if sent == 1:
+                raise failure
 
     def respond(request):
         requests.append(request)
         if len(requests) == 2:
             raise failure
-        return httpx2.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            text=as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))["sse"],
-        )
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
 
     transport = httpx2.MockTransport(respond)
     http_client = httpx2.Client(transport=transport)
@@ -495,7 +515,9 @@ async def test_an_httpx2_error_after_a_tool_call_counts_as_another_call(analytic
         ),
     )
     google = wrap_google_genai(original)
-    config = types.GenerateContentConfig(tools=[get_weather])
+    config = types.GenerateContentConfig(
+        tools=[get_weather], automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=not afc)
+    )
     target = google.aio if asynchronous else google
     chunks = []
 
@@ -523,10 +545,10 @@ async def test_an_httpx2_error_after_a_tool_call_counts_as_another_call(analytic
         await async_http_client.aclose()
         http_client.close()
 
-    assert len(requests) == 2
+    assert len(requests) == sent
     assert any(chunk.function_calls for chunk in chunks)
     p = analytics.one("ai_response_received")["properties"]
-    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert (p["llm_call_count"], p["tool_call_count"]) == (sent, 1)
     assert (p["total_input_tokens"], p["total_output_tokens"]) == (10, 3)
     assert (p["response_status"], p["error_type"]) == (
         ("timeout", "timeout") if error == "ReadTimeout" else ("error", "api_error")

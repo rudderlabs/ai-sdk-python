@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import functools
 import sys
+import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -432,16 +433,25 @@ _REQUEST_ERRORS = (
     ("httpx2", "HTTPError"),
     ("aiohttp", "ClientError"),
 )
+# Where each HTTP client sends a request and reads its status; a body read fails outside them.
+_SEND_FRAMES = {("httpx._client", "send"), ("httpx2._client", "send"), ("aiohttp.client", "_request")}
 
 
 def _from_request(exc: BaseException | None) -> bool:
-    """Whether ``exc`` came from a request, not from the SDK's own work between requests."""
+    """Whether ``exc`` came from sending a request, not from reading a response or the SDK's own work."""
     classes = tuple(
         cls
         for module, name in _REQUEST_ERRORS
         if isinstance(cls := getattr(sys.modules.get(module), name, None), type)
     )
-    return exc is not None and isinstance(exc, classes)
+    if exc is None or not isinstance(exc, classes):
+        return False
+    if type(exc).__module__.startswith("google.genai"):
+        return True  # the API answered with an error
+    return any(
+        (frame.f_globals.get("__name__"), frame.f_code.co_name) in _SEND_FRAMES
+        for frame, _ in traceback.walk_tb(exc.__traceback__)
+    )
 
 
 class _GoogleStreamObserver(BaseStreamObserver):
