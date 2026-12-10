@@ -699,27 +699,57 @@ def without_query(url: str) -> str:
     return _URL_CUT.split(url, maxsplit=1)[0]
 
 
-def without_uri_queries(messages: Any) -> Any:
-    """Messages with each ``uri`` part's URL cut at its query string and fragment.
+def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) -> str:
+    """A masked URI without its query string and fragment.
 
-    Run after masking, so a masked value that spans the ``?`` or ``#`` stays masked.
+    When masking the URI's part before the first ``?`` or ``#`` alone gives what the masked URI starts
+    with, that part is sent. Otherwise a masked value spans the cut: the URI is sent up to where the
+    two differ, then ``[secret]``. Neither the query nor anything masking hid is sent.
     """
-    if not isinstance(messages, list):
-        return messages
-    return [
-        {
-            **m,
-            "parts": [
-                {**p, "uri": without_query(p["uri"])}
-                if isinstance(p, dict) and p.get("type") == "uri" and isinstance(p.get("uri"), str)
-                else p
-                for p in m["parts"]
-            ],
-        }
-        if isinstance(m, dict) and isinstance(m.get("parts"), list)
-        else m
-        for m in messages
-    ]
+    at = _URL_CUT.search(raw)
+    if at is None:
+        return masked
+    head = raw[: at.start()]
+    head = (mask(head) if mask is not None else head) or ""
+    cut = without_query(masked)
+    if cut.startswith(head):
+        return head
+    n = 0
+    while n < len(head) and n < len(cut) and head[n] == cut[n]:
+        n += 1
+    return cut[:n] + "[secret]"
+
+
+def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None] | None) -> Any:
+    """Masked messages with each ``uri`` part's URL cut at its query string and fragment.
+
+    ``raw`` is the same messages before masking: it says which parts are ``uri`` parts (a redact hook
+    can change ``type``).
+    """
+    if not isinstance(raw, list) or not isinstance(masked, list):
+        return masked
+    out = []
+    for i, m in enumerate(masked):
+        r = raw[i] if i < len(raw) else None
+        if not (isinstance(m, dict) and isinstance(m.get("parts"), list)):
+            out.append(m)
+            continue
+        raw_parts = r.get("parts") if isinstance(r, dict) else None
+        raw_parts = raw_parts if isinstance(raw_parts, list) else []
+        parts = []
+        for j, p in enumerate(m["parts"]):
+            rp = raw_parts[j] if j < len(raw_parts) else None
+            if (
+                isinstance(p, dict)
+                and isinstance(p.get("uri"), str)
+                and isinstance(rp, dict)
+                and rp.get("type") == "uri"
+                and isinstance(rp.get("uri"), str)
+            ):
+                p = {**p, "uri": _cut_uri(rp["uri"], p["uri"], mask)}
+            parts.append(p)
+        out.append({**m, "parts": parts})
+    return out
 
 
 def _inline_free(part: GenAiPart) -> GenAiPart:
@@ -911,9 +941,10 @@ def capture_call_content(
         messages = _well_formed(plain(input_messages))
         if messages:
             hit = [False]
-            masked = mask_value(_cap_strings(strip(messages), hit), mask)
+            capped = _cap_strings(strip(messages), hit)
+            masked = mask_value(capped, mask)
             if masked is not None:
-                content["input_messages"] = without_uri_queries(masked)
+                content["input_messages"] = without_uri_queries(capped, masked, mask)
                 if hit[0]:
                     content["input_truncated"] = True
     except Exception:

@@ -138,7 +138,7 @@ def encode_span(
             )
             if content and not (kinds.tool_calls if tool_kind else kinds.messages):
                 continue
-            clean = strip_binary(value)
+            clean = raw = strip_binary(value)
             # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
             error_text = key.startswith("exception.") or (
                 key == "error.message" and is_content_attribute(key, scope_name)
@@ -155,7 +155,7 @@ def encode_span(
                 continue
             if key == "gen_ai.input.messages":
                 # Media URLs are cut after masking, as captured call content is.
-                clean = without_uri_queries(clean)
+                clean = without_uri_queries(raw, clean, mask)
             out.append({"key": key, "value": any_value(clean)})
         return out
 

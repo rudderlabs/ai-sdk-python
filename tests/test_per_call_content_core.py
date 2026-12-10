@@ -383,10 +383,14 @@ S3 = (
     "&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"
 )
 SAS = "https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2"
-# Masked values that span the `?`: masked whole, as without the cut.
-USERINFO = "https://u:pa?ss@h/a.png"
-PATH_SECRET = "https://example.com/password=abc?x"
-MASKED_WHOLE = ["https://u:[secret]@h/a.png", "https://example.com/password=[secret]"]
+# Masked values that span the `?`: still masked, and nothing after the `?` is sent.
+SPANNING = [
+    "https://u:pa?ss@h/a.png",
+    "https://example.com/password=abc?x",
+    "https://example.com/password=abc?x=1&sig=SECRETSIG",
+    "https://example.com/password=abcd?x&sig=SECRETSIG",
+]
+SPANNING_SENT = ["https://u:[secret]", *["https://example.com/password=[secret]"] * 3]
 
 
 def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
@@ -397,8 +401,7 @@ def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
         {"type": "uri", "modality": "document", "uri": SAS, "mime_type": "application/pdf"},
         {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4#t=10"},
         {"type": "uri", "modality": "image", "uri": "DATA:image/png;base64,SECRETSIG"},
-        {"type": "uri", "modality": "image", "uri": USERINFO},
-        {"type": "uri", "modality": "image", "uri": PATH_SECRET},
+        *({"type": "uri", "modality": "image", "uri": u} for u in SPANNING),
     ]
     with ai_interaction(user_id="u") as i:
         i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
@@ -418,8 +421,23 @@ def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
                 },
                 {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4"},
                 {"type": "blob", "modality": "image", "mime_type": "image/png"},
-                *({"type": "uri", "modality": "image", "uri": u} for u in MASKED_WHOLE),
+                *({"type": "uri", "modality": "image", "uri": u} for u in SPANNING_SENT),
             ],
+        }
+    ]
+
+
+def test_redact_hook_changing_the_part_type_does_not_stop_the_cut(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: "link" if t == "uri" else t)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": S3}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    out = json.dumps(analytics.events)
+    assert "SECRET" not in out and "X-Amz" not in out
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [{"type": "link", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"}],
         }
     ]
 
@@ -436,7 +454,7 @@ def test_sdk_spans_cut_uris_after_masking(analytics: Any) -> None:
     h = RudderStackCallbackHandler(emit_prompt=False)
     i = start_interaction(user_id="u", emit_prompt=False)
     rid = UUID(int=1)
-    blocks = [{"type": "image_url", "image_url": {"url": u}} for u in (S3, SAS, USERINFO, PATH_SECRET)]
+    blocks = [{"type": "image_url", "image_url": {"url": u}} for u in (S3, SAS, *SPANNING)]
     with i.activate():
         h.on_chat_model_start(
             {},
@@ -454,7 +472,7 @@ def test_sdk_spans_cut_uris_after_masking(analytics: Any) -> None:
     uris = [
         "https://bucket.s3.amazonaws.com/a.png",
         "https://acct.blob.core.windows.net/c/doc.pdf",
-        *MASKED_WHOLE,
+        *SPANNING_SENT,
     ]
     spans = [attrs(e) for e in analytics.events if e["event"] == "ai_otel_span"]
     span_in = next(a["gen_ai.input.messages"] for a in spans if "gen_ai.input.messages" in a)
