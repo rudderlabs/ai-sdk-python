@@ -175,6 +175,29 @@ def test_langchain_cut_off_parallel_stream_keeps_each_tool_call_id(
     ]
 
 
+@pytest.mark.parametrize("capture", [False, True])
+def test_langchain_tool_chunk_ids_are_read_only_for_captured_content(
+    analytics: Recorder, capture: bool
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=capture, evaluator=lambda turn: None)
+    dumps: list[int] = []
+
+    class Chunk(AIMessageChunk):
+        def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+            dumps.append(1)
+            return super().model_dump(**kwargs)
+
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1") as interaction:
+        assert interaction._wants_text
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        msg = Chunk(content="", tool_call_chunks=[{"index": 0, "name": "lookup", "args": "{}", "id": "c1"}])
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert len(dumps) == (1 if capture else 0)
+
+
 def test_langchain_stream_marks_the_first_token_before_reading_its_content(
     analytics: Recorder, capture: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

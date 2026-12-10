@@ -269,6 +269,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
         self.input_json: dict[Any, list[str]] = {}
         self.shown_json: dict[Any, list[str]] = {}  # the same, as the delta's serializer shows it
         self.tool_positions: dict[Any, int] = {}
+        self.tool_starts: dict[int, Any] = {}  # position -> the start holding its ID, read at finish
         self.stopped = False
 
     def on_chunk(self, chunk: Any) -> bool:
@@ -278,8 +279,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
             self.tool_positions[get(start_event, "contentBlockIndex")] = len(self.tool_call_ids)
             self.tool_call_ids.append(get(tool, "toolUseId"))
             if self.interaction.captures_wrapper_content:
-                shown = get(self.shown(get(start_event, "start")), "toolUse")
-                self.tool_shown_ids[len(self.tool_call_ids) - 1] = get(shown, "toolUseId")
+                self.tool_starts[len(self.tool_call_ids) - 1] = get(start_event, "start")
             self.tool_names.append(get(tool, "name"))
             self.tool_args.append(None)
         delta_event = get(chunk, "contentBlockDelta")
@@ -309,6 +309,8 @@ class _ConverseStreamObserver(BaseStreamObserver):
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        for at, start in self.tool_starts.items():  # serialized after the stream, not before its first token
+            self.tool_shown_ids[at] = get(get(self.shown(start), "toolUse"), "toolUseId")
         for index, parts in self.input_json.items():
             if index in self.tool_positions and "".join(parts):
                 self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))

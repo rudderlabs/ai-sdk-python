@@ -894,7 +894,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             safe_call(info.interaction.mark_first_token)
         if info.content is not None:
             ids = None
-            if tool_chunks:
+            if tool_chunks and info.interaction.captures_wrapper_content:
                 # IDs as the app's serializer shows them, as a finished message's are.
                 with info.interaction._sdk_scope():
                     original = tool_chunks if isinstance(tool_chunks, list) else []

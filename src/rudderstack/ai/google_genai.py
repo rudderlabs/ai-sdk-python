@@ -538,7 +538,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.tool_names.append(None)
             self.tool_args.append(None)
         self.tool_call_ids[index] = self.tool_call_ids[index] or get(call, "id")
-        if get(call, "id") and index not in self.tool_shown_ids:  # the first ID, as tool_call_id
+        if index not in self.tool_shown_ids and get(shown, "id"):  # the first ID shown, as tool_call_id
             self.tool_shown_ids[index] = get(shown, "id")
         self.tool_names[index] = self.tool_names[index] or get(call, "name")
         args = _assembled_args(call, self.tool_args[index])
