@@ -242,6 +242,64 @@ def test_standalone_langchain_model_owns_wrapped_call(analytics: Any) -> None:
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
 
 
+def test_langchain_span_keeps_the_input_its_wrapped_provider_masked(analytics: Any) -> None:
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+    from test_emit_spans import intercepted
+
+    parts = [
+        {"type": "uri", "modality": "image", "uri": "https://example.com/MASKME.png"},
+        {"type": "text", "content": "hi"},
+    ]
+
+    class ImageModel(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "fixture"
+
+        def _get_ls_params(self, stop: Any = None, **kwargs: Any) -> Any:
+            return {"ls_provider": "openai", "ls_model_name": "m", "ls_model_type": "chat"}
+
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
+            intercepted(
+                lambda **k: {
+                    "response_id": "r",
+                    "output_text": "answer",
+                    "input_messages": [{"role": "user", "parts": parts}],
+                }
+            )(model="m")
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="answer", id="r"))],
+                llm_output={"id": "r"},
+            )
+
+    ai.configure(
+        emit_spans=True,
+        emit_llm_calls=True,
+        capture_content=True,
+        redact=lambda t: f"{t}!" if t.startswith("hi") else t.replace("MASKME", "[redacted?]"),
+    )
+    with ai.ai_interaction(user_id="u", emit_prompt=False):
+        ImageModel().invoke("hello", config={"callbacks": [RudderStackCallbackHandler()]})
+    sent = [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "uri", "modality": "image", "uri": "https://example.com/[redacted?].png"},
+                {"type": "text", "content": "hi!"},
+            ],
+        }
+    ]
+    assert analytics.one("ai_llm_response_received")["properties"]["input_messages"] == sent
+    chat = next(
+        e for e in analytics.named("ai_otel_span") if e["properties"]["gen_ai"]["operation_name"] == "chat"
+    )
+    assert attrs(chat)["gen_ai.input.messages"] == sent
+
+
 @pytest.mark.parametrize("manual", [False, True])
 def test_agents_late_parent_and_trace_identity(manual: bool, analytics: Any) -> None:
     import contextlib
