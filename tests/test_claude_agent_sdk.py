@@ -1646,6 +1646,36 @@ async def test_unknown_restored_usage_matches_shared_threshold(analytics, case):
     assert properties["llm_call_count"] == case["expected"]["llm_call_count"]
 
 
+REASONING_WITHOUT_OUTPUT = json.loads(
+    (Path(__file__).parents[1] / "spec/fixtures/claude-reasoning-without-output-v0.1.json").read_text()
+)
+
+
+def _reasoning_totals(properties):
+    return {key: properties.get(key) for key in REASONING_WITHOUT_OUTPUT["cases"][0]["expected"]}
+
+
+@pytest.mark.parametrize("case", REASONING_WITHOUT_OUTPUT["cases"], ids=lambda case: case["name"])
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("capture_content", [False, True])
+async def test_thinking_without_output_total_streamed(analytics, case, entry_point, capture_content):
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=capture_content)
+    session_id = str(uuid4())
+    frames = [{**message, "session_id": session_id} for message in case["messages"]]
+    async for _ in lifecycle_stream(entry_point, frames):
+        pass
+    assert _reasoning_totals(analytics.one("ai_response_received")["properties"]) == case["expected"]
+
+
+@pytest.mark.parametrize("case", REASONING_WITHOUT_OUTPUT["cases"], ids=lambda case: case["name"])
+async def test_thinking_without_output_total_standalone(analytics, case):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    record_claude_result(parse_message({**case["messages"][-1], "session_id": str(uuid4())}), user_id="u")
+    assert _reasoning_totals(analytics.one("ai_response_received")["properties"]) == case["expected"]
+
+
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
 @pytest.mark.parametrize("early_break", [False, True])
 async def test_snapshot_callback_after_unfinished_cleanup_with_aclosing(analytics, entry_point, early_break):

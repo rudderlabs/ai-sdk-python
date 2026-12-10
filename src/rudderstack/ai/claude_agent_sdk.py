@@ -598,6 +598,11 @@ def _thinking(usage: Any) -> float | None:
     return _number(value)
 
 
+def _cap_thinking(thinking: int, output: int) -> int:
+    # Thinking is part of output, so never more than it, unless output is 0: then its total is unknown.
+    return min(thinking, output) if output > 0 else thinking
+
+
 def _tokens(totals: Mapping[str, Any]) -> float:
     return float(totals["input"] + totals["output"] + totals["cache_read"] + totals["cache_write"])
 
@@ -1176,7 +1181,7 @@ class _Recorder:
                 delta["cost"] = (
                     None if now["cost"] is None or before["cost"] is None else now["cost"] - before["cost"]
                 )
-            if not (_tokens(delta) or delta["cost"]):
+            if not (_tokens(delta) or delta["thinking"] or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
             observed = observed_by_alias.get(alias)
             ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main) if observed else None
@@ -1232,7 +1237,7 @@ class _Recorder:
                             "output_tokens": group.output,
                             "reasoning_tokens": None
                             if thinking is None
-                            else min(thinking[index], group.output),
+                            else _cap_thinking(thinking[index], group.output),
                             "cached_input_tokens": group.cache_read,
                             "cache_write_tokens": group.cache_write,
                             "cost_usd": cost_usd,
@@ -1254,7 +1259,7 @@ class _Recorder:
                 reasoning_tokens=(
                     None
                     if delta["thinking"] is None
-                    else min(round_half_up(delta["thinking"]), round_half_up(delta["output"]))
+                    else _cap_thinking(round_half_up(delta["thinking"]), round_half_up(delta["output"]))
                 ),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
@@ -1433,7 +1438,7 @@ def _record_group(interaction: Interaction, call: dict[str, Any], group: _Group)
                 **call,
                 "input_tokens": fresh[i] + cache_read[i] + cache_write[i],
                 "output_tokens": output[i],
-                "reasoning_tokens": None if thinking is None else min(thinking[i], output[i]),
+                "reasoning_tokens": None if thinking is None else _cap_thinking(thinking[i], output[i]),
                 "cached_input_tokens": cache_read[i],
                 "cache_write_tokens": cache_write[i],
                 "cache_write_1h_tokens": one_hour[i],
