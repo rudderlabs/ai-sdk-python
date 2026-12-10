@@ -11,10 +11,12 @@ from serializer_support import Hiding
 
 
 class Counted(Hiding):
-    calls = 0
+    """Counts its serializer's runs, on it or a copy of it."""
+
+    runs = 0
 
     def model_dump(self, **kwargs):
-        self.calls += 1
+        Counted.runs += 1
         return self._shown
 
 
@@ -23,6 +25,7 @@ class Counted(Hiding):
 @pytest.mark.parametrize("outcome", ["success", "error", "empty"])
 def test_id_only_serializers_require_capture(analytics, provider, capture, outcome):
     configure(capture_content=capture, emit_llm_calls=True, evaluator=lambda turn: None)
+    Counted.runs = 0
     if provider == "bedrock":
         holder = Counted(
             {"toolUse": {"toolUseId": "shown", "name": "lookup"}},
@@ -76,7 +79,7 @@ def test_id_only_serializers_require_capture(analytics, provider, capture, outco
         if outcome != "empty":
             interaction.record_tool_call(tool_call_ids=["native"], tool_names=["lookup"])
 
-    assert holder.calls == (1 if capture and outcome != "empty" else 0)
+    assert Counted.runs == (1 if capture and outcome != "empty" else 0)
     for event in analytics.named("ai_llm_response_received"):
         tools = event["properties"].get("output_tool_calls")
         if capture and outcome != "empty":

@@ -13,10 +13,12 @@ HIDDEN = "HIDDEN_ID_CANARY"
 
 
 class Counted(Hiding):
-    calls = 0
+    """Counts its serializer's runs, on it or a copy of it."""
+
+    runs = 0
 
     def model_dump(self, **kwargs):
-        self.calls += 1
+        Counted.runs += 1
         if self._shown == "failure":
             raise ValueError("serializer failed")
         return self._shown
@@ -109,7 +111,8 @@ def chunks_for(provider, view, native_id=HIDDEN):
 @pytest.mark.parametrize("outcome", ["success", "error"])
 def test_stream_ids_use_serializer_view(analytics, provider, view, capture, outcome):
     configure(capture_content=capture, emit_llm_calls=True, tool_breakdown=True)
-    holder, chunks = chunks_for(provider, view)
+    _, chunks = chunks_for(provider, view)
+    Counted.runs = 0
     error = TimeoutError("stream timed out") if outcome == "timeout" else RuntimeError("stream failed")
 
     def stream(**kwargs):
@@ -134,7 +137,7 @@ def test_stream_ids_use_serializer_view(analytics, provider, view, capture, outc
         if outcome != "empty":
             interaction.record_tool_call(tool_call_ids=[HIDDEN], tool_names=["lookup"])
     assert HIDDEN not in json.dumps(analytics.events)
-    assert holder.calls == (1 if capture and outcome != "empty" else 0)
+    assert Counted.runs == (1 if capture and outcome != "empty" else 0)
     for event in analytics.named("ai_llm_response_received"):
         captured = event["properties"].get("output_tool_calls") or []
         if capture and outcome != "empty":
@@ -199,3 +202,23 @@ def test_bedrock_tool_first_stream_marks_the_first_token_before_the_serializer(a
     p = analytics.one("ai_llm_response_received")["properties"]
     assert p["time_to_first_token_ms"] == 100
     assert [c.get("id") for c in p["output_tool_calls"]] == ["visible-id"]
+
+
+def test_bedrock_tool_start_keeps_its_id_when_the_app_changes_the_yielded_chunk(analytics):
+    configure(capture_content=True, emit_llm_calls=True)
+    chunks = [
+        {
+            "contentBlockStart": {
+                "contentBlockIndex": 0,
+                "start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}},
+            }
+        },
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": "{}"}}}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    with ai_interaction(user_id="u"):
+        for chunk in stream_call("bedrock", lambda **kwargs: iter(chunks)):
+            if "contentBlockStart" in chunk:
+                chunk["contentBlockStart"]["start"]["toolUse"]["toolUseId"] = "local-id"
+    calls = analytics.one("ai_llm_response_received")["properties"]["output_tool_calls"]
+    assert [c.get("id") for c in calls] == ["t1"]

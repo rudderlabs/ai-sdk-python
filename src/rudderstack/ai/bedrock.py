@@ -6,6 +6,7 @@ Tracks ``converse`` and ``converse_stream`` without importing boto3; real client
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import time
 from collections.abc import Callable
@@ -278,8 +279,10 @@ class _ConverseStreamObserver(BaseStreamObserver):
         if tool is not None:
             self.tool_positions[get(start_event, "contentBlockIndex")] = len(self.tool_call_ids)
             self.tool_call_ids.append(get(tool, "toolUseId"))
-            if self.interaction.captures_wrapper_content:
-                self.tool_starts[len(self.tool_call_ids) - 1] = get(start_event, "start")
+            if self.interaction.captures_wrapper_content:  # a copy: the app may change the yielded chunk
+                self.tool_starts[len(self.tool_call_ids) - 1] = safe_call(
+                    copy.deepcopy, get(start_event, "start")
+                )
             self.tool_names.append(get(tool, "name"))
             self.tool_args.append(None)
         delta_event = get(chunk, "contentBlockDelta")
