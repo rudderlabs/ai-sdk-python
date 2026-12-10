@@ -306,21 +306,31 @@ def _captured_context(interaction: Any, context: Any) -> Any:
 
     Merged before payloads are stripped, so a media marker on either side covers the merged map.
     """
+    from ._call_content import _MEDIA_KEYS, _without_payload
     from ._core import _key_test, _RestoredContext
+    from ._json_safe import Walked, _media_type
 
     saved: list[dict[str, Any]] = []  # outermost first
+    live_has: Callable[[Any], bool] | None = None  # the innermost live map's keys, once saved keys are merged
     while isinstance(context, _RestoredContext):
-        has = _key_test(context._live)
-        saved.append({k: v for k, v in context._stored.items() if not has(k)})
+        live_has = _key_test(context._live)
+        saved.append({k: v for k, v in context._stored.items() if not live_has(k)})
         context = context._live
 
     def merged(live: Any) -> Any:
-        if not saved:
+        if live_has is None:
             return live
         out = dict(live) if isinstance(live, dict) else {}
+        # A live media marker that capture cut still marks the merged map, by key: an unread ``type`` counts
+        # unless a plain dict's own value says otherwise.
+        cut = any(k not in out and live_has(k) for k in _MEDIA_KEYS) or (
+            "type" not in out
+            and live_has("type")
+            and (type(context) not in (dict, Walked) or _media_type(dict.get(context, "type")))
+        )
         for keys in reversed(saved):
             out.update(keys)
-        return out
+        return _without_payload(out) if cut else out
 
     return _capture_context(interaction, context, merged)
 
