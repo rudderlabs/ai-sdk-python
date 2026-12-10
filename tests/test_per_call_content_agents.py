@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -75,7 +76,7 @@ def test_langchain_chat_input_and_output(analytics: Recorder, capture: None) -> 
         },
     ]
     assert p["output_text"] == "Refunding."
-    assert p["output_tool_calls"] == [{"name": "refund", "arguments": {"id": 7}}]
+    assert p["output_tool_calls"] == [{"id": "c2", "name": "refund", "arguments": {"id": 7}}]
     assert "AAAA" not in json.dumps(p)
 
 
@@ -107,7 +108,158 @@ def test_langchain_broken_stream_keeps_input_and_partial_output(analytics: Recor
     p = llm_call(analytics)
     assert p["input_messages"][0]["parts"] == [{"type": "text", "content": "Hi"}]
     assert p["output_text"] == "Looking"
-    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": 7}}]
+    assert p["output_tool_calls"] == [{"id": "c1", "name": "lookup", "arguments": {"id": 7}}]
+
+
+class _AppChunk(AIMessageChunk):
+    """A chunk whose app serializer shows its own tool-call ID, after an optional delay."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        _AppChunk.on_dump()
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [{**c, "id": "app_9"} for c in data["tool_call_chunks"]]
+        return data
+
+    @staticmethod
+    def on_dump() -> None:
+        pass
+
+
+@pytest.mark.parametrize("raw_id", [None, "raw_9"])
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+def test_langchain_cut_off_stream_takes_tool_call_ids_from_the_serializer(
+    analytics: Recorder, capture: None, raw_id: str | None, end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        chunks = [{"index": 0, "name": "lookup", "args": '{"id": 7}', "id": raw_id}]
+        msg = _AppChunk(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    p = llm_call(analytics)
+    assert p["output_tool_calls"] == [{"id": "app_9", "name": "lookup", "arguments": {"id": 7}}]
+    assert "raw_9" not in json.dumps(p)
+
+
+class _NoIndexChunk(AIMessageChunk):
+    """A chunk whose app serializer leaves out each tool-call fragment's optional index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"} for c in data["tool_call_chunks"]
+        ]
+        return data
+
+
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+def test_langchain_cut_off_parallel_stream_keeps_each_tool_call_id(
+    analytics: Recorder, capture: None, end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        for index, call_id, name in ((0, "call_a", "lookup"), (1, "call_b", "search")):
+            chunks = [{"index": index, "name": name, "args": "{}", "id": call_id}]
+            msg = _NoIndexChunk(content="", tool_call_chunks=chunks)
+            handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert llm_call(analytics)["output_tool_calls"] == [
+        {"id": "call_a", "name": "lookup", "arguments": {}},
+        {"id": "call_b", "name": "search", "arguments": {}},
+    ]
+
+
+class _DroppedChunk(AIMessageChunk):
+    """A chunk whose app serializer drops the ``search`` fragment and each fragment's index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"}
+            for c in data["tool_call_chunks"]
+            if c["name"] != "search"
+        ]
+        return data
+
+
+class _ReorderedChunk(AIMessageChunk):
+    """A chunk whose app serializer reverses its fragments and drops each one's index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"} for c in reversed(data["tool_call_chunks"])
+        ]
+        return data
+
+
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+@pytest.mark.parametrize("chunk_type", [_DroppedChunk, _ReorderedChunk], ids=["dropped", "reordered"])
+def test_langchain_stream_leaves_out_tool_call_ids_it_cannot_match(
+    analytics: Recorder, capture: None, chunk_type: type[AIMessageChunk], end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    chunks = [
+        {"index": n, "name": name, "args": "{}", "id": f"call_{n}"}
+        for n, name in enumerate(("lookup", "search", "weather"))
+    ]
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        msg = chunk_type(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    calls = llm_call(analytics)["output_tool_calls"]
+    assert [c["name"] for c in calls] == ["lookup", "search", "weather"]
+    assert [c.get("id") for c in calls] == [None, None, None]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_langchain_tool_chunk_ids_are_read_only_for_captured_content(
+    analytics: Recorder, capture: bool
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=capture, evaluator=lambda turn: None)
+    dumps: list[int] = []
+
+    class Chunk(AIMessageChunk):
+        def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+            dumps.append(1)
+            return super().model_dump(**kwargs)
+
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1") as interaction:
+        assert interaction._wants_text
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        msg = Chunk(content="", tool_call_chunks=[{"index": 0, "name": "lookup", "args": "{}", "id": "c1"}])
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert len(dumps) == (1 if capture else 0)
+
+
+def test_langchain_stream_marks_the_first_token_before_reading_its_content(
+    analytics: Recorder, capture: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1_000_000_000_000]
+    monkeypatch.setattr(time, "time_ns", lambda: now[0])
+    monkeypatch.setattr(_AppChunk, "on_dump", staticmethod(lambda: now.__setitem__(0, now[0] + 40_000_000)))
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        now[0] += 100_000_000
+        chunks = [{"index": 0, "name": "lookup", "args": "{}", "id": "c1"}]
+        msg = _AppChunk(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert llm_call(analytics)["time_to_first_token_ms"] == 100
 
 
 def test_langchain_content_is_off_without_capture(analytics: Recorder) -> None:
@@ -141,7 +293,7 @@ async def test_agents_tool_loop_inputs_and_outputs(analytics: Recorder, capture:
         {"role": "system", "parts": [{"type": "text", "content": "Be brief."}]},
         {"role": "user", "parts": [{"type": "text", "content": "Where is it?"}]},
     ]
-    assert first["output_tool_calls"] == [{"name": "lookup", "arguments": {}}]
+    assert first["output_tool_calls"] == [{"id": "c1", "name": "lookup", "arguments": {}}]
     roles = [m["role"] for m in second["input_messages"]]
     assert roles == ["system", "user", "assistant", "tool"]
     assert second["input_messages"][2]["parts"][0]["name"] == "lookup"

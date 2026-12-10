@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import time
 from typing import Any
 
 import pytest
 
 from rudderstack.ai import _core, ai_interaction, configure, start_interaction
-from rudderstack.ai._call_content import uri_part
+from rudderstack.ai._call_content import _bytes, _json_bytes, _leaves, trim_input_messages, uri_part
 
 CALL: dict[str, Any] = {"provider": "openai", "model": "gpt-4o-mini", "input_tokens": 10, "output_tokens": 5}
 CONTENT_FIELDS = ("input_messages", "input_truncated", "output_text", "output_tool_calls")
@@ -241,6 +243,104 @@ def test_a_string_over_the_masking_cap_is_shortened(analytics: Any) -> None:
     p = run_sized(analytics, [text("user", "y" * 40_000)])
     assert p["input_truncated"] is True
     assert 0 < len(p["input_messages"][0]["parts"][0]["content"]) <= 32_000
+
+
+def tool_call(arguments: Any) -> dict[str, Any]:
+    return {"type": "tool_call", "id": "c1", "name": "lookup", "arguments": arguments}
+
+
+def tool_response(response: Any) -> dict[str, Any]:
+    return {"type": "tool_call_response", "id": "c1", "response": response}
+
+
+def trim_one_cut_at_a_time(messages: list[Any], over: int) -> list[Any] | None:
+    """The trim as first written (a pop per message, every string re-collected per cut): the reference."""
+
+    def longest(pool: list[Any]) -> Any:
+        best = None
+        for leaf in pool:
+            if leaf[2] > (best[2] if best else 0):
+                best = leaf
+        return best
+
+    kept = list(messages)
+    first = next((i for i, m in enumerate(kept) if m.get("role") != "system"), len(kept))
+    while over > 0 and len(kept) > first + 1:
+        dropped = kept.pop(first)
+        over -= _bytes(dropped) + 1
+    if over <= 0:
+        return kept
+    copied = copy.deepcopy(kept)
+    while over > 0:
+        leaves: list[Any] = []
+        for m in copied:
+            _leaves(m, leaves, m.get("role") == "system")
+        target = longest([leaf for leaf in leaves if not leaf[3]]) or longest(leaves)
+        if target is None:
+            return None
+        holder, key, _, _ = target
+        chars = list(holder[key])
+        while chars and over > 0:
+            over -= _json_bytes(chars.pop())
+        holder[key] = "".join(chars)
+    return copied
+
+
+TRIM_CASES: dict[str, list[dict[str, Any]]] = {
+    "history": [
+        text("system", "rules é😀"),
+        text("system", 'tie\n"<'),
+        text("user", "first <q>"),
+        {
+            "role": "assistant",
+            "parts": [tool_call({"q": "ties", "deep": {"content": ["a\u2028b", "\x01x"]}})],
+        },
+        {"role": "tool", "parts": [tool_response({"rows": ["éé", "😀"], "content": "tie4"})]},
+        text("system", "mid <\u2028>"),
+        {
+            "role": "user",
+            "parts": [{"type": "text", "content": "last é"}, {"type": "reasoning", "content": "tie4"}],
+        },
+    ],
+    "one message": [
+        text("system", "sys1"),
+        text("system", "sys2 😀"),
+        {
+            "role": "user",
+            "parts": [
+                {"type": "text", "content": 'say "hi"\n'},
+                tool_response({"rows": ["ab", "cd", "é\x1f"], "content": {"inner": "x<y"}}),
+                tool_call({"arguments": "😀😀", "response": ["\u2028\u2028", "ab"]}),
+                {"type": "data", "note": "not content", "payload": {"response": ["deep", "ab"]}},
+            ],
+        },
+    ],
+    "only system": [text("system", "ab"), text("system", "é😀\n"), text("system", "cd")],
+}
+
+
+@pytest.mark.parametrize("name", list(TRIM_CASES))
+def test_trimming_matches_the_one_cut_at_a_time_reference(name: str) -> None:
+    messages = TRIM_CASES[name]
+    overs = range(-1, _bytes(messages) + 2)  # nothing cut, mid-string and boundary cuts, then nothing left
+    got = [trim_input_messages(copy.deepcopy(messages), over) for over in overs]
+    want = [trim_one_cut_at_a_time(copy.deepcopy(messages), over) for over in overs]
+    assert [over for over, g, w in zip(overs, got, want, strict=True) if g != w] == []
+    assert got[0] == messages
+    assert got[-1] is None
+
+
+def test_trimming_twenty_thousand_short_strings_takes_one_pass() -> None:
+    response = ["v"] * 20_000
+    messages = [{"role": "user", "parts": [{"type": "text", "content": "hi"}, tool_response(response)]}]
+    started = time.perf_counter()
+    fitted = trim_input_messages(messages, 2 + 10_000)
+    assert time.perf_counter() - started < 2
+    assert fitted is not None
+    hi, tool = fitted[0]["parts"]
+    assert hi["content"] == ""  # the longest goes first
+    assert tool["response"] == [""] * 10_000 + ["v"] * 10_000  # ties go in message order
+    assert response == ["v"] * 20_000
 
 
 def test_data_uris_never_reach_the_event(analytics: Any) -> None:

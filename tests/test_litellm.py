@@ -399,7 +399,9 @@ async def test_responses_usage_tools_results_and_content(
     if capture and emit:
         first, second = [e["properties"] for e in calls]
         assert first["finish_reason"] == "tool_calls"
-        assert first["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "secret Paris"}}]
+        assert first["output_tool_calls"] == [
+            {"id": "call_w", "name": "get_weather", "arguments": {"city": "secret Paris"}}
+        ]
         assert first["input_messages"][0]["parts"][0]["content"] == "secret Weather?"
         assert second["output_text"] == "secret [email]"
         assert second["input_messages"][0]["role"] == "tool"

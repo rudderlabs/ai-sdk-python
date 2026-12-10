@@ -807,15 +807,18 @@ def _tool_calls_of(output_tool_calls: Any, plain: Callable[..., Any] = _plain_or
             break
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
-        if not budget.take(1 if t.get("arguments") is None else 2):  # its name and any arguments
+        call_id = {"id": t["id"]} if isinstance(t.get("id"), str) and t["id"] != "" else {}
+        if not budget.take(1 + len(call_id) + (t.get("arguments") is not None)):  # name, id, any arguments
             break
         arguments = plain(t.get("arguments"), budget)
         if arguments is None:
-            calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})
+            calls.append(
+                {**call_id, "name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})}
+            )
         else:
             # Parsed JSON is capped too; a copied value is already plain, so it isn't walked twice.
             parsed = plain(parse_tool_value(arguments), budget) if isinstance(arguments, str) else arguments
-            calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
+            calls.append({**call_id, "name": t["name"], **({} if parsed is None else {"arguments": parsed})})
     return calls
 
 
@@ -928,14 +931,6 @@ def _json_bytes(ch: str) -> int:
     return len(json.dumps(ch, ensure_ascii=False).encode(errors="backslashreplace")) - 2
 
 
-def _longest(pool: list[_Leaf]) -> _Leaf | None:
-    best: _Leaf | None = None
-    for leaf in pool:
-        if leaf[2] > (best[2] if best else 0):
-            best = leaf
-    return best
-
-
 def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMessage] | None:
     """Input messages within ``over`` bytes of the budget (the event's compact JSON, in UTF-8 bytes).
 
@@ -949,25 +944,28 @@ def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMe
     """
     kept = list(messages)
     first = next((i for i, m in enumerate(kept) if m.get("role") != "system"), len(kept))
-    while over > 0 and len(kept) > first + 1:
-        dropped = kept.pop(first)
-        over -= _bytes(dropped) + 1
+    end = first
+    while over > 0 and len(kept) > end + 1:
+        over -= _bytes(kept[end]) + 1
+        end += 1
+    del kept[first:end]  # one cut: a pop per message is quadratic in long histories
     if over <= 0:
         return kept
     copied = copy.deepcopy(kept)
-    while over > 0:
-        leaves: list[_Leaf] = []
-        for m in copied:
-            _leaves(m, leaves, m.get("role") == "system")
-        target = _longest([leaf for leaf in leaves if not leaf[3]]) or _longest(leaves)
-        if target is None:
-            return None
-        holder, key, _, _ = target
+    leaves: list[_Leaf] = []
+    for m in copied:
+        _leaves(m, leaves, m.get("role") == "system")
+    # Each cut empties its string or ends the trim, and no other length changes, so one stable sort gives
+    # the order picking the longest each time would: non-system first, then longest, ties in message order.
+    order = sorted((leaf for leaf in leaves if leaf[2]), key=lambda leaf: (leaf[3], -leaf[2]))
+    for holder, key, _, _ in order:
         chars = list(holder[key])
         while chars and over > 0:
             over -= _json_bytes(chars.pop())
         holder[key] = "".join(chars)
-    return copied
+        if over <= 0:
+            return copied
+    return None
 
 
 # Shared builders keep request parts consistent across integrations; masking and caps happen later.
@@ -1077,7 +1075,8 @@ def tool_calls(tools: Sequence[Mapping[str, Any]]) -> list[GenAiToolCall]:
     for t in tools:
         if not t.get("name"):
             continue
-        call: GenAiToolCall = {"name": t["name"]}
+        call: GenAiToolCall = {"id": t["id"]} if isinstance(t.get("id"), str) and t["id"] != "" else {}
+        call["name"] = t["name"]
         if t.get("args") is not None:
             call["arguments"] = parse_tool_value(t["args"])
         out.append(call)

@@ -156,6 +156,7 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any], monkeypatch:
         exact_durations=True,
         exact_call_timing=config.get("exactCallTiming", False),
         per_call_content=config.get("perCallContent", False),
+        exact_tool_call_ids=True,  # span tool-call IDs are fixed in the fixture
     )
     if config.get("exactCallTiming"):
         for raw, event in zip(emitted, actual, strict=True):

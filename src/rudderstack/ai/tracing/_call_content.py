@@ -235,7 +235,11 @@ def span_call_content(span: ReadableSpan) -> tuple[list[GenAiMessage], list[GenA
         for p in m["parts"]:
             if p.get("type") == "tool_call" and isinstance(p.get("name"), str):
                 tool_calls.append(
-                    {"name": p["name"], **({"arguments": p["arguments"]} if "arguments" in p else {})}
+                    {
+                        **({"id": p["id"]} if "id" in p else {}),
+                        "name": p["name"],
+                        **({"arguments": p["arguments"]} if "arguments" in p else {}),
+                    }
                 )
     return lead + input_messages, tool_calls
 

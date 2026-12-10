@@ -92,6 +92,7 @@ def run_fastapi(server: MockServer, live: bool) -> tuple[str, list[dict[str, Any
                 "user_id": "user-1",
                 "session_id": "session-1",
             },
+            headers={"baggage": "client.note=untrusted"},
             timeout=120,
         ).json()
     finally:
@@ -138,6 +139,7 @@ def test_tracing_fastapi_chat(data_plane):
     assert event["userId"] == "user-1"
     assert event["anonymousId"] == "session-1"
     assert event["properties"]["parent_span_id"] is not None
+    assert "client.note" not in json.dumps(event), "only allowlisted baggage keys are recorded"
     assert event["properties"]["gen_ai"]["request_model"] == "gpt-5-mini"
 
 

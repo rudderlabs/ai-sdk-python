@@ -72,7 +72,9 @@ Provider wrappers accept `call_purpose`, `fallback_used`, and `byok`; manual `re
 them too. Usage is grouped by call purpose as well as agent, provider, model, and service tier.
 Observed call boundaries produce per-call `latency_ms` and streamed `time_to_first_token_ms`.
 Manual integrations can supply `started_ns`, `ended_ns`, and `first_token_ns` using wall-clock
-nanoseconds. Unknown boundaries stay absent.
+nanoseconds. Unknown boundaries stay absent. With valid call timing (`started_ns` supplied and
+`first_token_ns` within the call's start/end boundaries), a successful call's `first_token_ns`
+also sets the answer's `time_to_first_token_ms` (earliest wins).
 
 Declared tool events include `mcp_server` and the UTF-8 `result_size_bytes` of observed results,
 without copying result content. Report `error=True, error_type="denied"` to emit `tool_status="denied"`.
@@ -165,6 +167,8 @@ All three are in `rudderstack.ai.middleware`, which imports no framework. Withou
 | `rl_user_id` | `userId` | fallback only: ignored when a `user_id` or `anonymous_id` is set explicitly or in `ai_context` |
 
 **Precedence:** arguments of the interaction (or `track_action`), then `ai_context` values, then cookies. A `context={"sessionId": ...}` you set wins too. Only these three cookies are read; unreadable cookies are skipped. A WebSocket keeps its handshake's cookies for its whole life.
+
+**Cookies are client-supplied.** The `rl_*` values are unverified: use them to attribute events, never to authorize a request.
 
 **Stale `rl_user_id` after logout.** The JavaScript SDK keeps `rl_user_id` until the page calls `rudderanalytics.reset()`, so on a shared browser it can name the previous user. Pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) whenever you know it, call `reset()` on logout, or turn the fallback off with `configure(identity_from_cookies=False)` (per interaction: `identity_from_cookies=False`).
 

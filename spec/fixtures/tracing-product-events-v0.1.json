@@ -3439,7 +3439,7 @@
     },
     {
       "name": "per_call_content_all_conventions",
-      "description": "With emitLlmCalls and captureContent, each LLM-call span sends call_index, input_messages, output_text and output_tool_calls read from gen_ai.*.messages, legacy gen_ai.prompt/completion.N and OpenInference llm.*_messages.N, masked.",
+      "description": "With emitLlmCalls and captureContent, each LLM-call span sends call_index, input_messages, output_text and output_tool_calls (with each tool call's id) read from gen_ai.*.messages, legacy gen_ai.prompt/completion.N and OpenInference llm.*_messages.N, masked.",
       "config": {
         "emitLlmCalls": true,
         "captureContent": true,
@@ -3572,6 +3572,7 @@
               "llm.input_messages.0.message.role": "user",
               "llm.input_messages.0.message.content": "Bye",
               "llm.output_messages.0.message.role": "assistant",
+              "llm.output_messages.0.message.tool_calls.0.tool_call.id": "call_2",
               "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "close_ticket",
               "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": "{\"id\":\"1234\"}"
             },
@@ -3673,6 +3674,7 @@
             "output_text": "Checking.",
             "output_tool_calls": [
               {
+                "id": "call_1",
                 "name": "get_tracking",
                 "arguments": {
                   "id": "1234"
@@ -3767,6 +3769,7 @@
             ],
             "output_tool_calls": [
               {
+                "id": "call_2",
                 "name": "close_ticket",
                 "arguments": {
                   "id": "1234"

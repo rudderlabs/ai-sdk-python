@@ -108,7 +108,7 @@ def test_gen_ai_semconv_attributes(tracer: Tracer, analytics: Recorder) -> None:
         },
     ]
     assert p["output_text"] == "It shipped."
-    assert p["output_tool_calls"] == [{"name": "track", "arguments": {"id": "1"}}]
+    assert p["output_tool_calls"] == [{"id": "t2", "name": "track", "arguments": {"id": "1"}}]
 
 
 def test_a_leading_system_message_is_not_repeated(tracer: Tracer, analytics: Recorder) -> None:

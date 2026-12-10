@@ -775,6 +775,23 @@ def test_chat_app(data_plane):
 
 
 @pytest.mark.e2e
+def test_chat_app_requires_js_write_key(data_plane):
+    if (EXAMPLES / "chat-app" / ".env").exists():
+        pytest.skip("a local .env may supply RUDDERSTACK_JS_WRITE_KEY")
+    # The page must never get the server write key.
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app"],
+        cwd=EXAMPLES / "chat-app",
+        env=example_env(data_plane, "wk_chat_nojs", False, "ANTHROPIC"),
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        check=False,
+    )
+    assert proc.returncode != 0 and "RUDDERSTACK_JS_WRITE_KEY" in proc.stderr, proc.stderr
+
+
+@pytest.mark.e2e
 def test_chat_app_provider_error(data_plane):
     app = ChatApp(data_plane, live=False, model=RATE_LIMITED)
     with app as http:

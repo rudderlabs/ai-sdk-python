@@ -28,7 +28,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 WRITE_KEY = os.environ["RUDDERSTACK_WRITE_KEY"]
 DATA_PLANE_URL = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # The page needs a JavaScript source's write key; the server uses your Python source's.
-JS_WRITE_KEY = os.getenv("RUDDERSTACK_JS_WRITE_KEY") or WRITE_KEY
+JS_WRITE_KEY = os.environ["RUDDERSTACK_JS_WRITE_KEY"]
 CONFIG_URL = os.getenv("RUDDERSTACK_CONFIG_URL")  # optional control plane for the JS SDK (non-prod)
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
 SYSTEM = "You are a friendly, concise assistant."

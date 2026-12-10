@@ -128,7 +128,7 @@ def test_chat_sends_conversation_tools_blobs_and_call_index(analytics: Any, serv
     first, second = calls(analytics)
     assert first["call_index"] == 1
     assert first["input_messages"] == [text("system", "Be brief."), text("user", "Where is order 7?")]
-    assert first["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "7"}}]
+    assert first["output_tool_calls"] == [{"id": "call_1", "name": "lookup", "arguments": {"id": "7"}}]
     assert "output_text" not in first
     assert second["call_index"] == 2 and second["output_text"] == "It shipped."
     assert second["input_messages"][2:] == [
@@ -205,7 +205,30 @@ def test_chat_stream_collects_text_and_tool_call(analytics: Any, server: Any, oa
     (p,) = calls(analytics)
     assert p["input_messages"] == [text("user", "Order 9?")]
     assert p["output_text"] == "Let me check."
-    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "9"}}]
+    assert p["output_tool_calls"] == [{"id": "call_9", "name": "lookup", "arguments": {"id": "9"}}]
+
+
+@pytest.mark.parametrize("later_id", ["", "call_other"])
+def test_streamed_tool_call_keeps_its_first_id(analytics: Any, server: Any, oai: Any, later_id: str) -> None:
+    # The output id is the call's tool_call_id: the first non-empty one streamed.
+    configure(emit_llm_calls=True, capture_content=True)
+    first = {"index": 0, "id": "call_9", "function": {"name": "lookup", "arguments": '{"id"'}}
+    later = {"index": 0, "id": later_id, "function": {"arguments": ':"9"}'}}
+    usage = {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12}
+    sse = "".join(
+        [
+            chunk({"tool_calls": [first]}),
+            chunk({"tool_calls": [later]}),
+            chunk({}, choices=[], usage=usage),
+            "data: [DONE]\n\n",
+        ]
+    )
+    server.script("chat", {"sse": sse})
+    with ai_interaction(user_id="u"):
+        for _ in oai.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True):
+            pass
+    (p,) = calls(analytics)
+    assert p["output_tool_calls"] == [{"id": "call_9", "name": "lookup", "arguments": {"id": "9"}}]
 
 
 def test_cut_off_stream_and_failed_call_keep_input(analytics: Any, server: Any, oai: Any) -> None:
@@ -278,7 +301,7 @@ def test_responses_instructions_items_and_output(analytics: Any, server: Any, oa
         {"role": "tool", "parts": [{"type": "tool_call_response", "id": "call_1", "response": "shipped"}]},
     ]
     assert p["output_text"] == "Looking."
-    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "2"}}]
+    assert p["output_tool_calls"] == [{"id": "call_2", "name": "lookup", "arguments": {"id": "2"}}]
 
 
 def test_responses_string_input(analytics: Any, server: Any, oai: Any) -> None:
@@ -357,7 +380,7 @@ def test_anthropic_system_history_tool_results_and_blobs(analytics: Any, server:
     first, second = calls(analytics)
     assert first["input_messages"] == [text("system", "Be brief."), text("user", "Order 2?")]
     assert first["output_text"] == "Checking."
-    assert first["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "2"}}]
+    assert first["output_tool_calls"] == [{"id": "tu_2", "name": "lookup", "arguments": {"id": "2"}}]
     assert second["call_index"] == 2 and second["output_text"] == "Done."
     assert second["input_messages"] == [
         text("system", "Be brief."),
@@ -446,7 +469,7 @@ def test_anthropic_stream_tool_and_cut_off(analytics: Any, server: Any, ant: Any
                 break
     done, cut = calls(analytics)
     assert done["output_text"] == "Let me check."
-    assert done["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "9"}}]
+    assert done["output_tool_calls"] == [{"id": "tu_9", "name": "lookup", "arguments": {"id": "9"}}]
     assert cut["error_type"] == "cancelled"
     assert cut["input_messages"] == [text("user", "Q2")] and cut["output_text"] == "Let me check."
 
@@ -525,7 +548,7 @@ async def test_async_chat_non_stream_and_stream(analytics: Any, server: Any, aoa
     assert streamed["call_index"] == 2
     assert streamed["input_messages"] == [text("user", "Order 9?")]
     assert streamed["output_text"] == "Let me check."
-    assert streamed["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "9"}}]
+    assert streamed["output_tool_calls"] == [{"id": "call_9", "name": "lookup", "arguments": {"id": "9"}}]
 
 
 async def test_async_cut_off_stream_and_failed_call_keep_input(
@@ -588,7 +611,7 @@ async def test_async_responses_instructions_and_output(analytics: Any, server: A
     (p,) = calls(analytics)
     assert p["input_messages"] == [text("system", "Be brief."), text("user", "Order 2?")]
     assert p["output_text"] == "Looking."
-    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "2"}}]
+    assert p["output_tool_calls"] == [{"id": "call_2", "name": "lookup", "arguments": {"id": "2"}}]
 
 
 async def test_async_capture_off_sends_only_call_index(
@@ -665,10 +688,10 @@ async def test_async_anthropic_message_and_stream(analytics: Any, server: Any, a
     assert plain["call_index"] == 1
     assert plain["input_messages"] == [text("system", "Be brief."), text("user", "Order 2?")]
     assert plain["output_text"] == "Checking."
-    assert plain["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "2"}}]
+    assert plain["output_tool_calls"] == [{"id": "tu_2", "name": "lookup", "arguments": {"id": "2"}}]
     assert streamed["call_index"] == 2 and streamed["input_messages"] == [text("user", "Order 9?")]
     assert streamed["output_text"] == "Let me check."
-    assert streamed["output_tool_calls"] == [{"name": "lookup", "arguments": {"id": "9"}}]
+    assert streamed["output_tool_calls"] == [{"id": "tu_9", "name": "lookup", "arguments": {"id": "9"}}]
 
 
 async def test_async_anthropic_cut_off_stream(analytics: Any, server: Any, aant: Any) -> None:

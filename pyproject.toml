@@ -133,9 +133,9 @@ mcp1 = [
 ]
 crewai = [
     { include-group = "test" },
-    "crewai==1.15.39",
+    "crewai==1.15.51",
     "anthropic==1.12.1",
-    "litellm==1.105.3",
+    "litellm==1.106.12",
 ]
 release = [
     "twine==7.0.0",

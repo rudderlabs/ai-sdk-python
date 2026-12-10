@@ -38586,7 +38586,7 @@
     },
     {
       "name": "v04_per_call_detail",
-      "description": "Per-call latency_ms and time_to_first_token_ms when the call was timed, app-set call_purpose, fallback_used and byok on ai_llm_response_received; usage_breakdown groups by call_purpose.",
+      "description": "Per-call latency_ms and time_to_first_token_ms when the call was timed (the first call's first token predates the interaction, so the answer has no time_to_first_token_ms), app-set call_purpose, fallback_used and byok on ai_llm_response_received; usage_breakdown groups by call_purpose.",
       "config": {
         "emit_llm_calls": true
       },
@@ -38607,7 +38607,7 @@
               "input_tokens": 1000,
               "output_tokens": 500,
               "timing": {
-                "duration_ms": 120,
+                "duration_ms": 60000,
                 "first_token_ms": 30
               },
               "call_purpose": "planning",
@@ -38674,7 +38674,7 @@
             "total_tokens": 1500,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "latency_ms": 120,
+            "latency_ms": 60000,
             "time_to_first_token_ms": 30,
             "call_purpose": "planning",
             "fallback_used": false,
@@ -38823,6 +38823,172 @@
         }
       ],
       "exact_call_timing": true
+    },
+    {
+      "name": "record_call_first_token_sets_answer_ttft",
+      "description": "SDK-7547: a successful record_call whose first streamed output arrived after the interaction started marks the answer's first token, as the wrappers do, so ai_response_received has time_to_first_token_ms; a later call without timing leaves it. A failed call's first token is not the answer's: the second interaction has none.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_record_call_first_token"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "openai",
+              "model": "gpt-4.1-mini",
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "timing": {
+                "duration_ms": 40,
+                "first_token_ms": 40
+              }
+            },
+            {
+              "op": "record_call",
+              "provider": "openai",
+              "model": "gpt-4.1-mini",
+              "input_tokens": 10,
+              "output_tokens": 5
+            }
+          ]
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_record_call_failed_first_token"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "openai",
+              "model": "gpt-4.1-mini",
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "error_type": "server_error",
+              "timing": {
+                "duration_ms": 40,
+                "first_token_ms": 40
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_first_token",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_first_token",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 20,
+            "total_output_tokens": 10,
+            "total_tokens": 30,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 2,
+                "input_tokens": 20,
+                "output_tokens": 10,
+                "total_tokens": 30,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_failed_first_token",
+            "interaction_id": "$int2"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_failed_first_token",
+            "interaction_id": "$int2",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 10,
+            "total_output_tokens": 5,
+            "total_tokens": 15,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "server_error",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     },
     {
       "name": "v04_per_call_detail_wrapper_stream",
@@ -45876,6 +46042,7 @@
             ],
             "output_tool_calls": [
               {
+                "id": "<id>",
                 "name": "lookup_order",
                 "arguments": {
                   "order_id": "7"
@@ -46371,6 +46538,7 @@
             ],
             "output_tool_calls": [
               {
+                "id": "<id>",
                 "name": "lookup_order",
                 "arguments": {
                   "order_id": "7"
@@ -47023,6 +47191,7 @@
             ],
             "output_tool_calls": [
               {
+                "id": "<id>",
                 "name": "lookup_order"
               }
             ]
@@ -47831,6 +48000,7 @@
                         "parts": [
                           {
                             "functionCall": {
+                              "id": "fc_weather_1",
                               "name": "get_weather",
                               "args": {
                                 "city": "Paris"
@@ -47924,6 +48094,7 @@
             ],
             "output_tool_calls": [
               {
+                "id": "fc_weather_1",
                 "name": "get_weather",
                 "arguments": {
                   "city": "Paris"
@@ -47981,7 +48152,8 @@
           }
         }
       ],
-      "per_call_content": true
+      "per_call_content": true,
+      "exact_tool_call_ids": true
     },
     {
       "name": "per_call_content_bedrock_converse_tool_use",
@@ -48134,6 +48306,7 @@
             "output_text": "I'll check the weather in Paris.",
             "output_tool_calls": [
               {
+                "id": "tooluse_weather_1",
                 "name": "get_weather",
                 "arguments": {
                   "city": "Paris"
@@ -48198,7 +48371,8 @@
           }
         }
       ],
-      "per_call_content": true
+      "per_call_content": true,
+      "exact_tool_call_ids": true
     },
     {
       "name": "per_call_content_bedrock_stream_tools",
@@ -48405,6 +48579,7 @@
             "output_text": "Checking the weather.",
             "output_tool_calls": [
               {
+                "id": "tooluse_stream_1",
                 "name": "get_weather",
                 "arguments": {
                   "city": "Paris"
@@ -48490,7 +48665,8 @@
           }
         }
       ],
-      "per_call_content": true
+      "per_call_content": true,
+      "exact_tool_call_ids": true
     },
     {
       "name": "per_call_content_bedrock_stream_cut_off",
@@ -49155,6 +49331,7 @@
             "output_text": "Refunds take 5 days.",
             "output_tool_calls": [
               {
+                "id": "<id>",
                 "name": "web_search"
               }
             ]
@@ -49808,7 +49985,7 @@
     },
     {
       "name": "per_call_content_record_call",
-      "description": "RudderStack per-call content: record_call with input_messages, output_text and output_tool_calls (JSON-string arguments parsed, structured arguments kept); a second call counts call_index 2, a third with call_count 3 starts at 3 and the fourth at 6; messages and arguments are masked.",
+      "description": "RudderStack per-call content: record_call with input_messages, output_text and output_tool_calls (JSON-string arguments parsed, structured arguments kept, a tool-call id kept only when it is a non-empty string); a second call counts call_index 2, a third with call_count 3 starts at 3 and the fourth at 6; messages and arguments are masked.",
       "config": {
         "emit_llm_calls": true,
         "capture_content": true
@@ -49887,10 +50064,12 @@
               "output_text": "Sent to cy@example.com",
               "output_tool_calls": [
                 {
+                  "id": "t2",
                   "name": "lookup",
                   "arguments": "{\"id\":\"7\"}"
                 },
                 {
+                  "id": "",
                   "name": "noop"
                 },
                 {
@@ -50018,6 +50197,7 @@
             "output_text": "Sent to [email]",
             "output_tool_calls": [
               {
+                "id": "t2",
                 "name": "lookup",
                 "arguments": {
                   "id": "7"
@@ -50151,7 +50331,8 @@
           }
         }
       ],
-      "per_call_content": true
+      "per_call_content": true,
+      "exact_tool_call_ids": true
     },
     {
       "name": "per_call_content_record_call_capture_off",
@@ -51057,6 +51238,7 @@
             "output_text": "Let me check. ",
             "output_tool_calls": [
               {
+                "id": "<id>",
                 "name": "lookup_order",
                 "arguments": "{\"order_id\": \""
               }

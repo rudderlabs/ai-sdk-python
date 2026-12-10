@@ -101,7 +101,9 @@ async def test_one_event_per_assistant_message(analytics):
         {"role": "user", "parts": [{"type": "text", "content": "Where is order 7 for [email]?"}]}
     ]
     assert first["output_text"] == "Let me look."
-    assert first["output_tool_calls"] == [{"name": "lookup_order", "arguments": {"orderId": "7"}}]
+    assert first["output_tool_calls"] == [
+        {"id": "tu_1", "name": "lookup_order", "arguments": {"orderId": "7"}}
+    ]
     assert second["call_index"] == 2 and second["output_text"] == "Order 7 shipped."
     assert second["input_messages"][1:] == [
         {
