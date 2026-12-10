@@ -28,6 +28,10 @@ _DROP = object()
 _CUT = object()
 
 
+class Walked(dict[str, Any]):
+    """An app map :func:`app_map` already bounded, plus SDK keys added after the bound: not walked again."""
+
+
 def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool) -> Any:
     # Each place counts, so shared references can't multiply the work past the capture node budget.
     if not left[0]:
@@ -44,8 +48,9 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool
         # The budget is checked before the iterator advances, so no value past the bound is read; the
         # rest, if any, is left out unread.
         if isinstance(value, dict):
-            out = {}
-            changed = not left[0]
+            out: dict[Any, Any] = {}
+            # A subclass is always copied, so clean() never reads its values again.
+            changed = not left[0] or type(value) is not dict
             if left[0]:
                 for key, item in value.items():
                     # Counted and kept without a call: a built-in scalar is never on the path.
@@ -65,7 +70,7 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool
                 return value
             return _without_payload(out) if span and _lost_marker(value, out) else out
         items = []
-        changed = not left[0]
+        changed = not left[0] or type(value) not in _CONTAINERS
         if left[0]:
             for item in value:
                 t = type(item)
@@ -99,13 +104,16 @@ def app_map(
 ) -> dict[str, Any]:
     """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
 
-    Each value is read once, only while the bound has room. Keys ``skip`` matches are left out unread, and
-    entries ``reject`` matches, given the value read, are left out unwalked. Every key, past the bound too,
-    goes into ``seen`` in the same pass. With ``span``, a map that loses its media marker to the walk loses
-    its payload too: span capture strips media by the marker.
+    Each value is read once, only while the bound has room. Keys ``skip`` matches are left out unread;
+    entries ``reject`` matches, given the value read, are left out unwalked but counted. Every key, past
+    the bound too, goes into ``seen`` in the same pass. With ``span``, a map that loses its media marker to
+    the walk loses its payload too: span capture strips media by the marker.
     """
     if fields is None:
         return {}
+    if type(fields) is Walked:
+        # Already bounded: a second walk would count the SDK's own keys against the app's values.
+        return {k: v for k, v in fields.items() if skip is None or not skip(k)}
     path = {id(fields)}
     left = [MAX_NODES]
     out: dict[str, Any] = {}
@@ -122,10 +130,10 @@ def app_map(
             continue
         if not plain:
             value = fields[key]
-        if reject is not None and reject(key, value):
-            continue
         t = type(value)
-        if t is str or t is int or t is float or t is bool or t is _NONE:
+        if reject is not None and reject(key, value):
+            left[0] -= 1  # read, so it counts toward the bound
+        elif t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
             out[key] = value
         else:

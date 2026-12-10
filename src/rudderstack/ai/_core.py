@@ -56,7 +56,7 @@ from ._errors import (
     report_sdk,
     set_handler,
 )
-from ._json_safe import app_map, client_safe
+from ._json_safe import Walked, app_map, client_safe
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -1292,16 +1292,26 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
 def _with_session(
     context: Mapping[str, Any] | None, session_id: Any, *, span: bool = False
 ) -> Mapping[str, Any] | None:
-    """``context.sessionId`` from the cookies, unless the app set its own (looked up by key, unread)."""
+    """``context.sessionId`` from the cookies, unless the app set its own."""
     current = _current_context(context, span=span)
     if session_id is None:
         return current
-    keys: set[Any] = set()
-    app = app_map(current, span=span, seen=keys)
-    has_session = (
-        context.has_key("sessionId") if isinstance(context, _RestoredContext) else "sessionId" in keys
-    )
-    return app if has_session else {**app, "sessionId": session_id}
+    # Walked here, so a later walk can't count the cookie session against the app's values.
+    out = Walked(app_map(current, span=span))
+    if not _sets_key(context, "sessionId"):
+        out["sessionId"] = session_id
+    return out
+
+
+def _sets_key(context: Mapping[str, Any] | None, key: str) -> bool:
+    """Whether the app's map sets ``key``, looked up by key alone: no value is read."""
+    if context is None:
+        return False
+    if isinstance(context, _RestoredContext):
+        return context.has_key(key)
+    if type(context) is dict or type(context) is Walked:
+        return key in context
+    return any(k == key for k in context)
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -2022,23 +2032,25 @@ class _RestoredContext(Mapping[str, Any]):
 
     def merged(self, *, span: bool = False) -> dict[str, Any]:
         """One pass over the live context, then the stored keys it lacks."""
-        return self._merged(span)[0]
+        return Walked(self._merged(span)[0])
 
-    def _merged(self, span: bool) -> tuple[dict[str, Any], set[str]]:
-        """Merge values and original key presence by key, reading values only while their map has budget."""
-        if isinstance(self._live, _RestoredContext):
-            out, live_keys = self._live._merged(span)
+    def _merged(self, span: bool) -> tuple[dict[str, Any], Callable[[Any], bool]]:
+        """Merge by key, reading values only while their map has budget; and whether either map sets a key."""
+        live = self._live
+        if isinstance(live, _RestoredContext):
+            out, live_has = live._merged(span)
+        elif type(live) is dict or type(live) is Walked:
+            out, live_has = app_map(live, span=span), live.__contains__
         else:
-            live_keys = set()
-            out = app_map(self._live, span=span, seen=live_keys)
-        out.update(app_map(self._stored, span=span, skip=live_keys.__contains__))
-        return out, live_keys | self._stored.keys()
+            keys: set[Any] = set()  # any other map runs app code on a membership test
+            out, live_has = app_map(live, span=span, seen=keys), keys.__contains__
+        stored = self._stored
+        out.update(app_map(stored, span=span, skip=live_has))
+        return out, lambda key: live_has(key) or key in stored
 
     def has_key(self, key: str) -> bool:
         """Whether a supplying map sets the key, even when its value is omitted."""
-        return (
-            self._live.has_key(key) if isinstance(self._live, _RestoredContext) else key in set(self._live)
-        ) or key in self._stored
+        return _sets_key(self._live, key) or key in self._stored
 
     def __getitem__(self, key: str) -> Any:
         return self.merged()[key]
@@ -2924,12 +2936,7 @@ class Interaction:
                 )
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
-                stored_keys: set[Any] = set()
-                kept = (
-                    _detached(app_map(stored, skip=_SDK_CONTEXT_KEYS.__contains__, seen=stored_keys))
-                    if stored
-                    else {}
-                )
+                kept = _detached(app_map(stored, skip=_SDK_CONTEXT_KEYS.__contains__)) if stored else {}
                 if kept:
                     # Merged at every use, not now: the restoring call's context object can change.
                     self._track_context = (
@@ -2939,7 +2946,7 @@ class Interaction:
                     )
                 session = snapshot.get("session_id")
                 # A cut app session still shadows the saved cookie, even when no context keys survive.
-                if "sessionId" in stored_keys and "sessionId" not in kept:
+                if _sets_key(stored, "sessionId") and "sessionId" not in kept:
                     session = None
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
@@ -5177,17 +5184,10 @@ class Interaction:
             try:
                 with self._sdk_scope():
                     # In span form: a resumed span can't classify a payload whose media marker the walk cut.
+                    # By key, before the walk: a walk that fails can't unhide the app's own session.
+                    hides_session = _sets_key(self._track_context, "sessionId")
                     current = _current_context(self._track_context, span=True)
-                    keys: set[Any] = set()
-                    try:
-                        app = app_map(current, span=True, skip=_SDK_CONTEXT_KEYS.__contains__, seen=keys)
-                    finally:
-                        # By key, so a value past the bound is never read.
-                        hides_session = (
-                            self._track_context.has_key("sessionId")
-                            if isinstance(self._track_context, _RestoredContext)
-                            else "sessionId" in keys
-                        )
+                    app = app_map(current, span=True, skip=_SDK_CONTEXT_KEYS.__contains__)
                     if app:
                         # In the JSON form the client sends it, so the snapshot always serializes.
                         safe = client_safe("pause snapshot", app, bounded=False)

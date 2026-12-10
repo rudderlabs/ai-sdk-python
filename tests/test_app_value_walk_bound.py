@@ -60,10 +60,15 @@ def test_walk_stops_once_the_bound_is_reached(monkeypatch: pytest.MonkeyPatch) -
     assert calls <= MAX_NODES + 2
 
 
+def _value(key: str) -> Any:
+    """A lazy map's value: ``feedback_type`` reads as a number, which action details reject."""
+    return 1 if key == "feedback_type" else key
+
+
 class _Lazy(Mapping[str, Any]):
     """Reads each field when the walk advances to it; the ``failing`` field raises."""
 
-    def __init__(self, keys: list[str], failing: str = "past") -> None:
+    def __init__(self, keys: list[str], failing: str | None = "past") -> None:
         self._keys = keys
         self._failing = failing
         self.read: list[str] = []
@@ -73,8 +78,8 @@ class _Lazy(Mapping[str, Any]):
             raise KeyError(key)
         self.read.append(key)
         if key == self._failing:
-            raise LookupError("read past the bound")
-        return key
+            raise LookupError("getter failed")
+        return _value(key)
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._keys)
@@ -84,9 +89,9 @@ class _Lazy(Mapping[str, Any]):
 
 
 class _LazyDict(dict[str, Any]):
-    """A ``dict`` that fetches each value when it is read, ``items()`` included; the ``failing`` field raises."""
+    """A ``dict`` that fetches each value as it is read, ``items()`` too; the ``failing`` field raises."""
 
-    def __init__(self, keys: list[str], failing: str) -> None:
+    def __init__(self, keys: list[str], failing: str | None) -> None:
         super().__init__(dict.fromkeys(keys))
         self._failing = failing
         self.read: list[str] = []
@@ -96,8 +101,8 @@ class _LazyDict(dict[str, Any]):
             raise KeyError(key)
         self.read.append(key)
         if key == self._failing:
-            raise LookupError("read past the bound")
-        return key
+            raise LookupError("getter failed")
+        return _value(key)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self[key] if dict.__contains__(self, key) else default
@@ -135,37 +140,96 @@ def test_walk_never_reads_the_first_value_past_the_bound(
     assert "past" not in read
 
 
-@pytest.mark.parametrize("third", ["past", "sessionId", "card_kind"])
+_COOKIES = {"rl_session": '{"id":1760342400123}'}
+_COOKIE_SESSION = 1760342400123
+
+
+@pytest.mark.parametrize("failing", [0, 1, 2, 3, None])
+@pytest.mark.parametrize("session_at", [0, 1, 2, 3, None])
 @pytest.mark.parametrize("kind", ["mapping", "dict_subclass"])
 @pytest.mark.parametrize(
-    "path", ["resumed", "pause", "end_extra_properties", "action_details", "cookie_session"]
+    "path", ["event", "span", "pause", "resumed", "end_extra_properties", "action_details"]
 )
-def test_no_read_past_the_bound(
-    analytics: Any, monkeypatch: pytest.MonkeyPatch, path: str, kind: str, third: str
+def test_every_getter_position_against_the_bound_and_session_check(
+    analytics: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    kind: str,
+    session_at: int | None,
+    failing: int | None,
 ) -> None:
+    """A getter raising at each position, with ``sessionId`` at each position, under a two-value bound.
+
+    No value past the bound is read, and the session check reads none. A getter past the bound changes
+    nothing; one within it loses that map, and never lets the cookie session replace the app's own.
+    """
     monkeypatch.setattr(_json_safe, "MAX_NODES", 2)
-    lazy: Any = _Lazy(["a", "b", third], third) if kind == "mapping" else _LazyDict(["a", "b", third], third)
-    cookies = {"rl_session": '{"id":1760342400123}'}
-    if path == "resumed":
-        snapshot = json.loads(json.dumps(ai.start_interaction(user_id="u", context={"s": 1}).pause()))
-        ai.start_interaction(resume=snapshot, context=lazy, cookies=cookies).end()
+    ai.configure(emit_spans=path == "span")
+    keys = ["feedback_type", "b", "card_kind", "d"]
+    if session_at is not None:
+        keys = [*keys[:session_at], "sessionId", *keys[session_at:]][:4]
+    lazy: Any = (_Lazy if kind == "mapping" else _LazyDict)(keys, None if failing is None else keys[failing])
+    walked = failing is None or failing >= 2  # a failing getter past the bound is never called
+    kept = {k: _value(k) for k in keys[:2]} if walked else {}
+    app_values = {k: v for k, v in kept.items() if k != "sessionId"}
+    # The app's own session, when its map has the key (cut or lost with the map: none); else the cookie's.
+    session = kept.get("sessionId") if "sessionId" in keys else _COOKIE_SESSION
+    sent: list[dict[str, Any]] = []
+    if path in ("event", "span"):
+        run = ai.start_interaction(user_id="u", context=lazy, cookies=_COOKIES)
+        if path == "span":
+            with run.activate(), ai.span(name="s", operation="execute_tool"):
+                pass
+        run.end()
+        name = "ai_otel_span" if path == "span" else "ai_response_received"
+        sent = [e["context"] for e in analytics.events if e["event"] == name and walked]
+        assert len(sent) == walked
     elif path == "pause":
-        assert ai.start_interaction(user_id="u", context=lazy).pause()["context"] == {"a": "a", "b": "b"}
+        snapshot = ai.start_interaction(user_id="u", context=lazy, cookies=_COOKIES).pause()
+        assert snapshot is not None
+        assert snapshot.get("context") == (kept or None)
+        assert ("session_id" in snapshot) == ("sessionId" not in keys or "sessionId" in kept)
+        ai.start_interaction(resume=json.loads(json.dumps(snapshot))).end()
+        sent = [analytics.events[-1]["context"]]
+        assert analytics.events[-1]["event"] == "ai_response_received"
+    elif path == "resumed":
+        stored = ai.start_interaction(user_id="u", context={"s": 1}, cookies=_COOKIES).pause()
+        ai.start_interaction(resume=json.loads(json.dumps(stored)), context=lazy).end()
+        if walked:
+            sent = [analytics.events[-1]["context"]]
+            assert sent[0]["s"] == 1
     elif path == "end_extra_properties":
         ai.start_interaction(user_id="u").end(extra_properties=lazy)
-    elif path == "action_details":
+        if walked:
+            assert kept.items() <= analytics.events[-1]["properties"].items()
+    else:
         ai.track_action(
             "feedback_given", interaction_id="i", conversation_id="c", user_id="u", action_details=lazy
         )
-        assert analytics.events[-1]["properties"]["action_details"] == {"a": "a", "b": "b"}
-    else:
-        ai.start_interaction(user_id="u", context=lazy, cookies=cookies).end()
-        assert {"a": "a", "b": "b"}.items() <= analytics.events[-1]["context"].items()
-    if path != "pause":
-        assert analytics.names()[-1] == (
-            "ai_user_action" if path == "action_details" else "ai_response_received"
-        )
-    assert third not in lazy.read
+        if walked:
+            details = {k: v for k, v in kept.items() if k != "feedback_type"}  # a number: rejected
+            assert analytics.events[-1]["event"] == "ai_user_action"
+            assert analytics.events[-1]["properties"].get("action_details") == (details or None)
+    for context in sent:
+        assert {k: context[k] for k in keys if k in context and k != "sessionId"} == app_values
+        assert context.get("sessionId") == session
+    # Reads stop at the bound, or at the getter that failed; the session check adds none.
+    assert set(lazy.read) <= set(keys[: 2 if failing is None else min(2, failing + 1)])
+
+
+def test_nested_dict_subclass_is_read_once(analytics: Any) -> None:
+    nested = _LazyDict(["card_kind", "b"], None)
+    ai.track_action(
+        "feedback_given",
+        interaction_id="i",
+        conversation_id="c",
+        user_id="u",
+        action_details={"nested": nested},
+    )
+    assert analytics.events[-1]["properties"]["action_details"] == {
+        "nested": {"card_kind": "card_kind", "b": "b"}
+    }
+    assert nested.read == ["card_kind", "b"]
 
 
 class _Flipping(Mapping[str, Any]):
