@@ -185,14 +185,29 @@ async def test_ashutdown_inside_an_interaction(analytics):
 
 
 EXIT_SCRIPT = """
+import atexit
+import threading
+
 import rudderstack.ai
+import rudderstack.analytics.consumer as consumer
 from rudderstack.analytics.client import Client
 
+post = consumer.post
+exiting = threading.Event()
+
+
+def held_post(*args, **kwargs):
+    exiting.wait()  # no batch goes out before exit, however fast the server answers
+    return post(*args, **kwargs)
+
+
+consumer.post = held_post
 client = Client("{key}", host="{host}", upload_size=10, upload_interval=0.5, max_retries=0)
 rudderstack.ai.configure(analytics=client, flush_on_exit={on})
 for _ in range(200):
     with rudderstack.ai.ai_interaction(user_id="u", emit_prompt=False):
         pass
+atexit.register(exiting.set)  # registered last, so it runs before the exit flush and the client's join
 """
 
 
