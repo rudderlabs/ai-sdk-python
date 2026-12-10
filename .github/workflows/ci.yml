@@ -66,8 +66,8 @@ jobs:
   test:
     name: Unit tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    # The suite takes ~110 min on a 2-core GitHub-hosted runner, so each run splits it into 8 shards.
-    timeout-minutes: 40
+    # The suite takes ~40 min on a 2-core GitHub-hosted runner, so each run splits it into 8 shards.
+    timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -175,7 +175,7 @@ jobs:
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -232,7 +232,7 @@ jobs:
     # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
     name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
     strategy:
