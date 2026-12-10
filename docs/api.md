@@ -166,6 +166,8 @@ All three are in `rudderstack.ai.middleware`, which imports no framework. Withou
 
 **Precedence:** arguments of the interaction (or `track_action`), then `ai_context` values, then cookies. A `context={"sessionId": ...}` you set wins too. Only these three cookies are read; unreadable cookies are skipped. A WebSocket keeps its handshake's cookies for its whole life.
 
+**Cookies are client-supplied.** The `rl_*` values are unverified: use them to attribute events, never to authorize a request.
+
 **Stale `rl_user_id` after logout.** The JavaScript SDK keeps `rl_user_id` until the page calls `rudderanalytics.reset()`, so on a shared browser it can name the previous user. Pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) whenever you know it, call `reset()` on logout, or turn the fallback off with `configure(identity_from_cookies=False)` (per interaction: `identity_from_cookies=False`).
 
 Legacy v1.1 cookies (`RudderEncrypt:`) are not supported; upgrade the browser SDK to v3.
