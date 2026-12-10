@@ -217,19 +217,29 @@ def test_every_getter_position_against_the_bound_and_session_check(
     assert set(lazy.read) <= set(keys[: 2 if failing is None else min(2, failing + 1)])
 
 
-def test_nested_dict_subclass_is_read_once(analytics: Any) -> None:
-    nested = _LazyDict(["card_kind", "b"], None)
-    ai.track_action(
-        "feedback_given",
-        interaction_id="i",
-        conversation_id="c",
-        user_id="u",
-        action_details={"nested": nested},
-    )
-    assert analytics.events[-1]["properties"]["action_details"] == {
-        "nested": {"card_kind": "card_kind", "b": "b"}
-    }
-    assert nested.read == ["card_kind", "b"]
+class _City(dict[str, Any]):
+    """A dict subclass with its own serializer, which span capture calls."""
+
+    dumps = 0
+
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        type(self).dumps += 1
+        return {"display": "Madrid"}
+
+
+@pytest.mark.parametrize("cookies", [None, {"rl_session": '{"id":1760342400123}'}])
+def test_span_serializes_a_nested_dict_subclass_once_with_or_without_a_cookie_session(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, cookies: dict[str, str] | None
+) -> None:
+    monkeypatch.setattr(_City, "dumps", 0)
+    ai.configure(emit_spans=True)
+    run = ai.start_interaction(user_id="u", context={"city": _City(name="madrid")}, cookies=cookies)
+    with run.activate(), ai.span(name="s", operation="execute_tool"):
+        pass
+    run.end()
+    [span] = [e for e in analytics.events if e["event"] == "ai_otel_span"]
+    assert span["context"]["city"] == {"display": "Madrid"}
+    assert _City.dumps == 1
 
 
 class _Flipping(Mapping[str, Any]):

@@ -48,9 +48,8 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool
         # The budget is checked before the iterator advances, so no value past the bound is read; the
         # rest, if any, is left out unread.
         if isinstance(value, dict):
-            out: dict[Any, Any] = {}
-            # A subclass is always copied, so clean() never reads its values again.
-            changed = not left[0] or type(value) is not dict
+            out = {}
+            changed = not left[0]
             if left[0]:
                 for key, item in value.items():
                     # Counted and kept without a call: a built-in scalar is never on the path.
@@ -70,7 +69,7 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool
                 return value
             return _without_payload(out) if span and _lost_marker(value, out) else out
         items = []
-        changed = not left[0] or type(value) not in _CONTAINERS
+        changed = not left[0]
         if left[0]:
             for item in value:
                 t = type(item)
