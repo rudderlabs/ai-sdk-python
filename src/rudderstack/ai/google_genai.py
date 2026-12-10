@@ -148,17 +148,30 @@ def _function_response_value(response: Any) -> Any:
     return error if error is not None else (get(body, "output") if "output" in body else body)
 
 
-def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -> None:
-    """A function response's outcome: Google's convention is an ``error`` key for a failure."""
+def _record_function_responses(
+    interaction: Interaction, parts: Iterable[Any], calls: Iterable[Any] = ()
+) -> None:
+    """A function response's outcome: Google's convention is an ``error`` key for a failure.
+
+    Automatic function calling leaves the call's ID out of its response: it is taken from ``calls``,
+    the parts of the model turn answered, by name in order.
+    """
+    unanswered = [call for p in calls if (call := _function_call(p)) is not None]
     for part in parts:
         response = _field(part, "function_response", "functionResponse")
         if response is None:
             continue
+        call_id = get(response, "id")
+        if call_id is None:
+            answered = next((c for c in unanswered if get(c, "name") == get(response, "name")), None)
+            if answered is not None:
+                unanswered.remove(answered)
+                call_id = get(answered, "id")
         body = get(response, "response") or {}
         error = get(body, "error")
         output = get(body, "output")
         interaction.record_tool_result(
-            get(response, "id"),
+            call_id,
             _tool_name=get(response, "name"),
             _capture_result=Projection(response, _function_response_value),
             **tool_result_outcome(
@@ -393,8 +406,8 @@ def _record_response(
                     for position, part in enumerate(_call_parts(turns, parts))
                 ],
             )
-        for _, result in turns:
-            _record_function_responses(interaction, _parts(result))
+        for call, result in turns:
+            _record_function_responses(interaction, _parts(result), _parts(call))
 
     return record
 
@@ -436,20 +449,24 @@ class _Sent:
 
     count: int = 0
     first: int | None = None  # contents in the first request
-    calls: list[Any] = field(default_factory=list)  # function calls the latest request sent back
+    turns: list[tuple[Any, Any]] = field(default_factory=list)  # rounds the latest request sent back
+
+    @property
+    def calls(self) -> list[Any]:
+        return [call for content, _ in self.turns for p in _parts(content) if (call := _function_call(p))]
 
     def sending(self, request_dict: Any) -> None:
         contents = list(get(request_dict, "contents") or [])
         if self.first is None:
             self.first = len(contents)
         else:
-            self.calls = [
-                call
-                for content in contents[self.first :]
-                for p in _parts(content)
-                if (call := _function_call(p))
-            ]
+            self.turns = _trailing_turns(contents[self.first :])
         self.count += 1
+
+    def record_results(self, interaction: Interaction) -> None:
+        """The function responses of the rounds sent: what the call's tools returned."""
+        for call, result in self.turns:
+            _record_function_responses(interaction, _parts(result), _parts(call))
 
 
 # The call whose automatic function calling tools are running: their requests aren't its rounds.
@@ -537,6 +554,7 @@ def _failed_calls(interaction: Interaction, details: dict[str, Any]) -> int:
             tool_names=[get(c, "name") for c in sent.calls],
             tool_args=[get(c, "args") for c in sent.calls],
         )
+        sent.record_results(interaction)
     return int(sent.count)
 
 
@@ -632,6 +650,14 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.usage_complete = self.usage_complete and not unseen_calls
             self.call_count = sent.count
         super().finish(status, exc)
+
+    def record_tool_results(self) -> None:
+        sent = self.details.get(_SENT)
+        if sent is not None and len(sent.turns) >= len(self._history_turns):
+            sent.record_results(self.interaction)
+        else:
+            for call, result in self._history_turns:
+                _record_function_responses(self.interaction, _parts(result), _parts(call))
 
     def _note_call(self, call: Any, shown: Any = None) -> None:
         """Vertex can stream one call's arguments over several parts (``will_continue``).

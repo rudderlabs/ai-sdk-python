@@ -338,6 +338,50 @@ def test_a_function_response_error_key_is_a_failed_tool_call(analytics, server):
     ]
 
 
+@pytest.mark.parametrize("follow_up", ["answers", "429"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_a_tool_that_raises_is_a_failed_tool_call(analytics, server, asynchronous, stream, follow_up):
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"get_weather": "weather_checked"}})
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        raise RuntimeError("down")
+
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    encode = as_sse if stream else as_json
+    last = encode(reply([{"text": "Sorry."}], usage)) if follow_up == "answers" else RATE_LIMITED
+    server.script(
+        "google.stream" if stream else "google.generate", encode(reply([weather("w1")], usage)), last
+    )
+    google = wrap_google_genai(client(server))
+    models = google.aio.models if asynchronous else google.models
+    config = types.GenerateContentConfig(tools=[get_weather])
+    with ai_interaction(user_id="u"):
+        try:
+            if stream:
+                chunks = models.generate_content_stream(model=MODEL, contents="Hi", config=config)
+                if asynchronous:
+                    async for _ in await chunks:
+                        pass
+                else:
+                    list(chunks)
+            else:
+                result = models.generate_content(model=MODEL, contents="Hi", config=config)
+                if asynchronous:
+                    await result
+        except errors.APIError:
+            assert follow_up == "429"
+    # google-genai sends the error back as the function response, without the call's ID.
+    assert "error" in server.requests[-1]["contents"][-1]["parts"][0]["functionResponse"]["response"]
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert p["tool_breakdown"] == [
+        {"tool_name": "get_weather", "call_count": 1, "error_count": 1, "error_types": {"api_error": 1}}
+    ]
+    assert [e["properties"]["tool_status"] for e in analytics.named("weather_checked")] == ["error"]
+
+
 def test_streamed_partial_arguments_assemble_into_one_call(analytics, server):
     rudderstack.ai.configure(tool_breakdown=True)
     first = {

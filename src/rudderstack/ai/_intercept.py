@@ -991,6 +991,9 @@ class BaseStreamObserver(StreamObserver):
             null_values(resolved, whole_budget()) if capture.serialized and resolved is not _DROP else holder
         )
 
+    def record_tool_results(self) -> None:
+        """Results of tools the provider SDK ran during the stream (Google automatic function calling)."""
+
     def capture_args(self) -> list[Any]:
         """Each tool call's arguments for captured content: the serializer's view where it has one."""
         return [self.tool_shown.get(i, args) for i, args in enumerate(self.tool_args)]
@@ -1088,6 +1091,7 @@ class BaseStreamObserver(StreamObserver):
                         _capture_args=self.capture_args(),
                         mcp_servers=self.mcp_servers,
                     )
+                    self.record_tool_results()
                 if self.ephemeral:
                     self.interaction.end(status=status_for_exception(exc), error_type=kind)
                 return
@@ -1131,6 +1135,7 @@ class BaseStreamObserver(StreamObserver):
                 _capture_args=self.capture_args(),
                 mcp_servers=self.mcp_servers,
             )
+            self.record_tool_results()
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
 
