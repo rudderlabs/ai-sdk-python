@@ -192,11 +192,14 @@ class _OpenStream(Protocol):
 
 def _finish_streams(streams: list[_OpenStream], where: str, *, wait: bool = True) -> None:
     """Report open streams as cancelled, then wait (bounded; skipped without ``wait``) for any reporting."""
-    for stream in streams:
-        try:
-            stream.finish_cancelled()
-        except Exception as exc:
-            report("internal", where, exc)
+    # The ending thread may be inside another call's details (a wrapper ending its own interaction runs
+    # the TTL sweep there): a stream reports with only its own.
+    with call_details(None):
+        for stream in streams:
+            try:
+                stream.finish_cancelled()
+            except Exception as exc:
+                report("internal", where, exc)
     if not wait:
         return
     deadline = time.monotonic() + _STREAM_FINISH_WAIT_S
