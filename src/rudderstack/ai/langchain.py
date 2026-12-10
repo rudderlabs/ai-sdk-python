@@ -308,13 +308,24 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
     return messages(out)
 
 
-def _streamed_chunk_ids(msg: Any) -> list[dict[str, Any]]:
-    """The tool-call IDs a streamed message chunk carries, by chunk index."""
+def _chunk_index(raw: Any, fallback: int = 0) -> int:
+    """A streamed tool-call fragment's index: the call it belongs to."""
+    index = (_mapping(raw) or {}).get("index")
+    return index if isinstance(index, int) else fallback
+
+
+def _streamed_chunk_ids(msg: Any, original: list[Any]) -> list[dict[str, Any]]:
+    """The tool-call IDs a streamed message chunk carries, by chunk index.
+
+    A serialized fragment that omits its optional index takes the index of the original fragment
+    at its position.
+    """
     out: list[dict[str, Any]] = []
-    for raw in get(msg, "tool_call_chunks") or []:
+    for i, raw in enumerate(get(msg, "tool_call_chunks") or []):
         c = _mapping(raw) or {}
         if _text(c.get("id")):
-            out.append({"index": c["index"] if isinstance(c.get("index"), int) else 0, "id": c["id"]})
+            fallback = _chunk_index(original[i]) if i < len(original) else 0
+            out.append({"index": _chunk_index(c, fallback), "id": c["id"]})
     return out
 
 
@@ -886,7 +897,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if tool_chunks:
                 # IDs as the app's serializer shows them, as a finished message's are.
                 with info.interaction._sdk_scope():
-                    ids = safe_call(capture_value, message, _streamed_chunk_ids)
+                    original = tool_chunks if isinstance(tool_chunks, list) else []
+                    ids = safe_call(capture_value, message, lambda view: _streamed_chunk_ids(view, original))
             safe_call(self._add_content, info.content, token, tool_chunks, ids)
         safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
 
@@ -901,7 +913,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 shown.setdefault(e.get("index"), e.get("id"))  # the first ID, as tool_call_id
         for raw in tool_chunks if isinstance(tool_chunks, list) else []:
             c = _mapping(raw) or {}
-            index: int = c["index"] if isinstance(c.get("index"), int) else 0
+            index = _chunk_index(c)
             call = content.tool_chunks.setdefault(index, {"args": ""})
             if not call.get("name") and _text(c.get("name")):
                 call["name"] = c["name"]

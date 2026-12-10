@@ -144,6 +144,37 @@ def test_langchain_cut_off_stream_takes_tool_call_ids_from_the_serializer(
     assert "raw_9" not in json.dumps(p)
 
 
+class _NoIndexChunk(AIMessageChunk):
+    """A chunk whose app serializer leaves out each tool-call fragment's optional index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"} for c in data["tool_call_chunks"]
+        ]
+        return data
+
+
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+def test_langchain_cut_off_parallel_stream_keeps_each_tool_call_id(
+    analytics: Recorder, capture: None, end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        for index, call_id, name in ((0, "call_a", "lookup"), (1, "call_b", "search")):
+            chunks = [{"index": index, "name": name, "args": "{}", "id": call_id}]
+            msg = _NoIndexChunk(content="", tool_call_chunks=chunks)
+            handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    assert llm_call(analytics)["output_tool_calls"] == [
+        {"id": "call_a", "name": "lookup", "arguments": {}},
+        {"id": "call_b", "name": "search", "arguments": {}},
+    ]
+
+
 def test_langchain_stream_marks_the_first_token_before_reading_its_content(
     analytics: Recorder, capture: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
