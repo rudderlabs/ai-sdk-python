@@ -175,6 +175,40 @@ def test_langchain_cut_off_parallel_stream_keeps_each_tool_call_id(
     ]
 
 
+class _FilteredChunk(AIMessageChunk):
+    """A chunk whose app serializer drops the ``search`` fragment and each fragment's index."""
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        data = super().model_dump(**kwargs)
+        data["tool_call_chunks"] = [
+            {k: v for k, v in c.items() if k != "index"}
+            for c in data["tool_call_chunks"]
+            if c["name"] != "search"
+        ]
+        return data
+
+
+@pytest.mark.parametrize("end", ["error", "cancelled"])
+def test_langchain_stream_leaves_out_tool_call_ids_it_cannot_match(
+    analytics: Recorder, capture: None, end: str
+) -> None:
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    chunks = [
+        {"index": n, "name": name, "args": "{}", "id": f"call_{n}"}
+        for n, name in enumerate(("lookup", "search", "weather"))
+    ]
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("Hi")]], run_id=run_id)
+        msg = _FilteredChunk(content="", tool_call_chunks=chunks)
+        handler.on_llm_new_token("", chunk=ChatGenerationChunk(message=msg), run_id=run_id)
+        if end == "error":
+            handler.on_llm_error(RuntimeError("boom"), run_id=run_id)
+    calls = llm_call(analytics)["output_tool_calls"]
+    assert [c["name"] for c in calls] == ["lookup", "search", "weather"]
+    assert [c.get("id") for c in calls] == [None, None, None]
+
+
 @pytest.mark.parametrize("capture", [False, True])
 def test_langchain_tool_chunk_ids_are_read_only_for_captured_content(
     analytics: Recorder, capture: bool
