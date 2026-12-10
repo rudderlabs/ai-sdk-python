@@ -131,7 +131,8 @@ def test_openai_chat_completions(u: Any) -> None:
 )
 def test_anthropic_messages(u: Any) -> None:
     anthropic = pytest.importorskip("anthropic")
-    httpx2 = pytest.importorskip("httpx2")  # the HTTP package Anthropic's SDK uses
+    # The HTTP package Anthropic's SDK uses: httpx2 from 1.0.0, httpx before.
+    http = pytest.importorskip("httpx2") if hasattr(anthropic._base_client, "httpx2") else httpx
     from rudderstack.ai.anthropic import wrap_anthropic
 
     body = {
@@ -148,14 +149,14 @@ def test_anthropic_messages(u: Any) -> None:
             api_key="p",
             base_url="http://property.invalid",
             max_retries=0,
-            http_client=httpx2.Client(transport=t),
+            http_client=http.Client(transport=t),
         ),
         wrap_anthropic,
         lambda c: c.messages.create(
             model="claude-haiku-4-5-20251001", max_tokens=64, messages=[{"role": "user", "content": "hi"}]
         ).model_dump(mode="json", warnings=False),
         with_usage(body, "usage", u),
-        httpx2,
+        http,
     )
 
 

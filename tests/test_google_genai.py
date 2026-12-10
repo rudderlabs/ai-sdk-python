@@ -1,7 +1,9 @@
 """The real google-genai client against the local mock API's scripted replies."""
 
+import functools
 import itertools
 import json
+import sys
 
 import pytest
 from google import genai
@@ -99,6 +101,19 @@ def as_json(body):
 
 def as_sse(*chunks):
     return {"sse": "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)}
+
+
+RATE_LIMITED = {
+    "json": {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}},
+    "status": 429,
+}
+
+
+def request_errors():
+    """A failed request's errors: the SDK's API error, or the loaded HTTP clients' (each raises its own)."""
+    names = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
+    loaded = tuple(getattr(sys.modules[module], name) for module, name in names if module in sys.modules)
+    return (genai.errors.APIError, *loaded)
 
 
 def weather(call_id=None):
@@ -323,6 +338,50 @@ def test_a_function_response_error_key_is_a_failed_tool_call(analytics, server):
     ]
 
 
+@pytest.mark.parametrize("follow_up", ["answers", "429"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_a_tool_that_raises_is_a_failed_tool_call(analytics, server, asynchronous, stream, follow_up):
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"get_weather": "weather_checked"}})
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        raise RuntimeError("down")
+
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    encode = as_sse if stream else as_json
+    last = encode(reply([{"text": "Sorry."}], usage)) if follow_up == "answers" else RATE_LIMITED
+    server.script(
+        "google.stream" if stream else "google.generate", encode(reply([weather("w1")], usage)), last
+    )
+    google = wrap_google_genai(client(server))
+    models = google.aio.models if asynchronous else google.models
+    config = types.GenerateContentConfig(tools=[get_weather])
+    with ai_interaction(user_id="u"):
+        try:
+            if stream:
+                chunks = models.generate_content_stream(model=MODEL, contents="Hi", config=config)
+                if asynchronous:
+                    async for _ in await chunks:
+                        pass
+                else:
+                    list(chunks)
+            else:
+                result = models.generate_content(model=MODEL, contents="Hi", config=config)
+                if asynchronous:
+                    await result
+        except errors.APIError:
+            assert follow_up == "429"
+    # google-genai sends the error back as the function response, without the call's ID.
+    assert "error" in server.requests[-1]["contents"][-1]["parts"][0]["functionResponse"]["response"]
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert p["tool_breakdown"] == [
+        {"tool_name": "get_weather", "call_count": 1, "error_count": 1, "error_types": {"api_error": 1}}
+    ]
+    assert [e["properties"]["tool_status"] for e in analytics.named("weather_checked")] == ["error"]
+
+
 def test_streamed_partial_arguments_assemble_into_one_call(analytics, server):
     rudderstack.ai.configure(tool_breakdown=True)
     first = {
@@ -388,7 +447,10 @@ async def test_async_client_generate_and_stream(analytics, server):
 def test_embed_content_passes_through_untracked(analytics, server):
     with pytest.raises(errors.APIError):  # the mock has no embeddings route
         wrap_google_genai(client(server)).models.embed_content(model="gemini-embedding-001", contents="Hi")
-    assert [r["_path"] for r in server.requests] == ["/v1beta/models/gemini-embedding-001:batchEmbedContents"]
+    # google-genai 3.x calls v1, earlier releases v1beta.
+    assert [r["_path"].split("/", 2)[2] for r in server.requests] == [
+        "models/gemini-embedding-001:batchEmbedContents"
+    ]
     assert analytics.events == []
 
 
@@ -445,15 +507,299 @@ def test_a_tool_failing_during_automatic_function_calling_counts_no_extra_call(a
 def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytics):
     from google.genai import errors as genai_errors
 
-    from rudderstack.ai.google_genai import _GoogleStreamObserver
+    from rudderstack.ai.google_genai import _SENT, _GoogleStreamObserver, _Sent
 
     chunk = types.GenerateContentResponse.model_validate(
         reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
     )
-    for exc in (RuntimeError("after the tool ran"), genai_errors.APIError(429, {})):
+    user = {"role": "user", "parts": [{"text": "Hi"}]}
+    result = {"role": "user", "parts": [{"functionResponse": {"name": "get_weather", "response": {}}}]}
+    # An error after the tool call, before or after automatic function calling sends the next request.
+    for requests in ([[user]], [[user], [user, {"role": "model", "parts": [weather("w1")]}, result]]):
         with ai_interaction(user_id="u") as interaction:
             observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
+            observer.details[_SENT] = sent = _Sent()
+            for contents in requests:
+                sent.sending({"contents": contents})
             observer.on_chunk(chunk)
-            observer.finish("error", exc)
-    counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
-    assert counts == [1, 2]
+            observer.finish("error", genai_errors.APIError(429, {}))
+    counts = [
+        (e["properties"]["llm_call_count"], e["properties"]["tool_call_count"])
+        for e in analytics.named("ai_response_received")
+    ]
+    assert counts == [(1, 1), (2, 1)]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "method", ["generate_content", "generate_content_stream", "send_message", "send_message_stream"]
+)
+@pytest.mark.parametrize(
+    ("drop", "sent"),
+    [
+        ("abort", 2),  # a follow-up request gets no answer
+        ("abort", 3),
+        ("abort_body", 2),  # a follow-up answers, then drops before its first chunk
+        ("abort_body", 3),
+        ("429", 2),  # a follow-up is rate limited
+        ("429", 3),
+        ("abort_after", 1),  # the response that called the tool is cut off
+    ],
+)
+async def test_a_dropped_connection_counts_every_request_sent(
+    analytics, server, asynchronous, method, drop, sent
+):
+    # Real sockets: httpx or httpx2 (sync) and aiohttp or httpx (async), whichever the installed SDK uses.
+    stream = method.endswith("_stream")
+    route = "google.stream" if stream else "google.generate"
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    if drop == "abort_after":
+        body = (
+            as_sse(reply([weather("w1")], usage))["sse"]
+            if stream
+            else json.dumps(reply([weather("w1")], usage))
+        )
+        server.script(route, {"sse": body[: len(body) // 2], "abort_after": True})
+    else:
+        rounds = [(as_sse if stream else as_json)(reply([weather(f"w{i}")], usage)) for i in range(1, sent)]
+        failed = {
+            "abort": {"abort": True},
+            "abort_body": {"sse": "", "abort_after": True},
+            "429": RATE_LIMITED,
+        }[drop]
+        # aiohttp under google-genai 1.x resends a request that got no answer once, on a new connection.
+        server.script(route, *rounds, failed, {"abort": True})
+    # One attempt: the SDK would otherwise resend a request that got no answer, after a backoff.
+    original = genai.Client(
+        api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
+    )
+    google = wrap_google_genai(original)
+    target = google.aio if asynchronous else google
+    config = types.GenerateContentConfig(tools=[get_weather])
+
+    async def call():
+        if method.startswith("send_message"):
+            conversation = target.chats.create(model=MODEL, config=config)
+            result = getattr(conversation, method)("Hi")
+        else:
+            result = getattr(target.models, method)(model=MODEL, contents="Hi", config=config)
+        if asynchronous:
+            result = await result
+            if stream:
+                async for _ in result:
+                    pass
+        elif stream:
+            for _ in result:
+                pass
+
+    with ai_interaction(user_id="u"), pytest.raises(request_errors()):
+        await call()
+    assert sent <= len(server.requests) <= sent + (drop == "abort")
+    if sent > 1:  # the failed request sent the earlier rounds' tool results
+        assert json.dumps(server.requests[sent - 1]["contents"]).count("functionResponse") == sent - 1
+    p = analytics.one("ai_response_received")["properties"]
+    assert [b["error_count"] for b in p["usage_breakdown"]] == [1]  # only the last request failed
+    if drop == "abort_after":
+        assert p["llm_call_count"] == 1
+    else:
+        assert (p["llm_call_count"], p["tool_call_count"]) == (sent, sent - 1)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "other", ["count_tokens", "same model", "same model, longer prompt", "another model"]
+)
+@pytest.mark.parametrize("failure", ["429", "abort_body"])
+async def test_a_tool_s_own_google_requests_do_not_count_as_calls(
+    analytics, server, asynchronous, stream, other, failure
+):
+    route = "google.stream" if stream else "google.generate"
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    failed = RATE_LIMITED if failure == "429" else {"sse": "", "abort_after": True}
+    server.script(route, (as_sse if stream else as_json)(reply([weather("w1")], usage)))
+    if other != "count_tokens":
+        server.script("google.generate", as_json(reply([{"text": "Sunny"}], usage)))
+    server.script(route, failed)
+    original = genai.Client(
+        api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
+    )
+    # The tool forwards the outer call's prompt through the unwrapped client.
+    prompt: object = "Hi"
+    if other == "same model, longer prompt":
+        prompt = [types.Content(role="user", parts=[types.Part(text="Hi")])] * 2
+    if other == "count_tokens":
+        request = functools.partial(original.models.count_tokens, model=MODEL, contents=prompt)
+    else:
+        model = "gemini-2.5-pro" if other == "another model" else MODEL
+        request = functools.partial(original.models.generate_content, model=model, contents=prompt)
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        request()  # a failure goes back to the model
+        return {"tempC": 20}
+
+    async def get_weather_async(city: str) -> dict:
+        """Weather for a city."""
+        await getattr(original.aio.models, request.func.__name__)(**request.keywords)
+        return {"tempC": 20}
+
+    google = wrap_google_genai(original)
+    target = google.aio if asynchronous else google
+    tool = get_weather_async if asynchronous else get_weather
+    tool.__name__ = "get_weather"
+    config = types.GenerateContentConfig(tools=[tool])
+
+    async def call():
+        if stream:
+            result = target.models.generate_content_stream(model=MODEL, contents="Hi", config=config)
+            if asynchronous:
+                async for _ in await result:
+                    pass
+            else:
+                list(result)
+        else:
+            result = target.models.generate_content(model=MODEL, contents="Hi", config=config)
+            if asynchronous:
+                await result
+
+    with ai_interaction(user_id="u"), pytest.raises(request_errors()):
+        await call()
+    assert [r["_path"].rsplit("/", 1)[-1].split("?")[0] for r in server.requests] == [
+        f"{MODEL}:{'streamGenerateContent' if stream else 'generateContent'}",
+        "gemini-2.5-pro:generateContent"
+        if other == "another model"
+        else f"{MODEL}:{'countTokens' if other == 'count_tokens' else 'generateContent'}",
+        f"{MODEL}:{'streamGenerateContent' if stream else 'generateContent'}",
+    ]
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert [(b["model"], b["call_count"], b["error_count"]) for b in p["usage_breakdown"]] == [(MODEL, 2, 1)]
+
+
+def test_a_tool_s_wrapped_call_counts_its_own_requests(analytics, server):
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    # The outer call's first round, the tool's call (a round, then a 429), the outer call's last round.
+    server.script("google.generate", as_json(reply([weather("w1")], usage)))
+    asks_time = {"functionCall": {"name": "time", "args": {"city": "Paris"}, "id": "t1"}}
+    server.script("google.generate", as_json(reply([asks_time], usage)), RATE_LIMITED)
+    server.script("google.generate", as_json(reply([{"text": "Sunny"}], usage)))
+    google = wrap_google_genai(client(server))
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        google.models.generate_content(
+            model=MODEL, contents="Hi", config=types.GenerateContentConfig(tools=[time])
+        )
+        return {"tempC": 20}
+
+    def time(city: str) -> dict:
+        """Time in a city."""
+        return {"time": "noon"}
+
+    config = types.GenerateContentConfig(tools=[get_weather])
+    with ai_interaction(user_id="u"):
+        google.models.generate_content(model=MODEL, contents="Hi", config=config)
+    assert len(server.requests) == 4
+    p = analytics.one("ai_response_received")["properties"]
+    assert [(b["model"], b["call_count"], b["error_count"]) for b in p["usage_breakdown"]] == [(MODEL, 4, 1)]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize(
+    ("error", "failing", "afc"),
+    [
+        ("ConnectError", "follow-up", True),  # the follow-up request fails
+        ("ReadTimeout", "follow-up", True),
+        ("ReadError", "follow-up body", True),  # the follow-up answers, then fails before its first chunk
+        ("ReadError", "first body", True),  # reading the first response fails after its tool call
+        ("ReadError", "first body", False),
+    ],
+)
+async def test_an_httpx2_error_after_a_tool_call_counts_another_call_only_for_a_sent_request(
+    analytics, asynchronous, chat, error, failing, afc
+):
+    httpx2 = pytest.importorskip("httpx2")
+    if int(genai.__version__.split(".")[0]) < 3:
+        pytest.skip("httpx2 transport support requires google-genai 3.x")
+
+    requests = []
+    sent = 1 if failing == "first body" else 2
+    failure = getattr(httpx2, error)("transport failed")
+    sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))["sse"].encode()
+
+    class Body(httpx2.SyncByteStream, httpx2.AsyncByteStream):
+        """The first response's stream, then a read failure where ``failing`` says."""
+
+        def __init__(self, first):
+            self.first = first
+
+        def __iter__(self):
+            if self.first:
+                yield sse
+            if failing == ("first body" if self.first else "follow-up body"):
+                raise failure
+
+        async def __aiter__(self):
+            for chunk in self:
+                yield chunk
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 2 and failing == "follow-up":
+            raise failure
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Body(first=len(requests) == 1)
+        )
+
+    transport = httpx2.MockTransport(respond)
+    http_client = httpx2.Client(transport=transport)
+    async_http_client = httpx2.AsyncClient(transport=transport)
+    original = genai.Client(
+        api_key="test-key",
+        http_options=types.HttpOptions(
+            httpx_client=http_client,
+            httpx_async_client=async_http_client,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    google = wrap_google_genai(original)
+    config = types.GenerateContentConfig(
+        tools=[get_weather], automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=not afc)
+    )
+    target = google.aio if asynchronous else google
+    chunks = []
+
+    async def read():
+        if chat:
+            conversation = target.chats.create(model=MODEL, config=config)
+            stream = conversation.send_message_stream("Weather in Paris?")
+        else:
+            stream = target.models.generate_content_stream(
+                model=MODEL, contents="Weather in Paris?", config=config
+            )
+        if asynchronous:
+            async for chunk in await stream:
+                chunks.append(chunk)
+        else:
+            chunks.extend(stream)
+
+    try:
+        with ai_interaction(user_id="u"), pytest.raises(type(failure)) as caught:
+            await read()
+        assert caught.value is failure
+    finally:
+        await original.aio.aclose()
+        original.close()
+        await async_http_client.aclose()
+        http_client.close()
+
+    assert len(requests) == sent
+    assert any(chunk.function_calls for chunk in chunks)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (sent, 1)
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (10, 3)
+    assert (p["response_status"], p["error_type"]) == (
+        ("timeout", "timeout") if error == "ReadTimeout" else ("error", "api_error")
+    )

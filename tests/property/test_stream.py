@@ -55,16 +55,21 @@ def _responses(transport: Any, wrapped: bool) -> dict[str, Any]:
     return chunks(_openai(transport, wrapped).responses.create(model="gpt-4.1-mini", input="hi", stream=True))
 
 
+def _anthropic_http() -> Any:
+    """The HTTP package Anthropic's SDK uses: httpx2 from 1.0.0, httpx before."""
+    anthropic = pytest.importorskip("anthropic")
+    return pytest.importorskip("httpx2") if hasattr(anthropic._base_client, "httpx2") else httpx
+
+
 def _anthropic(transport: Any, wrapped: bool) -> dict[str, Any]:
     anthropic = pytest.importorskip("anthropic")
-    httpx2 = pytest.importorskip("httpx2")  # the HTTP package Anthropic's SDK uses
     from rudderstack.ai.anthropic import wrap_anthropic
 
     client = anthropic.Anthropic(
         api_key="p",
         base_url="http://property.invalid",
         max_retries=0,
-        http_client=httpx2.Client(transport=transport),
+        http_client=_anthropic_http().Client(transport=transport),
     )
     return chunks(
         (wrap_anthropic(client) if wrapped else client).messages.create(
@@ -77,7 +82,7 @@ def _anthropic(transport: Any, wrapped: bool) -> dict[str, Any]:
 
 
 def _http(case: Case) -> Any:
-    return pytest.importorskip("httpx2") if case.name == "anthropic" else httpx
+    return _anthropic_http() if case.name == "anthropic" else httpx
 
 
 CASES = [

@@ -86,6 +86,8 @@ def _refusal(fallback: Prepared | None, exc: BaseException) -> str | None:
 
 
 OnRequest = Callable[[Interaction, dict[str, Any]], None]
+# failed_calls(interaction, call_details): model calls a failed call made, when its SDK sends several requests
+FailedCalls = Callable[[Interaction, dict[str, Any]], int]
 
 
 def get(obj: Any, name: str, default: Any = None) -> Any:
@@ -162,6 +164,7 @@ def build_interceptor(
     model: Callable[[dict[str, Any]], str | None] | None = None,
     input_messages: InputMessages | None = None,
     raw_response: bool = False,
+    failed_calls: FailedCalls | None = None,
 ) -> Interceptor:
     """Interceptor for provider methods, sync or async, streaming or not.
 
@@ -216,6 +219,7 @@ def build_interceptor(
                 started,
                 input_messages,
                 raw_response and _config.emit_spans,
+                failed_calls,
             )
             if _config.emit_spans:
                 if not (raw_response and _config.emit_spans) and interaction is not None:
@@ -323,8 +327,10 @@ class _Call:
         started: int,
         input_messages: InputMessages | None = None,
         raw_response: bool = False,
+        failed_calls: FailedCalls | None = None,
     ) -> None:
         self.input_messages = input_messages
+        self.failed_calls = failed_calls
         self.raw_response = raw_response
         self.interaction = interaction
         self.ephemeral = ephemeral
@@ -391,6 +397,9 @@ class _Call:
             if self.ephemeral:
                 safe_call(self.interaction.end)
             return
+        calls = None
+        if self.failed_calls is not None and self.interaction is not None:
+            calls = safe_call(self.failed_calls, self.interaction, self.details)
         record_error(
             self.interaction,
             self.ephemeral,
@@ -399,6 +408,7 @@ class _Call:
             exc,
             self.started,
             request_input(self.interaction, self.input_messages, self.kwargs),
+            call_count=calls or 1,
         )
 
 
@@ -585,6 +595,8 @@ def record_error(
     exc: BaseException,
     started_ns: int | None = None,
     input_messages: list[dict[str, Any]] | None = None,
+    *,
+    call_count: int = 1,
 ) -> None:
     """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it.
 
@@ -594,7 +606,17 @@ def record_error(
     details["wrapper_span"] = details.get("wrapper_span") or details.get("invocation_span")
     try:
         with call_details(details):
-            safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
+            safe_call(
+                _record_error,
+                interaction,
+                ephemeral,
+                provider,
+                model,
+                exc,
+                started_ns,
+                input_messages,
+                call_count,
+            )
     finally:
         release_call_capture(details)
 
@@ -607,6 +629,7 @@ def _record_error(
     exc: BaseException,
     started_ns: int | None,
     input_messages: list[dict[str, Any]] | None = None,
+    call_count: int = 1,
 ) -> None:
     from ._core import _config
 
@@ -640,6 +663,8 @@ def _record_error(
         usage_known=not _config.emit_spans,
         started_ns=started_ns,
         input_messages=input_messages,
+        call_count=call_count,
+        error_count=1,  # only the last of the calls failed
     )
     mark_recorded(exc)
     if ephemeral:
@@ -966,6 +991,9 @@ class BaseStreamObserver(StreamObserver):
             null_values(resolved, whole_budget()) if capture.serialized and resolved is not _DROP else holder
         )
 
+    def record_tool_results(self) -> None:
+        """Results of tools the provider SDK ran during the stream (Google automatic function calling)."""
+
     def capture_args(self) -> list[Any]:
         """Each tool call's arguments for captured content: the serializer's view where it has one."""
         return [self.tool_shown.get(i, args) for i, args in enumerate(self.tool_args)]
@@ -1063,6 +1091,7 @@ class BaseStreamObserver(StreamObserver):
                         _capture_args=self.capture_args(),
                         mcp_servers=self.mcp_servers,
                     )
+                    self.record_tool_results()
                 if self.ephemeral:
                     self.interaction.end(status=status_for_exception(exc), error_type=kind)
                 return
@@ -1106,6 +1135,7 @@ class BaseStreamObserver(StreamObserver):
                 _capture_args=self.capture_args(),
                 mcp_servers=self.mcp_servers,
             )
+            self.record_tool_results()
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
 

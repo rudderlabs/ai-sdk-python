@@ -32085,13 +32085,13 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.0.0,<2" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.87.0,<3" },
     { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.37.24,<2" },
     { name = "botocore", marker = "extra == 'bedrock'", specifier = ">=1.37.24,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.82,<0.3" },
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.15.39,<2" },
-    { name = "dspy", marker = "extra == 'dspy'", specifier = ">=3.4.1,<4" },
-    { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.0.0,<3" },
+    { name = "dspy", marker = "extra == 'dspy'", specifier = ">=3.3.0,<4" },
+    { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=1.51.0,<4" },
     { name = "jsonschema", marker = "extra == 'check'", specifier = ">=4.18.0,<5" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.2.0,<2" },
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.88.6,<2" },

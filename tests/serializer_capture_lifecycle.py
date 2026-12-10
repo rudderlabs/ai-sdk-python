@@ -38,7 +38,10 @@ def exercise_real_stream_cancel_with_tracing_twin(analytics, provider, spans):
     import httpx
 
     if provider == "anthropic":
-        import httpx2 as httpx
+        from anthropic import _base_client
+
+        if hasattr(_base_client, "httpx2"):
+            import httpx2 as httpx
     pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
     from opentelemetry.sdk.trace import TracerProvider
 

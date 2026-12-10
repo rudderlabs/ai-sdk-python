@@ -29,21 +29,23 @@ dependencies = []
 [project.optional-dependencies]
 # Ranges are the tested window: CI runs the lowest and the highest versions they allow.
 openai = ["openai>=2.0.0,<4"]
-anthropic = ["anthropic>=1.0.0,<2"]
+# 0.87.0: the first release without the memory tool advisories (GHSA-w828-4qhx-vxx3, GHSA-q5f5-3gjm-7mfm).
+anthropic = ["anthropic>=0.87.0,<3"]
 # 1.37.24: first release whose Converse usage carries cacheReadInputTokens / cacheWriteInputTokens.
 bedrock = ["boto3>=1.37.24,<2", "botocore>=1.37.24,<2"]
 # 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
 langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
-google-genai = ["google-genai>=2.0.0,<3"]
+# 1.51.0: the first release whose FunctionCall carries partial_args (streamed tool arguments).
+google-genai = ["google-genai>=1.51.0,<4"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
 openai-agents = ["openai-agents>=0.8.4,<0.27"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
 # Native-provider event bus fields verified on 1.15.39.
 crewai = ["crewai>=1.15.39,<2"]
-# Tool callback signatures and async context behavior verified on 3.4.1.
-dspy = ["dspy>=3.4.1,<4"]
+# 3.3.0: the first release whose ToolCall carries the provider call ID, used to join native tool calls.
+dspy = ["dspy>=3.3.0,<4"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
 # earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
 mcp = ["mcp>=1.30.0,<3"]

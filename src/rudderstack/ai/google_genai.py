@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import copy
 import functools
-import sys
+import inspect
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ._call_content import (
@@ -147,17 +148,30 @@ def _function_response_value(response: Any) -> Any:
     return error if error is not None else (get(body, "output") if "output" in body else body)
 
 
-def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -> None:
-    """A function response's outcome: Google's convention is an ``error`` key for a failure."""
+def _record_function_responses(
+    interaction: Interaction, parts: Iterable[Any], calls: Iterable[Any] = ()
+) -> None:
+    """A function response's outcome: Google's convention is an ``error`` key for a failure.
+
+    Automatic function calling leaves the call's ID out of its response: it is taken from ``calls``,
+    the parts of the model turn answered, by name in order.
+    """
+    unanswered = [call for p in calls if (call := _function_call(p)) is not None]
     for part in parts:
         response = _field(part, "function_response", "functionResponse")
         if response is None:
             continue
+        call_id = get(response, "id")
+        if call_id is None:
+            answered = next((c for c in unanswered if get(c, "name") == get(response, "name")), None)
+            if answered is not None:
+                unanswered.remove(answered)
+                call_id = get(answered, "id")
         body = get(response, "response") or {}
         error = get(body, "error")
         output = get(body, "output")
         interaction.record_tool_result(
-            get(response, "id"),
+            call_id,
             _tool_name=get(response, "name"),
             _capture_result=Projection(response, _function_response_value),
             **tool_result_outcome(
@@ -392,8 +406,8 @@ def _record_response(
                     for position, part in enumerate(_call_parts(turns, parts))
                 ],
             )
-        for _, result in turns:
-            _record_function_responses(interaction, _parts(result))
+        for call, result in turns:
+            _record_function_responses(interaction, _parts(result), _parts(call))
 
     return record
 
@@ -425,18 +439,123 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
     target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
 
 
-# Errors of a request that was sent: the SDK's API error, or its HTTP client's (httpx, aiohttp).
-_REQUEST_ERRORS = (("google.genai.errors", "APIError"), ("httpx", "HTTPError"), ("aiohttp", "ClientError"))
+_SENT = "google_genai_sent"  # call details key: the call's _Sent
+_GENERATE = (":generateContent", ":streamGenerateContent")
 
 
-def _from_request(exc: BaseException | None) -> bool:
-    """Whether ``exc`` came from a request, not from the SDK's own work between requests."""
-    classes = tuple(
-        cls
-        for module, name in _REQUEST_ERRORS
-        if isinstance(cls := getattr(sys.modules.get(module), name, None), type)
-    )
-    return exc is not None and isinstance(exc, classes)
+@dataclass
+class _Sent:
+    """The requests google-genai sent for one call; automatic function calling sends one per round."""
+
+    count: int = 0
+    first: int | None = None  # contents in the first request
+    turns: list[tuple[Any, Any]] = field(default_factory=list)  # rounds the latest request sent back
+
+    @property
+    def calls(self) -> list[Any]:
+        return [call for content, _ in self.turns for p in _parts(content) if (call := _function_call(p))]
+
+    def sending(self, request_dict: Any) -> None:
+        contents = list(get(request_dict, "contents") or [])
+        if self.first is None:
+            self.first = len(contents)
+        else:
+            self.turns = _trailing_turns(contents[self.first :])
+        self.count += 1
+
+    def record_results(self, interaction: Interaction) -> None:
+        """The function responses of the rounds sent: what the call's tools returned."""
+        for call, result in self.turns:
+            _record_function_responses(interaction, _parts(result), _parts(call))
+
+
+# The call whose automatic function calling tools are running: their requests aren't its rounds.
+_running_tools: ContextVar[_Sent | None] = ContextVar("rudderstack_google_genai_running_tools", default=None)
+
+
+def _track_requests() -> None:
+    """Note each request google-genai sends during a tracked call (patched once per process)."""
+    from google.genai import _extra_utils
+    from google.genai._api_client import BaseApiClient
+
+    def sending(path: Any, request_dict: Any) -> None:
+        sent = (_call_details.get() or {}).get(_SENT)
+        if (
+            sent is not None
+            and sent is not _running_tools.get()
+            and str(path).split("?", 1)[0].endswith(_GENERATE)
+        ):
+            sent.sending(request_dict)
+
+    def tracked(original: Callable[..., Any]) -> Callable[..., Any]:
+        if inspect.iscoroutinefunction(original):
+
+            @functools.wraps(original)
+            async def send_async(
+                self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any
+            ) -> Any:
+                safe_call(sending, path, request_dict)
+                return await original(self, http_method, path, request_dict, *a, **k)
+
+            send: Any = send_async
+        else:
+
+            @functools.wraps(original)
+            def send(self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any) -> Any:
+                safe_call(sending, path, request_dict)
+                return original(self, http_method, path, request_dict, *a, **k)
+
+        send._rudderstack = True
+        return cast(Callable[..., Any], send)
+
+    def tools(original: Callable[..., Any]) -> Callable[..., Any]:
+        if inspect.iscoroutinefunction(original):
+
+            @functools.wraps(original)
+            async def run_async(*a: Any, **k: Any) -> Any:
+                token = _running_tools.set((_call_details.get() or {}).get(_SENT))
+                try:
+                    return await original(*a, **k)
+                finally:
+                    _running_tools.reset(token)
+
+            run: Any = run_async
+        else:
+
+            @functools.wraps(original)
+            def run(*a: Any, **k: Any) -> Any:
+                token = _running_tools.set((_call_details.get() or {}).get(_SENT))
+                try:
+                    return original(*a, **k)
+                finally:
+                    _running_tools.reset(token)
+
+        run._rudderstack = True
+        return cast(Callable[..., Any], run)
+
+    for owner, names, wrap in (
+        (BaseApiClient, ("request", "request_streamed", "async_request", "async_request_streamed"), tracked),
+        (_extra_utils, ("get_function_response_parts", "get_function_response_parts_async"), tools),
+    ):
+        for name in names:
+            original = getattr(owner, name)
+            if not getattr(original, "_rudderstack", False):
+                setattr(owner, name, wrap(original))
+
+
+def _failed_calls(interaction: Interaction, details: dict[str, Any]) -> int:
+    """A failed call's model calls: one per request sent, with the function calls of earlier rounds."""
+    sent = details.get(_SENT)
+    if sent is None or sent.count < 2:
+        return 1
+    if sent.calls:
+        interaction.record_tool_call(
+            tool_call_ids=[get(c, "id") for c in sent.calls],
+            tool_names=[get(c, "name") for c in sent.calls],
+            tool_args=[get(c, "args") for c in sent.calls],
+        )
+        sent.record_results(interaction)
+    return int(sent.count)
 
 
 class _GoogleStreamObserver(BaseStreamObserver):
@@ -520,9 +639,25 @@ class _GoogleStreamObserver(BaseStreamObserver):
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
             self.usage_complete = False
-        if status == "error" and self._request_finished and self._request_called_tool and _from_request(exc):
-            self.call_count += 1  # automatic function calling's next request is the one that failed
+        sent = self.details.get(_SENT)
+        if status == "error" and sent is not None and sent.count > self.call_count:
+            # Every request sent is a call: the failed one, and rounds the SDK read without yielding.
+            unseen_calls = sent.calls[len(self.tool_call_ids) :]
+            for call in unseen_calls:
+                self.tool_call_ids.append(get(call, "id"))
+                self.tool_names.append(get(call, "name"))
+                self.tool_args.append(get(call, "args"))
+            self.usage_complete = self.usage_complete and not unseen_calls
+            self.call_count = sent.count
         super().finish(status, exc)
+
+    def record_tool_results(self) -> None:
+        sent = self.details.get(_SENT)
+        if sent is not None and len(sent.turns) >= len(self._history_turns):
+            sent.record_results(self.interaction)
+        else:
+            for call, result in self._history_turns:
+                _record_function_responses(self.interaction, _parts(result), _parts(call))
 
     def _note_call(self, call: Any, shown: Any = None) -> None:
         """Vertex can stream one call's arguments over several parts (``will_continue``).
@@ -620,6 +755,9 @@ def _interceptor(
     def on_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
         _record_request(interaction, kwargs)
         safe_call(_note_input, interaction, kwargs, chat)
+        details = _call_details.get()
+        if details is not None:
+            details[_SENT] = _Sent()  # runs in the call's own details
 
     return build_interceptor(
         provider=provider,
@@ -632,6 +770,7 @@ def _interceptor(
         is_stream=lambda _: stream,
         request=_request,
         model=lambda kwargs: kwargs.get("model") or chat_model,
+        failed_calls=_failed_calls,
     )
 
 
@@ -719,6 +858,7 @@ def wrap_google_genai[ClientT](
         provider: Provider label sent as ``provider``. Defaults to ``gcp.gemini``, or ``gcp.vertex_ai``
             for a Vertex AI client.
     """
+    safe_call(_track_requests)
     label = provider or ("gcp.vertex_ai" if getattr(client, "vertexai", False) is True else "gcp.gemini")
     generate = _interceptor(analytics, label, stream=False)
     stream = _interceptor(analytics, label, stream=True)

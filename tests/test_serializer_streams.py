@@ -224,8 +224,9 @@ def test_real_sdk_stream_through_wrapper(analytics, monkeypatch, provider):
             )
         app_saw = chunks[0].choices[0].delta.content
     else:
-        import httpx2
-        from anthropic import Anthropic
+        import importlib
+
+        from anthropic import Anthropic, _base_client
         from anthropic.types import TextDelta
 
         from rudderstack.ai.anthropic import wrap_anthropic
@@ -266,8 +267,10 @@ def test_real_sdk_stream_through_wrapper(analytics, monkeypatch, provider):
             ("message_stop", {"type": "message_stop"}),
         ]
         sse = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
-        transport = httpx2.MockTransport(
-            lambda r: httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=sse)
+        # Anthropic's SDK moved from httpx to httpx2 in 1.0.0.
+        http = importlib.import_module("httpx2" if hasattr(_base_client, "httpx2") else "httpx")
+        transport = http.MockTransport(
+            lambda r: http.Response(200, headers={"content-type": "text/event-stream"}, text=sse)
         )
 
         def dump(self, **kw):
@@ -276,7 +279,7 @@ def test_real_sdk_stream_through_wrapper(analytics, monkeypatch, provider):
 
         monkeypatch.setattr(TextDelta, "model_dump", dump)
         client = wrap_anthropic(
-            Anthropic(api_key="t", max_retries=0, http_client=httpx2.Client(transport=transport))
+            Anthropic(api_key="t", max_retries=0, http_client=http.Client(transport=transport))
         )
         i = start_interaction(user_id="u", emit_prompt=False)
         with i.activate():
