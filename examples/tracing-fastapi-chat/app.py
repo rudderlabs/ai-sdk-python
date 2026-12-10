@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 from opentelemetry import baggage, context
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
-from opentelemetry.processor.baggage import ALLOW_ALL_BAGGAGE_KEYS, BaggageSpanProcessor
+from opentelemetry.processor.baggage import BaggageSpanProcessor
 from opentelemetry.sdk.resources import Resource
 from pydantic import BaseModel
 from rudderstack.analytics import Client
@@ -27,8 +27,10 @@ load_dotenv()
 analytics = Client(os.environ["RUDDERSTACK_WRITE_KEY"], host=os.environ["RUDDERSTACK_DATA_PLANE_URL"])
 tracing = register_tracing(analytics, resource=Resource.create({"service.name": "fastapi-chat-example"}))
 # Copies request-scoped baggage (user.id, session.id) onto every span started in the request,
-# so the exporter's default identity resolver attributes LLM spans to the user.
-tracing.tracer_provider.add_span_processor(BaggageSpanProcessor(ALLOW_ALL_BAGGAGE_KEYS))
+# so the exporter's default identity resolver attributes LLM spans to the user. Only these keys:
+# inbound W3C baggage is client-controlled, so any other key a caller sends is not recorded.
+BAGGAGE_KEYS = frozenset({"user.id", "session.id"})
+tracing.tracer_provider.add_span_processor(BaggageSpanProcessor(lambda key: key in BAGGAGE_KEYS))
 OpenAIInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 
 openai = AsyncOpenAI()
