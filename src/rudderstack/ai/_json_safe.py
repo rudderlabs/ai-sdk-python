@@ -94,13 +94,15 @@ def app_map(
     *,
     span: bool = False,
     skip: Callable[[Any], bool] | None = None,
+    reject: Callable[[Any, Any], bool] | None = None,
     seen: set[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
 
-    Keys ``skip`` matches are left out without reading their values. Every key, past the bound too, goes
-    into ``seen``, in the same pass. With ``span``, a map that loses its media marker to the walk loses its
-    payload too: span capture strips media by the marker.
+    Each value is read once, only while the bound has room. Keys ``skip`` matches are left out unread, and
+    entries ``reject`` matches, given the value read, are left out unwalked. Every key, past the bound too,
+    goes into ``seen`` in the same pass. With ``span``, a map that loses its media marker to the walk loses
+    its payload too: span capture strips media by the marker.
     """
     if fields is None:
         return {}
@@ -108,8 +110,9 @@ def app_map(
     left = [MAX_NODES]
     out: dict[str, Any] = {}
     lost = False
-    # A dict yields its values with its keys, running no app code; an app Mapping's are read once kept.
-    plain = isinstance(fields, dict)
+    # Only a plain dict yields its values with its keys without running app code; any other map is read
+    # by key, each value once it is reached.
+    plain = type(fields) is dict
     entries: Iterator[Any] = iter(fields.items() if plain else fields)
     for entry in entries:
         key, value = entry if plain else (entry, None)
@@ -119,6 +122,8 @@ def app_map(
             continue
         if not plain:
             value = fields[key]
+        if reject is not None and reject(key, value):
+            continue
         t = type(value)
         if t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
@@ -130,22 +135,28 @@ def app_map(
             else:
                 out[key] = copied
         if not left[0]:  # checked before the next read, so no value past the bound is read
-            lost = lost or _lost_marker(fields, out)
-            if seen is not None:
-                seen.update(k for k, _ in entries) if plain else seen.update(entries)
+            if span or seen is not None:
+                # Only the rest's keys are looked at: an unread media marker takes the payload with it.
+                for rest in entries:
+                    k = rest[0] if plain else rest
+                    if seen is not None:
+                        seen.add(k)
+                    lost = lost or k in _MEDIA_KEYS or (k == "type" and (not plain or _media_type(rest[1])))
             break
     return _without_payload(out) if span and lost else out
 
 
-def _lost_marker(value: Mapping[str, Any], out: dict[str, Any]) -> bool:
-    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out, unread or cut.
+def _media_type(kind: Any) -> bool:
+    """Whether a ``type`` value marks media or a serialized ``Buffer``, as span capture reads it."""
+    return isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
+
+
+def _lost_marker(value: dict[str, Any], out: dict[str, Any]) -> bool:
+    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out.
 
     Looked up with ``dict``'s own methods, so no app code runs for entries past the bound.
     """
-    if not isinstance(value, dict):
-        return True  # an app Mapping can't be looked into without running its code
-    kind = None if "type" in out else dict.get(value, "type")
-    return (isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")) or any(
+    return ("type" not in out and _media_type(dict.get(value, "type"))) or any(
         k not in out and dict.__contains__(value, k) for k in _MEDIA_KEYS
     )
 

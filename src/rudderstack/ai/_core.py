@@ -1292,18 +1292,16 @@ def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None
 def _with_session(
     context: Mapping[str, Any] | None, session_id: Any, *, span: bool = False
 ) -> Mapping[str, Any] | None:
-    """``context.sessionId`` from the cookies, unless the app set its own."""
+    """``context.sessionId`` from the cookies, unless the app set its own (looked up by key, unread)."""
     current = _current_context(context, span=span)
     if session_id is None:
         return current
+    keys: set[Any] = set()
+    app = app_map(current, span=span, seen=keys)
     has_session = (
-        context.has_key("sessionId")
-        if isinstance(context, _RestoredContext)
-        else context is not None and "sessionId" in context
+        context.has_key("sessionId") if isinstance(context, _RestoredContext) else "sessionId" in keys
     )
-    if has_session:
-        return current
-    return {**app_map(current, span=span), "sessionId": session_id}
+    return app if has_session else {**app, "sessionId": session_id}
 
 
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
@@ -1960,6 +1958,18 @@ def _drop_custom_content(properties: Mapping[str, Any], capture: bool | Resolved
     """Drops custom content properties whose kind of capture is off, warning once per name."""
     dropped = _content_dropped(capture)
     return {k: v for k, v in properties.items() if not dropped(k)}
+
+
+# ``action_details`` keys the spec types as non-empty strings.
+_ACTION_TEXT_KEYS = ("feedback_type", "feedback_text", "card_kind", "target_type")
+
+
+def _wrong_action_type(key: Any, value: Any) -> bool:
+    """A wrong-typed spec string, dropped unwalked (with a warning) rather than sent in an invalid event."""
+    if key in _ACTION_TEXT_KEYS and not (isinstance(value, str) and value):
+        logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
+        return True
+    return False
 
 
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
@@ -2914,7 +2924,12 @@ class Interaction:
                 )
                 # The restoring call's context wins per key; the snapshot's fills the rest, never SDK keys.
                 stored = snapshot.get("context")
-                kept = _detached(app_map(stored, skip=_SDK_CONTEXT_KEYS.__contains__)) if stored else {}
+                stored_keys: set[Any] = set()
+                kept = (
+                    _detached(app_map(stored, skip=_SDK_CONTEXT_KEYS.__contains__, seen=stored_keys))
+                    if stored
+                    else {}
+                )
                 if kept:
                     # Merged at every use, not now: the restoring call's context object can change.
                     self._track_context = (
@@ -2924,7 +2939,7 @@ class Interaction:
                     )
                 session = snapshot.get("session_id")
                 # A cut app session still shadows the saved cookie, even when no context keys survive.
-                if stored is not None and "sessionId" in stored and "sessionId" not in kept:
+                if "sessionId" in stored_keys and "sessionId" not in kept:
                     session = None
                 self.session_id = None if session is None else int(session)
             self._request_state = ctx.request_state
@@ -5163,12 +5178,16 @@ class Interaction:
                 with self._sdk_scope():
                     # In span form: a resumed span can't classify a payload whose media marker the walk cut.
                     current = _current_context(self._track_context, span=True)
-                    hides_session = (
-                        self._track_context.has_key("sessionId")
-                        if isinstance(self._track_context, _RestoredContext)
-                        else current is not None and "sessionId" in current
-                    )
-                    app = app_map(current, span=True, skip=_SDK_CONTEXT_KEYS.__contains__)
+                    keys: set[Any] = set()
+                    try:
+                        app = app_map(current, span=True, skip=_SDK_CONTEXT_KEYS.__contains__, seen=keys)
+                    finally:
+                        # By key, so a value past the bound is never read.
+                        hides_session = (
+                            self._track_context.has_key("sessionId")
+                            if isinstance(self._track_context, _RestoredContext)
+                            else "sessionId" in keys
+                        )
                     if app:
                         # In the JSON form the client sends it, so the snapshot always serializes.
                         safe = client_safe("pause snapshot", app, bounded=False)
@@ -7250,15 +7269,9 @@ def track_action(
         props.update({k: v for k, v in run.items() if v})
         if action_details:
             # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
-            dropped = _content_dropped(_current_capture())
-            # The spec types these as strings: drop a wrong-typed value unwalked, not send an invalid event.
-            wrong = set()
-            for key in ("feedback_type", "feedback_text", "card_kind", "target_type"):
-                value = action_details.get(key, _UNSET)
-                if value is not _UNSET and not dropped(key) and not (isinstance(value, str) and value):
-                    logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
-                    wrong.add(key)
-            details = app_map(action_details, skip=lambda k: k in wrong or dropped(k))
+            details = app_map(
+                action_details, skip=_content_dropped(_current_capture()), reject=_wrong_action_type
+            )
             if isinstance(details.get("feedback_text"), str):
                 masked = redact_text(details["feedback_text"])
                 if masked:

@@ -61,17 +61,18 @@ def test_walk_stops_once_the_bound_is_reached(monkeypatch: pytest.MonkeyPatch) -
 
 
 class _Lazy(Mapping[str, Any]):
-    """Reads each field when the walk advances to it; the field ``past`` raises."""
+    """Reads each field when the walk advances to it; the ``failing`` field raises."""
 
-    def __init__(self, keys: list[str]) -> None:
+    def __init__(self, keys: list[str], failing: str = "past") -> None:
         self._keys = keys
+        self._failing = failing
         self.read: list[str] = []
 
     def __getitem__(self, key: str) -> Any:
         if key not in self._keys:
             raise KeyError(key)
         self.read.append(key)
-        if key == "past":
+        if key == self._failing:
             raise LookupError("read past the bound")
         return key
 
@@ -80,6 +81,32 @@ class _Lazy(Mapping[str, Any]):
 
     def __len__(self) -> int:
         return len(self._keys)
+
+
+class _LazyDict(dict[str, Any]):
+    """A ``dict`` that fetches each value when it is read, ``items()`` included; the ``failing`` field raises."""
+
+    def __init__(self, keys: list[str], failing: str) -> None:
+        super().__init__(dict.fromkeys(keys))
+        self._failing = failing
+        self.read: list[str] = []
+
+    def __getitem__(self, key: str) -> Any:
+        if not dict.__contains__(self, key):
+            raise KeyError(key)
+        self.read.append(key)
+        if key == self._failing:
+            raise LookupError("read past the bound")
+        return key
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self[key] if dict.__contains__(self, key) else default
+
+    def items(self) -> Any:
+        return ((key, self[key]) for key in self)
+
+    def values(self) -> Any:
+        return (self[key] for key in self)
 
 
 class _Items(list[Any]):
@@ -108,33 +135,77 @@ def test_walk_never_reads_the_first_value_past_the_bound(
     assert "past" not in read
 
 
-@pytest.mark.parametrize("path", ["resumed", "pause", "end_extra_properties", "action_details"])
-def test_no_copy_reads_a_value_past_the_bound(
-    analytics: Any, monkeypatch: pytest.MonkeyPatch, path: str
+@pytest.mark.parametrize("third", ["past", "sessionId", "card_kind"])
+@pytest.mark.parametrize("kind", ["mapping", "dict_subclass"])
+@pytest.mark.parametrize(
+    "path", ["resumed", "pause", "end_extra_properties", "action_details", "cookie_session"]
+)
+def test_no_read_past_the_bound(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, path: str, kind: str, third: str
 ) -> None:
     monkeypatch.setattr(_json_safe, "MAX_NODES", 2)
-    lazy = _Lazy(["a", "b", "past"])
+    lazy: Any = _Lazy(["a", "b", third], third) if kind == "mapping" else _LazyDict(["a", "b", third], third)
+    cookies = {"rl_session": '{"id":1760342400123}'}
     if path == "resumed":
         snapshot = json.loads(json.dumps(ai.start_interaction(user_id="u", context={"s": 1}).pause()))
-        ai.start_interaction(resume=snapshot, context=lazy).end()
-        assert analytics.names()[-1] == "ai_response_received"
+        ai.start_interaction(resume=snapshot, context=lazy, cookies=cookies).end()
     elif path == "pause":
         assert ai.start_interaction(user_id="u", context=lazy).pause()["context"] == {"a": "a", "b": "b"}
     elif path == "end_extra_properties":
         ai.start_interaction(user_id="u").end(extra_properties=lazy)
-        assert analytics.names()[-1] == "ai_response_received"
-    else:
+    elif path == "action_details":
         ai.track_action(
             "feedback_given", interaction_id="i", conversation_id="c", user_id="u", action_details=lazy
         )
-        assert analytics.names() == ["ai_user_action"]
-    assert "past" not in lazy.read
+        assert analytics.events[-1]["properties"]["action_details"] == {"a": "a", "b": "b"}
+    else:
+        ai.start_interaction(user_id="u", context=lazy, cookies=cookies).end()
+        assert {"a": "a", "b": "b"}.items() <= analytics.events[-1]["context"].items()
+    if path != "pause":
+        assert analytics.names()[-1] == (
+            "ai_user_action" if path == "action_details" else "ai_response_received"
+        )
+    assert third not in lazy.read
 
 
-def test_span_keeps_ordinary_fields_of_a_fully_walked_app_mapping(analytics: Any) -> None:
+class _Flipping(Mapping[str, Any]):
+    """``feedback_type`` reads as a string once, then as a number."""
+
+    reads = 0
+
+    def __getitem__(self, key: str) -> Any:
+        if key != "feedback_type":
+            raise KeyError(key)
+        self.reads += 1
+        return "thumbs" if self.reads == 1 else 2
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(["feedback_type"])
+
+    def __len__(self) -> int:
+        return 1
+
+
+def test_action_detail_is_validated_as_read_once(analytics: Any) -> None:
+    details = _Flipping()
+    ai.track_action(
+        "feedback_given", interaction_id="i", conversation_id="c", user_id="u", action_details=details
+    )
+    assert analytics.events[-1]["properties"]["action_details"] == {"feedback_type": "thumbs"}
+    assert details.reads == 1
+
+
+@pytest.mark.parametrize("cut", ["self_reference", "bound_inside_last_key"])
+def test_span_keeps_ordinary_fields_of_a_fully_walked_app_mapping(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    monkeypatch.setattr(_json_safe, "MAX_NODES", 50)
     ai.configure(emit_spans=True)
     context: UserDict[str, Any] = UserDict({"data": "ORDINARY"})
-    context["self"] = context
+    if cut == "self_reference":
+        context["self"] = context
+    else:
+        context["refs"] = [context] * (_json_safe.MAX_NODES + 10)
     run = ai.start_interaction(user_id="u", context=context, cookies={"rl_session": '{"id":1760342400123}'})
     with run.activate(), ai.span(name="s", operation="execute_tool"):
         pass
