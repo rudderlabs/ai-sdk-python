@@ -16,7 +16,7 @@ concurrency:
 
 env:
   UV_VERSION: '0.12.24'
-  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  # uv-managed CPython (latest patch), not the runner image's system Python.
   UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
   OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
@@ -26,7 +26,7 @@ env:
 jobs:
   lint:
     name: Lint, format and type check
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -65,7 +65,7 @@ jobs:
 
   test:
     name: Unit tests (Python ${{ matrix.python-version }})
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
@@ -114,7 +114,7 @@ jobs:
     name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
@@ -167,7 +167,7 @@ jobs:
   no-otel:
     # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
     name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }})
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
@@ -208,7 +208,7 @@ jobs:
   audit:
     # High or critical advisories in each extra's locked dependencies, the Node SDK's check:security threshold.
     name: Dependency vulnerability audit
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -248,7 +248,7 @@ jobs:
 
   build:
     name: Build and check distributions
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -286,7 +286,7 @@ jobs:
 
   examples:
     name: Example apps end to end (mock LLM APIs and data plane, real OTLP collector)
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
@@ -340,7 +340,7 @@ jobs:
 
   examples-local-models:
     name: Examples against ${{ matrix.tier }}
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
@@ -396,7 +396,7 @@ jobs:
 
   conformance:
     name: Cross-SDK conformance fixture
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read # actions/checkout
@@ -440,7 +440,7 @@ jobs:
     # LiteLLM 1.83.1+ requires openai<3: its tests run on their own dependency group (openai 2).
     # No conformance scenario drives the LiteLLM SDK; the proxy ones use the OpenAI client.
     name: LiteLLM SDK (unit tests and example, openai 2)
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -478,7 +478,7 @@ jobs:
   crewai:
     # CrewAI requires OpenAI 2, MCP 1 and Pydantic <2.13.
     name: CrewAI (native providers and event bus)
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -513,7 +513,7 @@ jobs:
 
   dspy:
     name: DSPy (${{ matrix.group }})
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -554,7 +554,7 @@ jobs:
   mcp-v1:
     # The workspace locks mcp 2.x; the 1.x line (FastMCP) runs on its own dependency group.
     name: MCP 1.x (unit tests and FastMCP example, mcp 1.30.0)
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
