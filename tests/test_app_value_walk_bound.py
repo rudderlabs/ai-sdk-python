@@ -259,6 +259,29 @@ def test_span_context_is_captured_the_same_with_or_without_a_cookie_session(
         assert (plain if shape == "root" else plain["city"])["display"] == "Madrid"
 
 
+@pytest.mark.parametrize("marker_side", ["saved", "live"])
+def test_resumed_span_strips_a_payload_the_merged_context_marks_as_media(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, marker_side: str
+) -> None:
+    """Marker and payload come from different sides of the merge; the live serializer runs once."""
+    monkeypatch.setattr(_City, "dumps", 0)
+    ai.configure(emit_spans=True)
+    marker, payload = {"mime_type": "image/png"}, {"data": "iVBORw0KGgo" * 20}
+    saved, live = (marker, payload) if marker_side == "saved" else (payload, marker)
+    paused = ai.start_interaction(user_id="u", context=saved).pause()
+    run = ai.start_interaction(
+        resume=json.loads(json.dumps(paused)), context={**live, "city": _City(name="madrid")}
+    )
+    with run.activate(), ai.span(name="s", operation="execute_tool"):
+        pass
+    run.end()
+    [span] = [e for e in analytics.events if e["event"] == "ai_otel_span"]
+    assert "data" not in span["context"]
+    assert span["context"]["mime_type"] == "image/png"
+    assert span["context"]["city"] == {"display": "Madrid"}
+    assert _City.dumps == 1
+
+
 class _Flipping(Mapping[str, Any]):
     """``feedback_type`` reads as a string once, then as a number."""
 

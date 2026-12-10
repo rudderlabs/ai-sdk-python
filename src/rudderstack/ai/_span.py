@@ -263,9 +263,9 @@ class SpanHandle:
                 _pending_wrappers.pop(self.span_id, None)
 
 
-def _capture_context(interaction: Any, value: Any) -> Any:
+def _capture_context(interaction: Any, value: Any, project: Callable[[Any], Any] | None = None) -> Any:
     with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
-        return capture_value(value)
+        return capture_value(value, project)
 
 
 def _destination(interaction: Any) -> Any:
@@ -302,15 +302,27 @@ def _span_context(interaction: Any) -> Any:
 
 
 def _captured_context(interaction: Any, context: Any) -> Any:
-    """Span capture of a context; a restored run's live map as is, then the saved keys it lacks."""
+    """Span capture of a context: a restored run's live map as is, then the saved keys it lacks.
+
+    Merged before payloads are stripped, so a media marker on either side covers the merged map.
+    """
     from ._core import _key_test, _RestoredContext
 
-    if not isinstance(context, _RestoredContext):
-        return _capture_context(interaction, context)
-    live = _captured_context(interaction, context._live)
-    has = _key_test(context._live)
-    stored = _capture_context(interaction, {k: v for k, v in context._stored.items() if not has(k)})
-    return {**(live if isinstance(live, dict) else {}), **(stored or {})}
+    saved: list[dict[str, Any]] = []  # outermost first
+    while isinstance(context, _RestoredContext):
+        has = _key_test(context._live)
+        saved.append({k: v for k, v in context._stored.items() if not has(k)})
+        context = context._live
+
+    def merged(live: Any) -> Any:
+        if not saved:
+            return live
+        out = dict(live) if isinstance(live, dict) else {}
+        for keys in reversed(saved):
+            out.update(keys)
+        return out
+
+    return _capture_context(interaction, context, merged)
 
 
 def _can_send(handle: SpanHandle) -> bool:
