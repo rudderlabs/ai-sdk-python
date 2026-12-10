@@ -67,7 +67,7 @@ jobs:
     name: Unit tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
     # The suite takes ~110 min on a 2-core GitHub-hosted runner, so each run splits it into 8 shards.
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -103,7 +103,7 @@ jobs:
           COVERAGE_FILE: .coverage.${{ matrix.shard }}
           TEST_SHARD: ${{ matrix.shard }}/8
         # The coverage job checks the combined total.
-        run: uv run --no-sync pytest -n auto --dist worksteal --cov --cov-report= --cov-fail-under=0
+        run: uv run --no-sync pytest -n auto --dist worksteal --durations=10 --cov --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -175,7 +175,7 @@ jobs:
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -226,13 +226,13 @@ jobs:
       - name: Test
         env:
           TEST_SHARD: ${{ matrix.shard }}/8
-        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
+        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal --durations=10
 
   no-otel:
     # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
     name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -271,7 +271,7 @@ jobs:
       - name: Test
         env:
           TEST_SHARD: ${{ matrix.shard }}/8
-        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
+        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal --durations=10
 
   audit:
     # High or critical advisories in each extra's locked dependencies, the Node SDK's check:security threshold.
