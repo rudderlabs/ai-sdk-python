@@ -426,6 +426,7 @@ LangGraph and Deep Agents are covered through LangChain.
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
 | `crewai` | `>=1.15.39,<2` | 1.15.39, native Anthropic and the real event bus |
 | `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |
+| `dspy` | `>=3.3.0,<4` | 3.3.0, 3.4.1 and latest |
 | `mcp` (MCP servers) | `>=1.30.0,<3` | 1.30.0 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` (tracing) | `>=1.30.0,<2` | 1.30.0 and latest |
 | `rudder-sdk-python` | 2.1.4 or later 2.x (earlier releases refuse a message over 32 KiB as they send it, ASCII-escaped, so non-ASCII events within the budget can be refused), or any object with its `track()` signature | 2.2.1 |
