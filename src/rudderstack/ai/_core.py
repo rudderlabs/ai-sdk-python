@@ -3745,9 +3745,12 @@ class Interaction:
                 cost_usd = float(cost_usd)  # a framework's JSON 0 is an int; the first value types the column
             input_tokens = _count(input_tokens)
             output_tokens = _count(output_tokens)
-            # Unknown stays absent; a reported 0 is kept. Never more than output, which already holds it.
+            # Unknown stays absent; a reported 0 is kept. Never more than output, which already holds it,
+            # unless output is 0: a call with reasoning has output, so 0 means its total is unknown.
             if reasoning_tokens is not None:
-                reasoning_tokens = min(_count(reasoning_tokens), output_tokens)
+                reasoning_tokens = _count(reasoning_tokens)
+                if output_tokens > 0:
+                    reasoning_tokens = min(reasoning_tokens, output_tokens)
             cached_input_tokens = _count(cached_input_tokens)
             cache_write_tokens = _count(cache_write_tokens)
             cache_write_1h_tokens = min(_count(cache_write_1h_tokens), cache_write_tokens)
