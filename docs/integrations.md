@@ -140,7 +140,7 @@ from rudderstack.ai.anthropic import wrap_anthropic
 client = wrap_anthropic(Anthropic())
 ```
 
-`wrap_anthropic(client, *, analytics=None, provider="anthropic")`. Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async, and `with_options()` / `copy()` copies. `with_raw_response` emits only wrapper spans with `emit_spans=True`, without parsing the body or recording product calls. `AnthropicBedrock` and `AnthropicVertex` are not detected: pass `provider="aws.bedrock"` or `"gcp.vertex_ai"`. Extra: `anthropic>=0.68.0,<3`; `messages.parse` exists from 0.77.0.
+`wrap_anthropic(client, *, analytics=None, provider="anthropic")`. Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async, and `with_options()` / `copy()` copies. `with_raw_response` emits only wrapper spans with `emit_spans=True`, without parsing the body or recording product calls. `AnthropicBedrock` and `AnthropicVertex` are not detected: pass `provider="aws.bedrock"` or `"gcp.vertex_ai"`. Extra: `anthropic>=0.87.0,<3`.
 
 - `finish_reason` is Anthropic's `stop_reason` as sent (`end_turn`, `tool_use`, `max_tokens`, `refusal`...). A last answer at `max_tokens` is `incomplete` with `error_type: length`; `refusal` stays `success`. A stream that ends without `message_stop` is a failed call (`api_error`) with the tokens seen so far, unpriced.
 - `input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also `cached_input_tokens`, writes `cache_write_tokens`, and one-hour writes (`cache_creation.ephemeral_1h_input_tokens`) `cache_write_1h_tokens`. `usage.output_tokens_details.thinking_tokens`, when reported, is `reasoning_tokens`.
@@ -418,7 +418,7 @@ LangGraph and Deep Agents are covered through LangChain.
 | --- | --- | --- |
 | Python | 3.12+ | 3.12, 3.13, 3.14 |
 | `openai` | `>=2.0.0,<4` | 2.0.0 and latest |
-| `anthropic` | `>=0.68.0,<3` | 0.68.0 and latest |
+| `anthropic` | `>=0.87.0,<3` | 0.87.0 and latest |
 | `google-genai` | `>=1.51.0,<4` | 1.51.0 and latest |
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |

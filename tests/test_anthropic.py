@@ -344,9 +344,6 @@ async def test_async_messages_stream_helper_error_on_enter(analytics, async_clie
 
 
 def test_messages_parse(analytics, client, messages):
-    if not hasattr(anthropic.resources.Messages, "parse"):
-        pytest.skip("messages.parse needs anthropic 0.77.0 or later")
-
     class Answer(BaseModel):
         text: str
 

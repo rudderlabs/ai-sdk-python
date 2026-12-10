@@ -32085,7 +32085,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.68.0,<3" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.87.0,<3" },
     { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.37.24,<2" },
     { name = "botocore", marker = "extra == 'bedrock'", specifier = ">=1.37.24,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.82,<0.3" },

@@ -29,8 +29,8 @@ dependencies = []
 [project.optional-dependencies]
 # Ranges are the tested window: CI runs the lowest and the highest versions they allow.
 openai = ["openai>=2.0.0,<4"]
-# 0.68.0: the first release with the beta tool runner (anthropic.beta_tool).
-anthropic = ["anthropic>=0.68.0,<3"]
+# 0.87.0: the first release without the memory tool advisories (GHSA-w828-4qhx-vxx3, GHSA-q5f5-3gjm-7mfm).
+anthropic = ["anthropic>=0.87.0,<3"]
 # 1.37.24: first release whose Converse usage carries cacheReadInputTokens / cacheWriteInputTokens.
 bedrock = ["boto3>=1.37.24,<2", "botocore>=1.37.24,<2"]
 # 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
