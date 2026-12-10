@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import uuid
+import zlib
 from collections.abc import Iterator
 from typing import Any
 
@@ -149,6 +151,20 @@ def reset() -> None:
     if mcp is not None:
         mcp._states.clear()
         mcp._expiries.clear()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    # CI splits the suite across jobs: TEST_SHARD="i/n" keeps the tests whose node id hashes to shard i.
+    shard = os.environ.get("TEST_SHARD")
+    if not shard:
+        return
+    index, total = (int(part) for part in shard.split("/"))
+    keep: list[pytest.Item] = []
+    drop: list[pytest.Item] = []
+    for item in items:
+        (keep if zlib.crc32(item.nodeid.encode()) % total == index - 1 else drop).append(item)
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
 
 
 @pytest.fixture(scope="session")

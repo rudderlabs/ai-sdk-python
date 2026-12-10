@@ -64,10 +64,10 @@ jobs:
         run: uv run --no-sync mypy
 
   test:
-    name: Unit tests (Python ${{ matrix.python-version }})
+    name: Unit tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
-    timeout-minutes: 60
+    # The suite takes ~110 min on a 2-core GitHub-hosted runner, so each run splits it into 8 shards.
+    timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
     strategy:
@@ -76,6 +76,7 @@ jobs:
         # PRs test the latest Python; release PRs, main and manual runs test every supported version,
         # plus 3.12.3 (Ubuntu 24.04's system Python), whose compiler bugs 3.12.4 fixed (gh-119395).
         python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12.3", "3.12", "3.13", "3.14"]' || '["3.14"]') }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -98,7 +99,65 @@ jobs:
         run: uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai
 
       - name: Test with coverage
-        run: uv run --no-sync pytest -n auto --dist worksteal --cov --cov-report=term --cov-report=xml
+        env:
+          COVERAGE_FILE: .coverage.${{ matrix.shard }}
+          TEST_SHARD: ${{ matrix.shard }}/8
+        # The coverage job checks the combined total.
+        run: uv run --no-sync pytest -n auto --dist worksteal --cov --cov-report= --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: .coverage.${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    name: Coverage (Python ${{ matrix.python-version }})
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12.3", "3.12", "3.13", "3.14"]' || '["3.14"]') }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai
+
+      - name: Download coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-data-${{ matrix.python-version }}-*
+          merge-multiple: true
+          path: coverage-data
+
+      - name: Combine and check the total
+        run: |
+          uv run --no-sync coverage combine coverage-data
+          uv run --no-sync coverage report
+          uv run --no-sync coverage xml
 
       - name: Upload coverage report
         if: matrix.python-version == '3.14'
@@ -112,17 +171,18 @@ jobs:
     # The extras are ranges: test both ends. Lowest leaves out the test-only frameworks
     # (LangGraph, Deep Agents), whose own floors would lift langchain-core above ours.
     # all leaves out tracing, so both entries add it.
-    name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
+    name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
     runs-on: ubuntu-latest
-    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
     strategy:
       fail-fast: false
       matrix:
+        resolution: [lowest-direct, highest]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
         include:
           - resolution: lowest-direct
             python-version: '3.12'
@@ -164,19 +224,22 @@ jobs:
         run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/8
         run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
 
   no-otel:
     # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
-    name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }})
+    name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    # The suite takes ~25 min on the ARC runners; GitHub-hosted runners give internal repos 2 cores.
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
     strategy:
+      fail-fast: false
       matrix:
         python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12"]' || '["3.14"]') }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -206,6 +269,8 @@ jobs:
         run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/8
         run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
 
   audit:
