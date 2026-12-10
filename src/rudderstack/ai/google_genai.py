@@ -426,6 +426,7 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
 
 
 _SENT = "google_genai_sent"  # call details key: the call's _Sent
+_GENERATE = (":generateContent", ":streamGenerateContent")
 
 
 @dataclass
@@ -454,9 +455,10 @@ def _track_requests() -> None:
     """Note each request google-genai sends during a tracked call (patched once per process)."""
     from google.genai._api_client import BaseApiClient
 
-    def sending(request_dict: Any) -> None:
+    def sending(path: Any, request_dict: Any) -> None:
         sent = (_call_details.get() or {}).get(_SENT)
-        if sent is not None:
+        # Only generation requests: a tool may embed, count tokens or upload files with the same client.
+        if sent is not None and str(path).split("?", 1)[0].endswith(_GENERATE):
             sent.sending(request_dict)
 
     def tracked(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -466,7 +468,7 @@ def _track_requests() -> None:
             async def send_async(
                 self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any
             ) -> Any:
-                safe_call(sending, request_dict)
+                safe_call(sending, path, request_dict)
                 return await original(self, http_method, path, request_dict, *a, **k)
 
             send: Any = send_async
@@ -474,7 +476,7 @@ def _track_requests() -> None:
 
             @functools.wraps(original)
             def send(self: Any, http_method: Any, path: Any, request_dict: Any, *a: Any, **k: Any) -> Any:
-                safe_call(sending, request_dict)
+                safe_call(sending, path, request_dict)
                 return original(self, http_method, path, request_dict, *a, **k)
 
         send._rudderstack = True

@@ -664,6 +664,7 @@ def _record_error(
         started_ns=started_ns,
         input_messages=input_messages,
         call_count=call_count,
+        error_count=1,  # only the last of the calls failed
     )
     mark_recorded(exc)
     if ephemeral:

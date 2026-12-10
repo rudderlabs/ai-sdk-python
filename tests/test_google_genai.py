@@ -102,6 +102,12 @@ def as_sse(*chunks):
     return {"sse": "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)}
 
 
+def transport_errors():
+    """The loaded HTTP clients' error classes: each transport raises its own."""
+    names = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
+    return tuple(getattr(sys.modules[module], name) for module, name in names if module in sys.modules)
+
+
 def weather(call_id=None):
     call = {"name": "get_weather", "args": {"city": "Paris"}}
     if call_id:
@@ -528,19 +534,54 @@ async def test_a_dropped_connection_counts_every_request_sent(
             for _ in result:
                 pass
 
-    # Each transport raises its own error class.
-    transports = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
-    request_errors = tuple(getattr(sys.modules[m], name) for m, name in transports if m in sys.modules)
-    with ai_interaction(user_id="u"), pytest.raises(request_errors):
+    with ai_interaction(user_id="u"), pytest.raises(transport_errors()):
         await call()
     assert sent <= len(server.requests) <= sent + (drop == "abort")
     if sent > 1:  # the failed request sent the earlier rounds' tool results
         assert json.dumps(server.requests[sent - 1]["contents"]).count("functionResponse") == sent - 1
     p = analytics.one("ai_response_received")["properties"]
+    assert [b["error_count"] for b in p["usage_breakdown"]] == [1]  # only the last request failed
     if drop == "abort_after":
         assert p["llm_call_count"] == 1
     else:
         assert (p["llm_call_count"], p["tool_call_count"]) == (sent, sent - 1)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_tool_s_other_google_requests_do_not_count_as_calls(analytics, server, stream):
+    route = "google.stream" if stream else "google.generate"
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    server.script(
+        route,
+        (as_sse if stream else as_json)(reply([weather("w1")], usage)),
+        {"sse": "", "abort_after": True},
+    )
+    original = genai.Client(
+        api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
+    )
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        original.models.count_tokens(model=MODEL, contents=city)  # its failure goes back to the model
+        return {"tempC": 20}
+
+    google = wrap_google_genai(original)
+    config = types.GenerateContentConfig(tools=[get_weather])
+
+    def call():
+        if stream:
+            return list(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
+        return google.models.generate_content(model=MODEL, contents="Hi", config=config)
+
+    with ai_interaction(user_id="u"), pytest.raises(transport_errors()):
+        call()
+    assert [r["_path"].rsplit(":", 1)[-1].split("?")[0] for r in server.requests] == [
+        "streamGenerateContent" if stream else "generateContent",
+        "countTokens",
+        "streamGenerateContent" if stream else "generateContent",
+    ]
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
