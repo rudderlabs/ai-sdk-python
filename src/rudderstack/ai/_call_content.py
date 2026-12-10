@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from ._redact import MAX_CHARS, mask_value
+from ._redact import MAX_CHARS, mask_builtin, mask_value
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -703,10 +703,18 @@ def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) ->
         return masked
     if mask is None:
         return raw[: at.start()]
-    head, rest = mask(raw[: at.start()]), mask(raw[at.start() :])
-    if head is None or rest is None:
+    from ._core import _config
+
+    head, rest = raw[: at.start()], raw[at.start() :]
+    # Built-in patterns first, so the redact hook never sees a piece of a value they hide whole.
+    if _config.redact is not False and (mask_builtin(head) or "") + (
+        mask_builtin(rest) or ""
+    ) != mask_builtin(raw):
+        return "[secret]"
+    masked_head, masked_rest = mask(head), mask(rest)
+    if masked_head is None or masked_rest is None:
         return None
-    return head if head + rest == masked else "[secret]"
+    return masked_head if masked_head + masked_rest == masked else "[secret]"
 
 
 def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None] | None) -> Any:

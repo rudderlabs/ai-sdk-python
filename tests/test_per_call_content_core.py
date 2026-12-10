@@ -452,6 +452,25 @@ def test_uri_masked_whole_when_hook_token_matches_raw_text_before_the_query(anal
     ]
 
 
+def test_redact_hook_sees_no_piece_of_a_value_the_built_in_patterns_hide(analytics: Any) -> None:
+    seen: list[str] = []
+
+    def redact(text: str) -> str:
+        seen.append(text)
+        return text
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": u} for u in SPANNING]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    assert [t for t in seen if t.startswith(("https:", "?"))] == [
+        "https://u:[secret]@h/a.png",
+        "https://example.com/password=[secret]",
+        "https://example.com/password=[secret]&sig=SECRETSIG",
+        "https://example.com/password=[secret]&sig=SECRETSIG",
+    ]
+
+
 def test_input_messages_left_out_when_hook_withholds_uri_before_query(analytics: Any) -> None:
     def redact(text: str) -> str:
         if text == "https://example.com/a.png":
