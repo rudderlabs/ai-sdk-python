@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 from . import _span_registry
-from ._call_content import _Pass, byte_free, capture_attributes, capture_value
+from ._call_content import _Pass, _without_payload, byte_free, capture_attributes, capture_value
 from ._capture import SpanKinds, resolve_capture
 from ._span_normalized import span_delivery_core, span_message
 from ._span_otlp import TOOL_SPAN_MARKER_KEYS, admits_attribute, is_tool_span, span_kinds
@@ -263,9 +263,11 @@ class SpanHandle:
                 _pending_wrappers.pop(self.span_id, None)
 
 
-def _capture_context(interaction: Any, value: Any, project: Callable[[Any], Any] | None = None) -> Any:
+def _capture_context(
+    interaction: Any, value: Any, project: Callable[[Any], Any] | None = None, capture: _Pass | None = None
+) -> Any:
     with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
-        return capture_value(value, project)
+        return capture_value(value, project, capture=capture)
 
 
 def _destination(interaction: Any) -> Any:
@@ -306,33 +308,25 @@ def _captured_context(interaction: Any, context: Any) -> Any:
 
     Merged before payloads are stripped, so a media marker on either side covers the merged map.
     """
-    from ._call_content import _MEDIA_KEYS, _without_payload
     from ._core import _key_test, _RestoredContext
-    from ._json_safe import Walked, _media_type
 
     saved: list[dict[str, Any]] = []  # outermost first
-    live_has: Callable[[Any], bool] | None = None  # the innermost live map's keys, once saved keys are merged
     while isinstance(context, _RestoredContext):
-        live_has = _key_test(context._live)
-        saved.append({k: v for k, v in context._stored.items() if not live_has(k)})
+        has = _key_test(context._live)
+        saved.append({k: v for k, v in context._stored.items() if not has(k)})
         context = context._live
+    capture = _Pass()
 
     def merged(live: Any) -> Any:
-        if live_has is None:
+        if not saved:
             return live
         out = dict(live) if isinstance(live, dict) else {}
-        # A live media marker that capture cut still marks the merged map, by key: an unread ``type`` counts
-        # unless a plain dict's own value says otherwise.
-        cut = any(k not in out and live_has(k) for k in _MEDIA_KEYS) or (
-            "type" not in out
-            and live_has("type")
-            and (type(context) not in (dict, Walked) or _media_type(dict.get(context, "type")))
-        )
         for keys in reversed(saved):
             out.update(keys)
-        return _without_payload(out) if cut else out
+        # Capture cut the live media map, maybe its marker too: the saved payload goes with its own.
+        return _without_payload(out) if capture.media_cut else out
 
-    return _capture_context(interaction, context, merged)
+    return _capture_context(interaction, context, merged, capture)
 
 
 def _can_send(handle: SpanHandle) -> bool:

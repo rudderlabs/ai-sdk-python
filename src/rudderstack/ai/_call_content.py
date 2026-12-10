@@ -160,6 +160,7 @@ class _Pass:
         self.nesting = 0
         self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
+        self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
     def clear(self) -> None:
@@ -173,6 +174,7 @@ class _Pass:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
             self.cut.clear()
+            self.media_cut = False
         self.nesting += 1
         try:
             return self._resolve(value, depth)
@@ -271,6 +273,7 @@ class _Pass:
                         resolved[key_text] = item
                 if key in self.cut and _is_media(value):
                     resolved = _without_payload(resolved)
+                    self.media_cut = self.media_cut or depth == 0
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:

@@ -292,6 +292,26 @@ def test_resumed_span_strips_a_payload_the_merged_context_marks_as_media(
     assert _City.dumps == 1
 
 
+def test_resumed_span_keeps_a_saved_field_the_live_serializer_leaves_unmarked(analytics: Any) -> None:
+    """The live map's ``type`` isn't in its serializer's output and nothing was cut: ``data`` is a field."""
+    _City.dumps = 0
+    ai.configure(emit_spans=True)
+    paused = ai.start_interaction(user_id="u", context={"data": "station name"}).pause()
+    run = ai.start_interaction(
+        resume=json.loads(json.dumps(paused)), context=_City(type="city", name="madrid")
+    )
+    with run.activate(), ai.span(name="s", operation="execute_tool"):
+        pass
+    run.end()
+    [span] = [e for e in analytics.events if e["event"] == "ai_otel_span"]
+    assert {k: span["context"].get(k) for k in ("display", "data", "type")} == {
+        "display": "Madrid",
+        "data": "station name",
+        "type": None,
+    }
+    assert _City.dumps == 1
+
+
 class _Flipping(Mapping[str, Any]):
     """``feedback_type`` reads as a string once, then as a number."""
 
