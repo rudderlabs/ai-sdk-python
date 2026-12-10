@@ -449,22 +449,24 @@ def test_a_tool_failing_during_automatic_function_calling_counts_no_extra_call(a
 def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytics):
     from google.genai import errors as genai_errors
 
-    from rudderstack.ai.google_genai import _GoogleStreamObserver
+    from rudderstack.ai.google_genai import _REQUEST_HOOK, _GoogleStreamObserver
 
     chunk = types.GenerateContentResponse.model_validate(
         reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
     )
-    for exc in (RuntimeError("after the tool ran"), genai_errors.APIError(429, {})):
+    for started in (False, True):  # an error after the tool call, before or after the next request starts
         with ai_interaction(user_id="u") as interaction:
             observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
             observer.on_chunk(chunk)
-            observer.finish("error", exc)
+            if started:
+                observer.details[_REQUEST_HOOK]()
+            observer.finish("error", genai_errors.APIError(429, {}))
     counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
     assert counts == [1, 2]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize(("drop", "sent"), [("abort", 2), ("abort_after", 1)])
+@pytest.mark.parametrize(("drop", "sent"), [("abort", 2), ("abort_body", 2), ("abort_after", 1)])
 async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_for_a_sent_request(
     analytics, server, asynchronous, drop, sent
 ):
@@ -472,6 +474,8 @@ async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_f
     sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))
     if drop == "abort":  # the follow-up request gets no answer; aiohttp retries it once on a new connection
         server.script("google.stream", sse, {"abort": True}, {"abort": True})
+    elif drop == "abort_body":  # the follow-up answers, then drops before its first chunk
+        server.script("google.stream", sse, {"sse": "", "abort_after": True})
     else:  # the response that called the tool is cut off
         server.script("google.stream", {**sse, "abort_after": True})
     google = wrap_google_genai(client(server))
@@ -488,15 +492,15 @@ async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_f
         else:
             chunks.extend(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
 
-    from rudderstack.ai.google_genai import _REQUEST_ERRORS
-
     # Each transport raises its own error class.
-    request_errors = tuple(getattr(sys.modules[m], name) for m, name in _REQUEST_ERRORS if m in sys.modules)
+    transports = (("httpx", "HTTPError"), ("httpx2", "HTTPError"), ("aiohttp", "ClientError"))
+    request_errors = tuple(getattr(sys.modules[m], name) for m, name in transports if m in sys.modules)
     with ai_interaction(user_id="u"), pytest.raises(request_errors):
         await read()
-    assert len(server.requests) == sent + (
-        drop == "abort" and asynchronous
-    )  # aiohttp sends the dropped follow-up twice
+    # A transport may resend a follow-up that got no answer (aiohttp does, once).
+    assert sent <= len(server.requests) <= sent + (drop == "abort")
+    if sent == 2:
+        assert "functionResponse" in json.dumps(server.requests[1]["contents"])
     if any(chunk.function_calls for chunk in chunks):  # older SDKs don't stream the function-calling request
         p = analytics.one("ai_response_received")["properties"]
         assert (p["llm_call_count"], p["tool_call_count"]) == (sent, 1)
@@ -505,43 +509,50 @@ async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_f
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("chat", [False, True])
 @pytest.mark.parametrize(
-    ("error", "sent", "afc"),
+    ("error", "failing", "afc"),
     [
-        ("ConnectError", 2, True),  # the follow-up request fails
-        ("ReadTimeout", 2, True),
-        ("ReadError", 1, True),  # reading the first response fails after its tool call
-        ("ReadError", 1, False),
+        ("ConnectError", "follow-up", True),  # the follow-up request fails
+        ("ReadTimeout", "follow-up", True),
+        ("ReadError", "follow-up body", True),  # the follow-up answers, then fails before its first chunk
+        ("ReadError", "first body", True),  # reading the first response fails after its tool call
+        ("ReadError", "first body", False),
     ],
 )
 async def test_an_httpx2_error_after_a_tool_call_counts_another_call_only_for_a_sent_request(
-    analytics, asynchronous, chat, error, sent, afc
+    analytics, asynchronous, chat, error, failing, afc
 ):
     httpx2 = pytest.importorskip("httpx2")
     if int(genai.__version__.split(".")[0]) < 3:
         pytest.skip("httpx2 transport support requires google-genai 3.x")
 
     requests = []
+    sent = 1 if failing == "first body" else 2
     failure = getattr(httpx2, error)("transport failed")
     sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))["sse"].encode()
 
     class Body(httpx2.SyncByteStream, httpx2.AsyncByteStream):
-        """The whole stream, then a read failure when ``sent`` is 1."""
+        """The first response's stream, then a read failure where ``failing`` says."""
+
+        def __init__(self, first):
+            self.first = first
 
         def __iter__(self):
-            yield sse
-            if sent == 1:
+            if self.first:
+                yield sse
+            if failing == ("first body" if self.first else "follow-up body"):
                 raise failure
 
         async def __aiter__(self):
-            yield sse
-            if sent == 1:
-                raise failure
+            for chunk in self:
+                yield chunk
 
     def respond(request):
         requests.append(request)
-        if len(requests) == 2:
+        if len(requests) == 2 and failing == "follow-up":
             raise failure
-        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Body(first=len(requests) == 1)
+        )
 
     transport = httpx2.MockTransport(respond)
     http_client = httpx2.Client(transport=transport)

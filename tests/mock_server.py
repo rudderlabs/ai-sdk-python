@@ -348,7 +348,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("transfer-encoding", "chunked")
         self.send_header("request-id", "req_mock")
         self.end_headers()
-        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        if data:  # an empty chunk would end the body
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
         self.wfile.flush()
         if hang:
             self.state.release.wait(60)

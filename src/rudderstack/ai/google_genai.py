@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import copy
 import functools
-import sys
-import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -426,32 +424,35 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
     target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
 
 
-# Errors of a request that was sent: the SDK's API error, or its HTTP client's (httpx, httpx2, aiohttp).
-_REQUEST_ERRORS = (
-    ("google.genai.errors", "APIError"),
-    ("httpx", "HTTPError"),
-    ("httpx2", "HTTPError"),
-    ("aiohttp", "ClientError"),
-)
-# Where each HTTP client sends a request and reads its status; a body read fails outside them.
-_SEND_FRAMES = {("httpx._client", "send"), ("httpx2._client", "send"), ("aiohttp.client", "_request")}
+_REQUEST_HOOK = "google_genai_request"  # call details key: the reading stream's callback per request started
 
 
-def _from_request(exc: BaseException | None) -> bool:
-    """Whether ``exc`` came from sending a request, not from reading a response or the SDK's own work."""
-    classes = tuple(
-        cls
-        for module, name in _REQUEST_ERRORS
-        if isinstance(cls := getattr(sys.modules.get(module), name, None), type)
-    )
-    if exc is None or not isinstance(exc, classes):
-        return False
-    if type(exc).__module__.startswith("google.genai"):
-        return True  # the API answered with an error
-    return any(
-        (frame.f_globals.get("__name__"), frame.f_code.co_name) in _SEND_FRAMES
-        for frame, _ in traceback.walk_tb(exc.__traceback__)
-    )
+def _track_requests() -> None:
+    """Tell a tracked stream when google-genai starts another streamed request while it reads."""
+    from google.genai._api_client import BaseApiClient
+
+    sync, asynchronous = BaseApiClient.request_streamed, BaseApiClient.async_request_streamed
+    if getattr(sync, "_rudderstack", False):
+        return
+
+    def started() -> None:
+        hook = (_call_details.get() or {}).get(_REQUEST_HOOK)
+        if hook is not None:
+            safe_call(hook)
+
+    @functools.wraps(sync)
+    def request_streamed(self: Any, *args: Any, **kwargs: Any) -> Any:
+        started()
+        return sync(self, *args, **kwargs)
+
+    @functools.wraps(asynchronous)
+    async def async_request_streamed(self: Any, *args: Any, **kwargs: Any) -> Any:
+        started()
+        return await asynchronous(self, *args, **kwargs)
+
+    request_streamed._rudderstack = True  # type: ignore[attr-defined]
+    cast(Any, BaseApiClient).request_streamed = request_streamed
+    cast(Any, BaseApiClient).async_request_streamed = async_request_streamed
 
 
 class _GoogleStreamObserver(BaseStreamObserver):
@@ -467,9 +468,14 @@ class _GoogleStreamObserver(BaseStreamObserver):
         self._current: _Usage | None = None
         self._request_finished = False
         self._request_called_tool = False
+        self._next_request_started = False
         self.afc_enabled = True
         self._open: int | None = None  # the tool call whose arguments are still streaming
         self._history_turns: list[tuple[Any, Any]] = []
+        self.details[_REQUEST_HOOK] = self._request_started
+
+    def _request_started(self) -> None:
+        self._next_request_started = self._request_finished
 
     def on_chunk(self, chunk: Any) -> bool:
         parts = _response_parts(chunk)
@@ -503,6 +509,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
         if reason:
             self.finish_reason = reason
             self._request_finished = True
+            self._next_request_started = False
         turns = _afc_turns(chunk)
         if len(turns) > len(self._history_turns):
             self._history_turns = turns
@@ -535,8 +542,8 @@ class _GoogleStreamObserver(BaseStreamObserver):
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
             self.usage_complete = False
-        if status == "error" and self._request_finished and self._request_called_tool and _from_request(exc):
-            self.call_count += 1  # automatic function calling's next request is the one that failed
+        if status == "error" and self._request_finished and self._next_request_started:
+            self.call_count += 1  # the next request (automatic function calling's) is the one that failed
         super().finish(status, exc)
 
     def _note_call(self, call: Any, shown: Any = None) -> None:
@@ -734,6 +741,7 @@ def wrap_google_genai[ClientT](
         provider: Provider label sent as ``provider``. Defaults to ``gcp.gemini``, or ``gcp.vertex_ai``
             for a Vertex AI client.
     """
+    safe_call(_track_requests)
     label = provider or ("gcp.vertex_ai" if getattr(client, "vertexai", False) is True else "gcp.gemini")
     generate = _interceptor(analytics, label, stream=False)
     stream = _interceptor(analytics, label, stream=True)
