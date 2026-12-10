@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
@@ -55,3 +56,49 @@ def test_walk_stops_once_the_bound_is_reached(monkeypatch: pytest.MonkeyPatch) -
     values["more"] = [values] * 300_000
     assert app_map(values) == {"refs": []}
     assert calls <= MAX_NODES + 2
+
+
+class _Lazy(Mapping[str, Any]):
+    """Reads each field when the walk advances to it; the field ``past`` raises."""
+
+    def __init__(self, keys: list[str]) -> None:
+        self._keys = keys
+        self.read: list[str] = []
+
+    def __getitem__(self, key: str) -> Any:
+        self.read.append(key)
+        if key == "past":
+            raise LookupError("read past the bound")
+        return key
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._keys)
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+
+class _Items(list[Any]):
+    """Records each element the walk advances to."""
+
+    read: list[Any]
+
+    def __iter__(self) -> Iterator[Any]:
+        for item in super().__iter__():
+            self.read.append(item)
+            yield item
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "nested"])
+def test_walk_never_reads_the_first_value_past_the_bound(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, nested: bool
+) -> None:
+    monkeypatch.setattr(_json_safe, "MAX_NODES", 2)
+    items = _Items(["a", "past"])
+    items.read = []
+    context: Mapping[str, Any] = {"items": items} if nested else _Lazy(["a", "b", "past"])
+    run = ai.start_interaction(user_id="u", context=context)
+    run.end()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    read = items.read if nested else context.read  # type: ignore[attr-defined]
+    assert "past" not in read

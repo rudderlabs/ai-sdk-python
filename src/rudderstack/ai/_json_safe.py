@@ -41,39 +41,43 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int]) -> Any:
         return _CUT
     path.add(id(value))
     try:
+        # The budget is checked before the iterator advances, so no value past the bound is read; the
+        # rest, if any, is left out unread.
         if isinstance(value, dict):
             out = {}
-            changed = False
-            for key, item in value.items():
-                if not left[0]:
-                    changed = True  # the rest is left out
-                    break
-                # Counted and kept without a call: a built-in scalar is never on the path.
+            changed = not left[0]
+            if left[0]:
+                for key, item in value.items():
+                    # Counted and kept without a call: a built-in scalar is never on the path.
+                    t = type(item)
+                    if t is str or t is int or t is float or t is bool or t is _NONE:
+                        left[0] -= 1
+                        out[key] = item
+                    else:
+                        copied = _bounded(item, path, depth + 1, left)
+                        changed |= copied is not item
+                        if copied is not _CUT:
+                            out[key] = copied
+                    if not left[0]:
+                        changed = True
+                        break
+            return out if changed else value
+        items = []
+        changed = not left[0]
+        if left[0]:
+            for item in value:
                 t = type(item)
                 if t is str or t is int or t is float or t is bool or t is _NONE:
                     left[0] -= 1
-                    out[key] = item
-                    continue
-                copied = _bounded(item, path, depth + 1, left)
-                changed |= copied is not item
-                if copied is not _CUT:
-                    out[key] = copied
-            return out if changed else value
-        items = []
-        changed = False
-        for item in value:
-            if not left[0]:
-                changed = True
-                break
-            t = type(item)
-            if t is str or t is int or t is float or t is bool or t is _NONE:
-                left[0] -= 1
-                items.append(item)
-                continue
-            copied = _bounded(item, path, depth + 1, left)
-            changed |= copied is not item
-            if copied is not _CUT:
-                items.append(copied)
+                    items.append(item)
+                else:
+                    copied = _bounded(item, path, depth + 1, left)
+                    changed |= copied is not item
+                    if copied is not _CUT:
+                        items.append(copied)
+                if not left[0]:
+                    changed = True
+                    break
         if not changed:
             return value
         return tuple(items) if isinstance(value, tuple) else items
@@ -94,16 +98,16 @@ def app_map(fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None 
     left = [MAX_NODES]
     out = {}
     for key, value in fields.items():
-        if not left[0]:
-            break
         t = type(value)
         if t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
             out[key] = value
-            continue
-        copied = _bounded(value, path, 1, left)
-        if copied is not _CUT:
-            out[key] = copied
+        else:
+            copied = _bounded(value, path, 1, left)
+            if copied is not _CUT:
+                out[key] = copied
+        if not left[0]:  # checked before the next read, so no value past the bound is read
+            break
     return out
 
 
