@@ -8,7 +8,7 @@ same level, so the event sent is unchanged and only the log line goes.
 from __future__ import annotations
 
 import numbers
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -90,20 +90,35 @@ def _bounded(value: Any, path: set[int], depth: int, left: list[int], span: bool
 
 
 def app_map(
-    fields: Mapping[str, Any] | None, *, root: Mapping[str, Any] | None = None, span: bool = False
+    fields: Mapping[str, Any] | None,
+    *,
+    span: bool = False,
+    skip: Callable[[Any], bool] | None = None,
+    seen: set[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy app containers without cycles, excess depth or values past :data:`MAX_NODES` reached.
 
-    Rooted at the original map before filtering. With ``span``, a map that loses its media marker to the
-    walk loses its payload too: span capture strips media by the marker.
+    Keys ``skip`` matches are left out without reading their values. Every key, past the bound too, goes
+    into ``seen``, in the same pass. With ``span``, a map that loses its media marker to the walk loses its
+    payload too: span capture strips media by the marker.
     """
     if fields is None:
         return {}
-    path = {id(fields if root is None else root)}
+    path = {id(fields)}
     left = [MAX_NODES]
-    out = {}
-    cut = False
-    for key, value in fields.items():
+    out: dict[str, Any] = {}
+    lost = False
+    # A dict yields its values with its keys, running no app code; an app Mapping's are read once kept.
+    plain = isinstance(fields, dict)
+    entries: Iterator[Any] = iter(fields.items() if plain else fields)
+    for entry in entries:
+        key, value = entry if plain else (entry, None)
+        if seen is not None:
+            seen.add(key)
+        if skip is not None and skip(key):
+            continue
+        if not plain:
+            value = fields[key]
         t = type(value)
         if t is str or t is int or t is float or t is bool or t is _NONE:
             left[0] -= 1
@@ -111,17 +126,19 @@ def app_map(
         else:
             copied = _bounded(value, path, 1, left, span)
             if copied is _CUT:
-                cut = True
+                lost = lost or key in _MEDIA_KEYS  # a ``type`` marker is a string, never cut
             else:
                 out[key] = copied
         if not left[0]:  # checked before the next read, so no value past the bound is read
-            cut = True
+            lost = lost or _lost_marker(fields, out)
+            if seen is not None:
+                seen.update(k for k, _ in entries) if plain else seen.update(entries)
             break
-    return _without_payload(out) if span and cut and _lost_marker(fields, out) else out
+    return _without_payload(out) if span and lost else out
 
 
 def _lost_marker(value: Mapping[str, Any], out: dict[str, Any]) -> bool:
-    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out.
+    """Whether ``value`` has a media marker (as span capture reads it) that ``out`` left out, unread or cut.
 
     Looked up with ``dict``'s own methods, so no app code runs for entries past the bound.
     """

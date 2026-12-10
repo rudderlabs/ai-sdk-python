@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import UserDict
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -67,6 +68,8 @@ class _Lazy(Mapping[str, Any]):
         self.read: list[str] = []
 
     def __getitem__(self, key: str) -> Any:
+        if key not in self._keys:
+            raise KeyError(key)
         self.read.append(key)
         if key == "past":
             raise LookupError("read past the bound")
@@ -103,6 +106,42 @@ def test_walk_never_reads_the_first_value_past_the_bound(
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
     read = items.read if nested else context.read  # type: ignore[attr-defined]
     assert "past" not in read
+
+
+@pytest.mark.parametrize("path", ["resumed", "pause", "end_extra_properties", "action_details"])
+def test_no_copy_reads_a_value_past_the_bound(
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    monkeypatch.setattr(_json_safe, "MAX_NODES", 2)
+    lazy = _Lazy(["a", "b", "past"])
+    if path == "resumed":
+        snapshot = json.loads(json.dumps(ai.start_interaction(user_id="u", context={"s": 1}).pause()))
+        ai.start_interaction(resume=snapshot, context=lazy).end()
+        assert analytics.names()[-1] == "ai_response_received"
+    elif path == "pause":
+        assert ai.start_interaction(user_id="u", context=lazy).pause()["context"] == {"a": "a", "b": "b"}
+    elif path == "end_extra_properties":
+        ai.start_interaction(user_id="u").end(extra_properties=lazy)
+        assert analytics.names()[-1] == "ai_response_received"
+    else:
+        ai.track_action(
+            "feedback_given", interaction_id="i", conversation_id="c", user_id="u", action_details=lazy
+        )
+        assert analytics.names() == ["ai_user_action"]
+    assert "past" not in lazy.read
+
+
+def test_span_keeps_ordinary_fields_of_a_fully_walked_app_mapping(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    context: UserDict[str, Any] = UserDict({"data": "ORDINARY"})
+    context["self"] = context
+    run = ai.start_interaction(user_id="u", context=context, cookies={"rl_session": '{"id":1760342400123}'})
+    with run.activate(), ai.span(name="s", operation="execute_tool"):
+        pass
+    run.end()
+    spans = [e for e in analytics.events if e["event"] == "ai_otel_span"]
+    assert len(spans) == 1
+    assert spans[0]["context"]["data"] == "ORDINARY"
 
 
 def _media_past_the_bound(payload: Any, marker: dict[str, Any]) -> dict[str, Any]:
