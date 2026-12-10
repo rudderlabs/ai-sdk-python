@@ -699,32 +699,27 @@ def without_query(url: str) -> str:
     return _URL_CUT.split(url, maxsplit=1)[0]
 
 
-def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) -> str:
+def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) -> str | None:
     """A masked URI without its query string and fragment.
 
-    When masking the URI's part before the first ``?`` or ``#`` alone gives what the masked URI starts
-    with, that part is sent. Otherwise a masked value spans the cut: the URI is sent up to where the
-    two differ, then ``[secret]``. Neither the query nor anything masking hid is sent.
+    The URI's part before the first ``?`` or ``#``, masked, when that is what the masked URI has before
+    its first ``?`` or ``#``. Otherwise a masked value runs past the cut and the URI is sent as
+    ``[secret]``. ``None`` when masking withholds the part.
     """
     at = _URL_CUT.search(raw)
     if at is None:
         return masked
-    head = raw[: at.start()]
-    head = (mask(head) if mask is not None else head) or ""
-    cut = without_query(masked)
-    if cut.startswith(head):
-        return head
-    n = 0
-    while n < len(head) and n < len(cut) and head[n] == cut[n]:
-        n += 1
-    return cut[:n] + "[secret]"
+    head = mask(raw[: at.start()]) if mask is not None else raw[: at.start()]
+    if head is None:
+        return None
+    return head if head == without_query(masked) else "[secret]"
 
 
 def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None] | None) -> Any:
     """Masked messages with each ``uri`` part's URL cut at its query string and fragment.
 
     ``raw`` is the same messages before masking: it says which parts are ``uri`` parts (a redact hook
-    can change ``type``).
+    can change ``type``). ``None`` when masking withholds a cut URL, as for any withheld string.
     """
     if not isinstance(raw, list) or not isinstance(masked, list):
         return masked
@@ -746,7 +741,10 @@ def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None]
                 and rp.get("type") == "uri"
                 and isinstance(rp.get("uri"), str)
             ):
-                p = {**p, "uri": _cut_uri(rp["uri"], p["uri"], mask)}
+                uri = _cut_uri(rp["uri"], p["uri"], mask)
+                if uri is None:
+                    return None
+                p = {**p, "uri": uri}
             parts.append(p)
         out.append({**m, "parts": parts})
     return out
@@ -944,7 +942,9 @@ def capture_call_content(
             capped = _cap_strings(strip(messages), hit)
             masked = mask_value(capped, mask)
             if masked is not None:
-                content["input_messages"] = without_uri_queries(capped, masked, mask)
+                masked = without_uri_queries(capped, masked, mask)
+            if masked is not None:
+                content["input_messages"] = masked
                 if hit[0]:
                     content["input_truncated"] = True
     except Exception:

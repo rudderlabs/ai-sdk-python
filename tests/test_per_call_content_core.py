@@ -383,14 +383,14 @@ S3 = (
     "&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"
 )
 SAS = "https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2"
-# Masked values that span the `?`: still masked, and nothing after the `?` is sent.
+# A masked value runs past the `?`: the URI is masked whole.
 SPANNING = [
     "https://u:pa?ss@h/a.png",
     "https://example.com/password=abc?x",
     "https://example.com/password=abc?x=1&sig=SECRETSIG",
     "https://example.com/password=abcd?x&sig=SECRETSIG",
 ]
-SPANNING_SENT = ["https://u:[secret]", *["https://example.com/password=[secret]"] * 3]
+SPANNING_SENT = ["[secret]"] * len(SPANNING)
 
 
 def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
@@ -440,6 +440,31 @@ def test_redact_hook_changing_the_part_type_does_not_stop_the_cut(analytics: Any
             "parts": [{"type": "link", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"}],
         }
     ]
+
+
+def test_uri_masked_whole_when_hook_token_matches_raw_text_before_the_query(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: t.replace("[secret]", "MASKED"))
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": "https://u:MASK?tail@h/a.png"}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {"role": "user", "parts": [{"type": "uri", "modality": "image", "uri": "[secret]"}]}
+    ]
+
+
+def test_input_messages_left_out_when_hook_withholds_uri_before_query(analytics: Any) -> None:
+    def redact(text: str) -> str:
+        if text == "https://example.com/a.png":
+            raise ValueError("withheld")
+        return text
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact, on_error=lambda *_: None)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": "https://example.com/a.png?sig=SECRETSIG"}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}], output_text="kept")
+    (call,) = llm_events(analytics)
+    assert "input_messages" not in call
+    assert call["output_text"] == "kept"
 
 
 def test_sdk_spans_cut_uris_after_masking(analytics: Any) -> None:
