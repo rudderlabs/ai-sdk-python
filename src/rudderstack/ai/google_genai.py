@@ -434,16 +434,21 @@ class _Sent:
     """The requests google-genai sent for one call; automatic function calling sends one per round."""
 
     count: int = 0
-    first: int | None = None  # contents in the first request
-    last: Any = None  # the first request's last content: the call's later requests repeat it in place
+    path: str | None = None  # the first request's model and method: the call's later rounds reuse both
+    first: int = 0  # contents in the first request
+    last: Any = None  # the first request's last content: later rounds repeat it in place, then add their own
     calls: list[Any] = field(default_factory=list)  # function calls the latest request sent back
 
-    def sending(self, request_dict: Any) -> None:
+    def sending(self, path: str, request_dict: Any) -> None:
         contents = list(get(request_dict, "contents") or [])
-        if self.first is None:
-            self.first, self.last = len(contents), contents[-1] if contents else None
-        elif len(contents) < self.first or (self.first and contents[self.first - 1] != self.last):
-            return  # another call's request, such as one a tool made with an unwrapped client
+        if self.path is None:
+            self.path, self.first, self.last = path, len(contents), contents[-1] if contents else None
+        elif (
+            path != self.path
+            or len(contents) <= self.first
+            or (self.first and contents[self.first - 1] != self.last)
+        ):
+            return  # not one of the call's rounds, such as a request a tool made with an unwrapped client
         else:
             self.calls = [
                 call
@@ -461,8 +466,9 @@ def _track_requests() -> None:
     def sending(path: Any, request_dict: Any) -> None:
         sent = (_call_details.get() or {}).get(_SENT)
         # Only generation requests: a tool may embed, count tokens or upload files with the same client.
-        if sent is not None and str(path).split("?", 1)[0].endswith(_GENERATE):
-            sent.sending(request_dict)
+        path = str(path).split("?", 1)[0]
+        if sent is not None and path.endswith(_GENERATE):
+            sent.sending(path, request_dict)
 
     def tracked(original: Callable[..., Any]) -> Callable[..., Any]:
         if inspect.iscoroutinefunction(original):

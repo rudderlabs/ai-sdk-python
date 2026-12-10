@@ -475,7 +475,7 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
             observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
             observer.details[_SENT] = sent = _Sent()
             for contents in requests:
-                sent.sending({"contents": contents})
+                sent.sending(f"models/{MODEL}:streamGenerateContent", {"contents": contents})
             observer.on_chunk(chunk)
             observer.finish("error", genai_errors.APIError(429, {}))
     counts = [
@@ -561,14 +561,14 @@ async def test_a_dropped_connection_counts_every_request_sent(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("other", ["count_tokens", "generate_content"])
+@pytest.mark.parametrize("other", ["count_tokens", "generate_content", "another model"])
 @pytest.mark.parametrize("failure", ["429", "abort_body"])
 def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, stream, other, failure):
     route = "google.stream" if stream else "google.generate"
     usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
     failed = RATE_LIMITED if failure == "429" else {"sse": "", "abort_after": True}
     server.script(route, (as_sse if stream else as_json)(reply([weather("w1")], usage)))
-    if other == "generate_content":
+    if other != "count_tokens":
         server.script("google.generate", as_json(reply([{"text": "Sunny"}], usage)))
     server.script(route, failed)
     original = genai.Client(
@@ -577,7 +577,13 @@ def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, s
 
     def get_weather(city: str) -> dict:
         """Weather for a city."""
-        getattr(original.models, other)(model=MODEL, contents=city)  # a failure goes back to the model
+        # The outer call's own prompt. A failure goes back to the model.
+        if other == "count_tokens":
+            original.models.count_tokens(model=MODEL, contents="Hi")
+        else:
+            original.models.generate_content(
+                model=MODEL if other == "generate_content" else "gemini-2.5-pro", contents="Hi"
+            )
         return {"tempC": 20}
 
     google = wrap_google_genai(original)
@@ -597,7 +603,7 @@ def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, s
     ]
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
-    assert [b["error_count"] for b in p["usage_breakdown"]] == [1]
+    assert [(b["model"], b["call_count"], b["error_count"]) for b in p["usage_breakdown"]] == [(MODEL, 2, 1)]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
