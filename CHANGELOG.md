@@ -14,6 +14,40 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.19.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.18.0...v0.19.0) (2026-12-10)
+
+
+### Features
+
+* support anthropic 2 and google-genai 3, lower floors [SDK-7548] ([#177](https://github.com/rudderlabs/ai-sdk-python/issues/177)) ([5f22b92](https://github.com/rudderlabs/ai-sdk-python/commit/5f22b92d20611725f52e3adc502f5bce7ea4058d))
+
+
+### Bug Fixes
+
+* **capture:** trim input messages to the event size in linear time [SDK-7300] ([#175](https://github.com/rudderlabs/ai-sdk-python/issues/175)) ([b5c6425](https://github.com/rudderlabs/ai-sdk-python/commit/b5c6425aa56737661e5f00188fb74b807654d6d4))
+* **core:** bound and speed up the app-map walk [SDK-7326, SDK-7314] ([#176](https://github.com/rudderlabs/ai-sdk-python/issues/176)) ([3e5a62a](https://github.com/rudderlabs/ai-sdk-python/commit/3e5a62a4cd8759bfc51b8caad33dc48c37b6879a))
+* **core:** cut query strings from captured media URIs [SDK-7591] ([#183](https://github.com/rudderlabs/ai-sdk-python/issues/183)) ([117e96b](https://github.com/rudderlabs/ai-sdk-python/commit/117e96b543a2bbac1e1c36004d11961f15c55cc4))
+* **core:** record a cancelled call with only its own details [SDK-7551] ([#182](https://github.com/rudderlabs/ai-sdk-python/issues/182)) ([544c4a9](https://github.com/rudderlabs/ai-sdk-python/commit/544c4a92d5d9cdcff5586f7ede81421bcda357fe))
+* **deps:** drop chromadb and lift filelock and opentelemetry-api [SDK-7587] ([#179](https://github.com/rudderlabs/ai-sdk-python/issues/179)) ([9642a53](https://github.com/rudderlabs/ai-sdk-python/commit/9642a53f50fb7429e304dff962fb55c4ad4b0d74))
+* **examples:** require the JS key and allowlist baggage [SDK-7587] ([#181](https://github.com/rudderlabs/ai-sdk-python/issues/181)) ([7c047c6](https://github.com/rudderlabs/ai-sdk-python/commit/7c047c61077640e3398272008428b719425e2158))
+* keep reasoning tokens when the output total is unknown [SDK-7572] ([#184](https://github.com/rudderlabs/ai-sdk-python/issues/184)) ([211cd50](https://github.com/rudderlabs/ai-sdk-python/commit/211cd50dd07cfb44b7893f8e23079395ca4ba5c4))
+* keep tool-call IDs and set answer TTFT from record_call [SDK-7547] ([#173](https://github.com/rudderlabs/ai-sdk-python/issues/173)) ([3897554](https://github.com/rudderlabs/ai-sdk-python/commit/3897554ab1ce7fde5521035690e0fe4ddd398a91))
+* **langchain:** start interactions outside the handler lock [SDK-7297] ([#174](https://github.com/rudderlabs/ai-sdk-python/issues/174)) ([31ce02e](https://github.com/rudderlabs/ai-sdk-python/commit/31ce02e5ef2f50c854bfdcdaa783f46437def571))
+
+
+### Miscellaneous
+
+* **deps:** bump filelock to 4.3.3 in uv.lock ([#169](https://github.com/rudderlabs/ai-sdk-python/issues/169)) ([73f7788](https://github.com/rudderlabs/ai-sdk-python/commit/73f7788dcd998c6f7de241cea539933cf049d10d))
+* **deps:** bump wcmatch to 11.2 in uv.lock ([#170](https://github.com/rudderlabs/ai-sdk-python/issues/170)) ([d3b2901](https://github.com/rudderlabs/ai-sdk-python/commit/d3b290167456edda84d104f26a711db35b38d2ba))
+* **flush:** make the exit-flush test independent of upload speed [SDK-7587] ([#185](https://github.com/rudderlabs/ai-sdk-python/issues/185)) ([c2b4c51](https://github.com/rudderlabs/ai-sdk-python/commit/c2b4c51d787c722707fea7b0d0b97b10b48d962a))
+* run every job on GitHub-hosted runners [SDK-7587] ([#178](https://github.com/rudderlabs/ai-sdk-python/issues/178)) ([c182f8d](https://github.com/rudderlabs/ai-sdk-python/commit/c182f8de50515aa7d127401e3ab75bfddd1a0599))
+* stop persisting checkout credentials in branch cleanup [SDK-7587] ([#180](https://github.com/rudderlabs/ai-sdk-python/issues/180)) ([630df59](https://github.com/rudderlabs/ai-sdk-python/commit/630df5929e96c425acd482e9dcd1bc7569bd6199))
+
+
+### Documentation
+
+* unpin install commands and install rudder-sdk-python [SDK-7546] ([#172](https://github.com/rudderlabs/ai-sdk-python/issues/172)) ([0df700c](https://github.com/rudderlabs/ai-sdk-python/commit/0df700c22a88aeb86b56b24a577388b84331b985))
+
 ## [0.18.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.17.0...v0.18.0) (2026-12-07)
 
 
