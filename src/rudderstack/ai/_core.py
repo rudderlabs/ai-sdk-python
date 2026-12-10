@@ -1312,6 +1312,17 @@ def _sets_key(context: Mapping[str, Any] | None, key: str) -> bool:
     return any(k == key for k in context)
 
 
+def _key_test(context: Mapping[str, Any] | None) -> Callable[[Any], bool]:
+    """Whether the app's map sets a key, looked up by key alone: no value is read."""
+    if context is None:
+        return lambda _: False
+    if isinstance(context, _RestoredContext):
+        return context.has_key
+    if type(context) is dict or type(context) is Walked:
+        return context.__contains__
+    return set(context).__contains__  # any other map runs app code on a membership test
+
+
 def _helper_session(ctx: AIContext, cookie: CookieIdentity) -> int | None:
     """The session a helper sends: a restored run's, else the request cookies'."""
     return ctx.session_id if ctx.session_id is not None else cookie.session_id

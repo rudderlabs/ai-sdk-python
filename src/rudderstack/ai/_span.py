@@ -293,12 +293,24 @@ def _destination(interaction: Any) -> Any:
 
 def _span_context(interaction: Any) -> Any:
     """The run's context, captured as without a cookie session; then that session, unless the app set one."""
-    from ._core import _current_context, _sets_key
+    from ._core import _sets_key
 
-    context = _capture_context(interaction, _current_context(interaction._track_context, span=True))
+    context = _captured_context(interaction, interaction._track_context)
     if interaction.session_id is None or _sets_key(interaction._track_context, "sessionId"):
         return context
     return {**(context if isinstance(context, dict) else {}), "sessionId": interaction.session_id}
+
+
+def _captured_context(interaction: Any, context: Any) -> Any:
+    """Span capture of a context; a restored run's live map as is, then the saved keys it lacks."""
+    from ._core import _key_test, _RestoredContext
+
+    if not isinstance(context, _RestoredContext):
+        return _capture_context(interaction, context)
+    live = _captured_context(interaction, context._live)
+    has = _key_test(context._live)
+    stored = _capture_context(interaction, {k: v for k, v in context._stored.items() if not has(k)})
+    return {**(live if isinstance(live, dict) else {}), **(stored or {})}
 
 
 def _can_send(handle: SpanHandle) -> bool:

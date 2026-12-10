@@ -229,22 +229,28 @@ def _span_context_of(shape: str) -> Any:
     return {"a": 1, "sessionId": "app"}
 
 
+@pytest.mark.parametrize("resumed", [False, True])
 @pytest.mark.parametrize("shape", ["nested", "at_the_limit", "root", "app_session"])
 def test_span_context_is_captured_the_same_with_or_without_a_cookie_session(
-    analytics: Any, monkeypatch: pytest.MonkeyPatch, shape: str
+    analytics: Any, monkeypatch: pytest.MonkeyPatch, shape: str, resumed: bool
 ) -> None:
     """Span capture serializes the app's own objects; a cookie session only adds ``sessionId``."""
     ai.configure(emit_spans=True)
     sent = []
     for cookies in (None, _COOKIES):
         monkeypatch.setattr(_City, "dumps", 0)
-        run = ai.start_interaction(user_id="u", context=_span_context_of(shape), cookies=cookies)
+        if resumed:  # the snapshot saves one context key and, with the cookie, its session
+            paused = ai.start_interaction(user_id="u", context={"s": 1}, cookies=cookies).pause()
+            run = ai.start_interaction(resume=json.loads(json.dumps(paused)), context=_span_context_of(shape))
+        else:
+            run = ai.start_interaction(user_id="u", context=_span_context_of(shape), cookies=cookies)
         with run.activate(), ai.span(name="s", operation="execute_tool"):
             pass
         run.end()
         sent.append([e for e in analytics.events if e["event"] == "ai_otel_span"][-1]["context"])
         assert _City.dumps == (0 if shape == "app_session" else 1)
     plain, with_cookie = sent
+    assert plain.get("s") == (1 if resumed else None)
     if shape == "app_session":
         assert with_cookie == plain
         assert plain["sessionId"] == "app"
