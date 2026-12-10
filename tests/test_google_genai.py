@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import sys
 
 import pytest
 from google import genai
@@ -460,6 +461,45 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
             observer.finish("error", exc)
     counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
     assert counts == [1, 2]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(("drop", "sent"), [("abort", 2), ("abort_after", 1)])
+async def test_a_dropped_connection_after_a_tool_call_counts_another_call_only_for_a_sent_request(
+    analytics, server, asynchronous, drop, sent
+):
+    # Real sockets: httpx or httpx2 (sync) and aiohttp (async), whichever the installed SDK uses.
+    sse = as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3}))
+    if drop == "abort":  # the follow-up request gets no answer; aiohttp retries it once on a new connection
+        server.script("google.stream", sse, {"abort": True}, {"abort": True})
+    else:  # the response that called the tool is cut off
+        server.script("google.stream", {**sse, "abort_after": True})
+    google = wrap_google_genai(client(server))
+    config = types.GenerateContentConfig(tools=[get_weather])
+    chunks = []
+
+    async def read():
+        if asynchronous:
+            stream = await google.aio.models.generate_content_stream(
+                model=MODEL, contents="Hi", config=config
+            )
+            async for chunk in stream:
+                chunks.append(chunk)
+        else:
+            chunks.extend(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
+
+    from rudderstack.ai.google_genai import _REQUEST_ERRORS
+
+    # Each transport raises its own error class.
+    request_errors = tuple(getattr(sys.modules[m], name) for m, name in _REQUEST_ERRORS if m in sys.modules)
+    with ai_interaction(user_id="u"), pytest.raises(request_errors):
+        await read()
+    assert len(server.requests) == sent + (
+        drop == "abort" and asynchronous
+    )  # aiohttp sends the dropped follow-up twice
+    if any(chunk.function_calls for chunk in chunks):  # older SDKs don't stream the function-calling request
+        p = analytics.one("ai_response_received")["properties"]
+        assert (p["llm_call_count"], p["tool_call_count"]) == (sent, 1)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

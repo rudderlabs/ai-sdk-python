@@ -262,8 +262,9 @@ class MockServer:
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}``, ``{"eventstream": [{"event",
         "payload"}]}`` (AWS event-stream messages) or ``{"hang": True}`` (never answer, until :meth:`reset`
         or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
-        the events, then keeps the stream open without ending it. ``content_type`` overrides the reply's;
-        ``headers`` adds response headers.
+        the events, then keeps the stream open without ending it; ``"abort_after": True`` instead drops the
+        connection mid-stream, and ``{"abort": True}`` drops it without answering. ``content_type`` overrides
+        the reply's; ``headers`` adds response headers.
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
@@ -339,8 +340,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_open_stream(self, status: int, sse: str) -> None:
-        """Send ``sse`` as the first chunk of a stream that never ends (until reset or stop)."""
+    def _send_open_stream(self, status: int, sse: str, hang: bool = True) -> None:
+        """Send ``sse`` as the first chunk of a stream that never ends (until reset or stop), or drops."""
         data = sse.encode()
         self.send_response(status)
         self.send_header("content-type", "text/event-stream")
@@ -349,7 +350,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
         self.wfile.flush()
-        self.state.release.wait(60)
+        if hang:
+            self.state.release.wait(60)
         self.close_connection = True
 
     def _scripted(self, route: str) -> bool:
@@ -358,6 +360,9 @@ class _Handler(BaseHTTPRequestHandler):
             item = queue.popleft() if queue else None
         if item is None:
             return False
+        if item.get("abort"):
+            self.close_connection = True
+            return True
         if item.get("hang"):
             # Never answer: the client times out or aborts. Released on reset/stop.
             self.state.release.wait(60)
@@ -372,8 +377,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
-        elif "sse" in item and item.get("hang_after"):
-            self._send_open_stream(item.get("status", 200), item["sse"])
+        elif "sse" in item and (item.get("hang_after") or item.get("abort_after")):
+            self._send_open_stream(item.get("status", 200), item["sse"], hang=bool(item.get("hang_after")))
         elif "sse" in item:
             self._send(
                 item.get("status", 200),
