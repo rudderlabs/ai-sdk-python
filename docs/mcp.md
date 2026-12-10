@@ -20,7 +20,7 @@
 
 ## Setup
 
-Install the `mcp` extra (`pip install "rudderstack-ai[mcp]"`, `mcp>=1.28.0,<3`, so an app already on 1.x keeps it); the module itself imports without it. Call `wrap_mcp_server` once, before serving. It returns the same server; tools, resources and prompts stay untouched.
+Install the `mcp` extra (`pip install "rudderstack-ai[mcp]"`, `mcp>=1.30.0,<3`, so an app already on 1.x keeps it); the module itself imports without it. Call `wrap_mcp_server` once, before serving. It returns the same server; tools, resources and prompts stay untouched.
 
 ```python
 from mcp.server.mcpserver import MCPServer
@@ -62,7 +62,7 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 
 Handlers registered after wrapping are tracked too.
 
-`transport` is `stdio` without an HTTP request, `sse` for the deprecated HTTP+SSE transport (its `?session_id=` posts) and `streamable_http` otherwise. Tested on `mcp` 1.28.0, 1.30.0 and the latest 2.x.
+`transport` is `stdio` without an HTTP request, `sse` for the deprecated HTTP+SSE transport (its `?session_id=` posts) and `streamable_http` otherwise. Tested on `mcp` 1.30.0 and the latest 2.x.
 
 ## Options
 

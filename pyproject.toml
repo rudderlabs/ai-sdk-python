@@ -47,9 +47,8 @@ crewai = ["crewai>=1.15.39,<2"]
 # 3.3.0: the first release whose ToolCall carries the provider call ID, used to join native tool calls.
 dspy = ["dspy>=3.3.0,<4"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
-# earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.28.0: the tested
-# floor; on 1.27 and earlier the 1.x adapter keeps a remembered client's name past a new initialize.
-mcp = ["mcp>=1.28.0,<3"]
+# earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
+mcp = ["mcp>=1.30.0,<3"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
@@ -274,8 +273,6 @@ filterwarnings = [
     "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google.genai.*",
     # Newer LiteLLM builds pydantic models from ReadOnly TypedDicts; pydantic warns, which `error` would raise.
     "ignore:Items? .* (is|are) using the `ReadOnly` qualifier:UserWarning",
-    # FastMCP settings before mcp 1.29 leave a forward reference that current pydantic-settings warns about.
-    "ignore:Field 'lifespan' has an incomplete definition:UserWarning",
 ]
 
 [tool.coverage.run]
