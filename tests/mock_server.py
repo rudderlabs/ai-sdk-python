@@ -301,6 +301,9 @@ class MockServer:
 class _Handler(BaseHTTPRequestHandler):
     state: _State
     protocol_version = "HTTP/1.1"
+    # Headers and body go out in two writes; with Nagle on, Linux holds the body for the client's
+    # delayed ACK, about 40 ms per keep-alive request.
+    disable_nagle_algorithm = True
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
