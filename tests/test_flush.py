@@ -185,9 +185,21 @@ async def test_ashutdown_inside_an_interaction(analytics):
 
 
 EXIT_SCRIPT = """
+import time
+
 import rudderstack.ai
+import rudderstack.analytics.consumer as consumer
 from rudderstack.analytics.client import Client
 
+post = consumer.post
+
+
+def slow_post(*args, **kwargs):
+    time.sleep(0.04)  # a data plane 40 ms away: the client's own exit join leaves batches behind
+    return post(*args, **kwargs)
+
+
+consumer.post = slow_post
 client = Client("{key}", host="{host}", upload_size=10, upload_interval=0.5, max_retries=0)
 rudderstack.ai.configure(analytics=client, flush_on_exit={on})
 for _ in range(200):
