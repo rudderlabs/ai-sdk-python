@@ -443,9 +443,9 @@ def test_redact_hook_changing_the_part_type_does_not_stop_the_cut(analytics: Any
 
 
 def test_uri_masked_whole_when_hook_token_matches_raw_text_before_the_query(analytics: Any) -> None:
-    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: t.replace("[secret]", "MASKED"))
+    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: t.replace("[secret]", "abc?MASKED"))
     with ai_interaction(user_id="u") as i:
-        parts = [{"type": "uri", "modality": "image", "uri": "https://u:MASK?tail@h/a.png"}]
+        parts = [{"type": "uri", "modality": "image", "uri": "https://u:abc?tail@h/a.png"}]
         i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
     assert llm_events(analytics)[0]["input_messages"] == [
         {"role": "user", "parts": [{"type": "uri", "modality": "image", "uri": "[secret]"}]}

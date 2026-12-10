@@ -691,28 +691,22 @@ def data_uri_mime(uri: str) -> str | None:
     return (match[1] if match else "") or None
 
 
-_URL_CUT = re.compile(r"[?#]")
-
-
-def without_query(url: str) -> str:
-    """A URL without its query string and fragment, as span URLs are sent: presigned URLs hold credentials."""
-    return _URL_CUT.split(url, maxsplit=1)[0]
-
-
 def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) -> str | None:
     """A masked URI without its query string and fragment.
 
-    The URI's part before the first ``?`` or ``#``, masked, when that is what the masked URI has before
-    its first ``?`` or ``#``. Otherwise a masked value runs past the cut and the URI is sent as
-    ``[secret]``. ``None`` when masking withholds the part.
+    The URI's part before the first ``?`` or ``#``, masked on its own, when masking the rest on its own
+    as well gives the masked URI. Otherwise a masked value runs across the cut and the URI is sent as
+    ``[secret]``. ``None`` when masking withholds either part.
     """
-    at = _URL_CUT.search(raw)
+    at = re.search(r"[?#]", raw)
     if at is None:
         return masked
-    head = mask(raw[: at.start()]) if mask is not None else raw[: at.start()]
-    if head is None:
+    if mask is None:
+        return raw[: at.start()]
+    head, rest = mask(raw[: at.start()]), mask(raw[at.start() :])
+    if head is None or rest is None:
         return None
-    return head if head == without_query(masked) else "[secret]"
+    return head if head + rest == masked else "[secret]"
 
 
 def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None] | None) -> Any:
