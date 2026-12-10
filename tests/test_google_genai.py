@@ -1,5 +1,6 @@
 """The real google-genai client against the local mock API's scripted replies."""
 
+import functools
 import itertools
 import json
 import sys
@@ -475,7 +476,7 @@ def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytic
             observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
             observer.details[_SENT] = sent = _Sent()
             for contents in requests:
-                sent.sending(f"models/{MODEL}:streamGenerateContent", {"contents": contents})
+                sent.sending({"contents": contents})
             observer.on_chunk(chunk)
             observer.finish("error", genai_errors.APIError(429, {}))
     counts = [
@@ -560,10 +561,15 @@ async def test_a_dropped_connection_counts_every_request_sent(
         assert (p["llm_call_count"], p["tool_call_count"]) == (sent, sent - 1)
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("other", ["count_tokens", "generate_content", "another model"])
+@pytest.mark.parametrize(
+    "other", ["count_tokens", "same model", "same model, longer prompt", "another model"]
+)
 @pytest.mark.parametrize("failure", ["429", "abort_body"])
-def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, stream, other, failure):
+async def test_a_tool_s_own_google_requests_do_not_count_as_calls(
+    analytics, server, asynchronous, stream, other, failure
+):
     route = "google.stream" if stream else "google.generate"
     usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
     failed = RATE_LIMITED if failure == "429" else {"sse": "", "abort_after": True}
@@ -574,36 +580,85 @@ def test_a_tool_s_own_google_requests_do_not_count_as_calls(analytics, server, s
     original = genai.Client(
         api_key="test-key", http_options={"base_url": server.url, "retry_options": {"attempts": 1}}
     )
+    # The tool forwards the outer call's prompt through the unwrapped client.
+    prompt: object = "Hi"
+    if other == "same model, longer prompt":
+        prompt = [types.Content(role="user", parts=[types.Part(text="Hi")])] * 2
+    if other == "count_tokens":
+        request = functools.partial(original.models.count_tokens, model=MODEL, contents=prompt)
+    else:
+        model = "gemini-2.5-pro" if other == "another model" else MODEL
+        request = functools.partial(original.models.generate_content, model=model, contents=prompt)
 
     def get_weather(city: str) -> dict:
         """Weather for a city."""
-        # The outer call's own prompt. A failure goes back to the model.
-        if other == "count_tokens":
-            original.models.count_tokens(model=MODEL, contents="Hi")
-        else:
-            original.models.generate_content(
-                model=MODEL if other == "generate_content" else "gemini-2.5-pro", contents="Hi"
-            )
+        request()  # a failure goes back to the model
+        return {"tempC": 20}
+
+    async def get_weather_async(city: str) -> dict:
+        """Weather for a city."""
+        await getattr(original.aio.models, request.func.__name__)(**request.keywords)
         return {"tempC": 20}
 
     google = wrap_google_genai(original)
-    config = types.GenerateContentConfig(tools=[get_weather])
+    target = google.aio if asynchronous else google
+    tool = get_weather_async if asynchronous else get_weather
+    tool.__name__ = "get_weather"
+    config = types.GenerateContentConfig(tools=[tool])
 
-    def call():
+    async def call():
         if stream:
-            return list(google.models.generate_content_stream(model=MODEL, contents="Hi", config=config))
-        return google.models.generate_content(model=MODEL, contents="Hi", config=config)
+            result = target.models.generate_content_stream(model=MODEL, contents="Hi", config=config)
+            if asynchronous:
+                async for _ in await result:
+                    pass
+            else:
+                list(result)
+        else:
+            result = target.models.generate_content(model=MODEL, contents="Hi", config=config)
+            if asynchronous:
+                await result
 
     with ai_interaction(user_id="u"), pytest.raises(request_errors()):
-        call()
-    assert [r["_path"].rsplit(":", 1)[-1].split("?")[0] for r in server.requests] == [
-        "streamGenerateContent" if stream else "generateContent",
-        "countTokens" if other == "count_tokens" else "generateContent",
-        "streamGenerateContent" if stream else "generateContent",
+        await call()
+    assert [r["_path"].rsplit("/", 1)[-1].split("?")[0] for r in server.requests] == [
+        f"{MODEL}:{'streamGenerateContent' if stream else 'generateContent'}",
+        "gemini-2.5-pro:generateContent"
+        if other == "another model"
+        else f"{MODEL}:{'countTokens' if other == 'count_tokens' else 'generateContent'}",
+        f"{MODEL}:{'streamGenerateContent' if stream else 'generateContent'}",
     ]
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
     assert [(b["model"], b["call_count"], b["error_count"]) for b in p["usage_breakdown"]] == [(MODEL, 2, 1)]
+
+
+def test_a_tool_s_wrapped_call_counts_its_own_requests(analytics, server):
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 3}
+    # The outer call's first round, the tool's call (a round, then a 429), the outer call's last round.
+    server.script("google.generate", as_json(reply([weather("w1")], usage)))
+    asks_time = {"functionCall": {"name": "time", "args": {"city": "Paris"}, "id": "t1"}}
+    server.script("google.generate", as_json(reply([asks_time], usage)), RATE_LIMITED)
+    server.script("google.generate", as_json(reply([{"text": "Sunny"}], usage)))
+    google = wrap_google_genai(client(server))
+
+    def get_weather(city: str) -> dict:
+        """Weather for a city."""
+        google.models.generate_content(
+            model=MODEL, contents="Hi", config=types.GenerateContentConfig(tools=[time])
+        )
+        return {"tempC": 20}
+
+    def time(city: str) -> dict:
+        """Time in a city."""
+        return {"time": "noon"}
+
+    config = types.GenerateContentConfig(tools=[get_weather])
+    with ai_interaction(user_id="u"):
+        google.models.generate_content(model=MODEL, contents="Hi", config=config)
+    assert len(server.requests) == 4
+    p = analytics.one("ai_response_received")["properties"]
+    assert [(b["model"], b["call_count"], b["error_count"]) for b in p["usage_breakdown"]] == [(MODEL, 4, 1)]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

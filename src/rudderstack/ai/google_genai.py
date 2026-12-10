@@ -11,6 +11,7 @@ import copy
 import functools
 import inspect
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -434,21 +435,13 @@ class _Sent:
     """The requests google-genai sent for one call; automatic function calling sends one per round."""
 
     count: int = 0
-    path: str | None = None  # the first request's model and method: the call's later rounds reuse both
-    first: int = 0  # contents in the first request
-    last: Any = None  # the first request's last content: later rounds repeat it in place, then add their own
+    first: int | None = None  # contents in the first request
     calls: list[Any] = field(default_factory=list)  # function calls the latest request sent back
 
-    def sending(self, path: str, request_dict: Any) -> None:
+    def sending(self, request_dict: Any) -> None:
         contents = list(get(request_dict, "contents") or [])
-        if self.path is None:
-            self.path, self.first, self.last = path, len(contents), contents[-1] if contents else None
-        elif (
-            path != self.path
-            or len(contents) <= self.first
-            or (self.first and contents[self.first - 1] != self.last)
-        ):
-            return  # not one of the call's rounds, such as a request a tool made with an unwrapped client
+        if self.first is None:
+            self.first = len(contents)
         else:
             self.calls = [
                 call
@@ -459,16 +452,23 @@ class _Sent:
         self.count += 1
 
 
+# The call whose automatic function calling tools are running: their requests aren't its rounds.
+_running_tools: ContextVar[_Sent | None] = ContextVar("rudderstack_google_genai_running_tools", default=None)
+
+
 def _track_requests() -> None:
     """Note each request google-genai sends during a tracked call (patched once per process)."""
+    from google.genai import _extra_utils
     from google.genai._api_client import BaseApiClient
 
     def sending(path: Any, request_dict: Any) -> None:
         sent = (_call_details.get() or {}).get(_SENT)
-        # Only generation requests: a tool may embed, count tokens or upload files with the same client.
-        path = str(path).split("?", 1)[0]
-        if sent is not None and path.endswith(_GENERATE):
-            sent.sending(path, request_dict)
+        if (
+            sent is not None
+            and sent is not _running_tools.get()
+            and str(path).split("?", 1)[0].endswith(_GENERATE)
+        ):
+            sent.sending(request_dict)
 
     def tracked(original: Callable[..., Any]) -> Callable[..., Any]:
         if inspect.iscoroutinefunction(original):
@@ -491,10 +491,39 @@ def _track_requests() -> None:
         send._rudderstack = True
         return cast(Callable[..., Any], send)
 
-    for name in ("request", "request_streamed", "async_request", "async_request_streamed"):
-        original = getattr(BaseApiClient, name)
-        if not getattr(original, "_rudderstack", False):
-            setattr(BaseApiClient, name, tracked(original))
+    def tools(original: Callable[..., Any]) -> Callable[..., Any]:
+        if inspect.iscoroutinefunction(original):
+
+            @functools.wraps(original)
+            async def run_async(*a: Any, **k: Any) -> Any:
+                token = _running_tools.set((_call_details.get() or {}).get(_SENT))
+                try:
+                    return await original(*a, **k)
+                finally:
+                    _running_tools.reset(token)
+
+            run: Any = run_async
+        else:
+
+            @functools.wraps(original)
+            def run(*a: Any, **k: Any) -> Any:
+                token = _running_tools.set((_call_details.get() or {}).get(_SENT))
+                try:
+                    return original(*a, **k)
+                finally:
+                    _running_tools.reset(token)
+
+        run._rudderstack = True
+        return cast(Callable[..., Any], run)
+
+    for owner, names, wrap in (
+        (BaseApiClient, ("request", "request_streamed", "async_request", "async_request_streamed"), tracked),
+        (_extra_utils, ("get_function_response_parts", "get_function_response_parts_async"), tools),
+    ):
+        for name in names:
+            original = getattr(owner, name)
+            if not getattr(original, "_rudderstack", False):
+                setattr(owner, name, wrap(original))
 
 
 def _failed_calls(interaction: Interaction, details: dict[str, Any]) -> int:
