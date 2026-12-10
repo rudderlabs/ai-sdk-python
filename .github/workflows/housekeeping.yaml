@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   prs:
     name: Clean up stale PRs
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       issues: write
@@ -36,7 +36,7 @@ jobs:
 
   branches:
     name: Clean up stale branches
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write

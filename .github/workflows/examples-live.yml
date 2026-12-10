@@ -15,13 +15,13 @@ permissions: {}
 
 env:
   UV_VERSION: '0.12.24'
-  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  # uv-managed CPython (latest patch), not the runner image's system Python.
   UV_PYTHON_PREFERENCE: only-managed
 
 jobs:
   live:
     name: Examples against live APIs
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: live-examples
     permissions:

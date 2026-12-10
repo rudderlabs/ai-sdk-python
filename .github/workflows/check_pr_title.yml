@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check_pr_title:
     name: Check PR title
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     # v2 reads the title from the event payload, so the job needs no token.
     permissions: {}

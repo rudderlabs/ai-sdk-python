@@ -24,7 +24,7 @@ The overhead is the median (p50) of the same call with and without the SDK. "CI"
 | `emit_spans`, added per streamed chunk | ≤ +7 µs | +2.8 µs | +2.2 µs |
 | `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | ≤ 3 ms | 1.3 ms¹ | 551 µs |
 
-¹ Measured on the `arc-amd64` runner (AMD EPYC 7R13) that the benchmark workflow now uses.
+¹ Measured on a self-hosted `arc-amd64` runner (AMD EPYC 7R13).
 
 Masking captured text is the slowest step.
 
