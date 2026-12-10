@@ -625,41 +625,47 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             ):
                 self._remember_closed_locked(run_id)  # nowhere to count it; its own children are late too
                 return None
-            owner = active or lineage
-            if owner is not None:
-                info = _RunInfo(owner, owned=False)
-            else:
-                ids = _identity(metadata)
-                interaction = start_interaction(
-                    emit_prompt=self.emit_prompt and not _is_resume(inputs),
-                    trigger=self.trigger,
-                    integration=INTEGRATION,
-                    user_id=ids.get("user_id"),
-                    anonymous_id=ids.get("anonymous_id"),
-                    conversation_id=ids.get("conversation_id"),
-                    interaction_id=ids.get("interaction_id"),
-                    feature=ids.get("feature"),
-                    intent=ids.get("intent"),
-                    trace_id=ids.get("trace_id"),
-                    classify=False,  # opened by the integration, not the app: not classified by default
-                )
-                info = _RunInfo(interaction, owned=True)
-                # A model run inside a run the handler never saw (LangGraph still tags its node).
-                if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
-                    _warn_detached()
-            # As for a root run: the handler's client (unless the interaction has one) and integration tag.
-            info.interaction.note_integration(INTEGRATION)
-            info.interaction.adopt_analytics(self.analytics)
-            info.agent_name = (
-                _agent_name(metadata, tags)
-                or (parent.agent_name if parent else finished.agent_name if finished else None)
-                or self.agent_name
-                or (str(run_name) if run_name else None)
+        # Unlocked: starting an interaction can end others (TTL, max_open_interactions), whose open model
+        # calls take the lock to detach; it, str() of metadata and run names, and hooks run user code.
+        owner = active or lineage
+        if owner is not None:
+            info = _RunInfo(owner, owned=False)
+        else:
+            ids = _identity(metadata)
+            interaction = start_interaction(
+                emit_prompt=self.emit_prompt and not _is_resume(inputs),
+                trigger=self.trigger,
+                integration=INTEGRATION,
+                user_id=ids.get("user_id"),
+                anonymous_id=ids.get("anonymous_id"),
+                conversation_id=ids.get("conversation_id"),
+                interaction_id=ids.get("interaction_id"),
+                feature=ids.get("feature"),
+                intent=ids.get("intent"),
+                trace_id=ids.get("trace_id"),
+                classify=False,  # opened by the integration, not the app: not classified by default
             )
-            if parent is not None:
-                info.parent_tool = parent.tool_name or parent.parent_tool
-            elif finished is not None:
-                info.parent_tool = finished.parent_tool
+            info = _RunInfo(interaction, owned=True)
+            # A model run inside a run the handler never saw (LangGraph still tags its node).
+            if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
+                _warn_detached()
+        # As for a root run: the handler's client (unless the interaction has one) and integration tag.
+        info.interaction.note_integration(INTEGRATION)
+        info.interaction.adopt_analytics(self.analytics)
+        info.agent_name = (
+            _agent_name(metadata, tags)
+            or (parent.agent_name if parent else finished.agent_name if finished else None)
+            or self.agent_name
+            or (str(run_name) if run_name else None)
+        )
+        if parent is not None:
+            info.parent_tool = parent.tool_name or parent.parent_tool
+        elif finished is not None:
+            info.parent_tool = finished.parent_tool
+        with self._lock:
+            if info.interaction.ended:  # ended meanwhile: as above, nowhere to count it
+                self._remember_closed_locked(run_id)
+                return None
             evicted = self._runs.set_silent(run_id, info)
         # Unlocked: its on_error hook may end an interaction, whose open calls take the lock to detach.
         self._runs.report_eviction(evicted)

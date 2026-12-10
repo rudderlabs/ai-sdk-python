@@ -29,3 +29,7 @@ runs:
       run: |
         ollama pull qwen3:1.7b
         ollama pull nomic-embed-text
+        # Ollama starts a thread per physical core of the node, which runner pods share uncapped: once
+        # neighbours load it, the threads stall on each other and one reply takes minutes. Two stay fast.
+        printf 'FROM qwen3:1.7b\nPARAMETER num_thread 2\n' > /tmp/Modelfile
+        ollama create qwen3:1.7b -f /tmp/Modelfile
