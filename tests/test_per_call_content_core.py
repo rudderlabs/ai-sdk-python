@@ -6,6 +6,7 @@ import copy
 import json
 import time
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -375,6 +376,152 @@ def test_data_uris_never_reach_the_event(analytics: Any) -> None:
 )
 def test_uri_part_turns_a_data_uri_into_a_blob(uri: str, expected: list[dict[str, Any]]) -> None:
     assert uri_part("image", uri) == expected
+
+
+S3 = (
+    "https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+    "&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"
+)
+SAS = "https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2"
+# A masked value runs past the `?`: the URI is masked whole.
+SPANNING = [
+    "https://u:pa?ss@h/a.png",
+    "https://example.com/password=abc?x",
+    "https://example.com/password=abc?x=1&sig=SECRETSIG",
+    "https://example.com/password=abcd?x&sig=SECRETSIG",
+]
+SPANNING_SENT = ["[secret]"] * len(SPANNING)
+
+
+def test_uri_parts_lose_query_string_and_fragment(analytics: Any) -> None:
+    # Presigned media URLs carry credentials in the query string; the cut follows masking.
+    configure(emit_llm_calls=True, capture_content=True)
+    parts = [
+        {"type": "uri", "modality": "image", "uri": S3},
+        {"type": "uri", "modality": "document", "uri": SAS, "mime_type": "application/pdf"},
+        {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4#t=10"},
+        {"type": "uri", "modality": "image", "uri": "DATA:image/png;base64,SECRETSIG"},
+        *({"type": "uri", "modality": "image", "uri": u} for u in SPANNING),
+    ]
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    out = json.dumps(analytics.events)
+    for leaked in ("SECRET", "X-Amz", "sig="):
+        assert leaked not in out
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "uri", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"},
+                {
+                    "type": "uri",
+                    "modality": "document",
+                    "uri": "https://acct.blob.core.windows.net/c/doc.pdf",
+                    "mime_type": "application/pdf",
+                },
+                {"type": "uri", "modality": "video", "uri": "gs://b/v.mp4"},
+                {"type": "blob", "modality": "image", "mime_type": "image/png"},
+                *({"type": "uri", "modality": "image", "uri": u} for u in SPANNING_SENT),
+            ],
+        }
+    ]
+
+
+def test_redact_hook_changing_the_part_type_does_not_stop_the_cut(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: "link" if t == "uri" else t)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": S3}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    out = json.dumps(analytics.events)
+    assert "SECRET" not in out and "X-Amz" not in out
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [{"type": "link", "modality": "image", "uri": "https://bucket.s3.amazonaws.com/a.png"}],
+        }
+    ]
+
+
+def test_uri_masked_whole_when_hook_token_matches_raw_text_before_the_query(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True, redact=lambda t: t.replace("[secret]", "abc?MASKED"))
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": "https://u:abc?tail@h/a.png"}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    assert llm_events(analytics)[0]["input_messages"] == [
+        {"role": "user", "parts": [{"type": "uri", "modality": "image", "uri": "[secret]"}]}
+    ]
+
+
+def test_redact_hook_sees_no_piece_of_a_value_the_built_in_patterns_hide(analytics: Any) -> None:
+    seen: list[str] = []
+
+    def redact(text: str) -> str:
+        seen.append(text)
+        return text
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": u} for u in SPANNING]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    assert [t for t in seen if t.startswith(("https:", "?"))] == [
+        "https://u:[secret]@h/a.png",
+        "https://example.com/password=[secret]",
+        "https://example.com/password=[secret]&sig=SECRETSIG",
+        "https://example.com/password=[secret]&sig=SECRETSIG",
+    ]
+
+
+def test_input_messages_left_out_when_hook_withholds_uri_before_query(analytics: Any) -> None:
+    def redact(text: str) -> str:
+        if text == "https://example.com/a.png":
+            raise ValueError("withheld")
+        return text
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact, on_error=lambda *_: None)
+    with ai_interaction(user_id="u") as i:
+        parts = [{"type": "uri", "modality": "image", "uri": "https://example.com/a.png?sig=SECRETSIG"}]
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}], output_text="kept")
+    (call,) = llm_events(analytics)
+    assert "input_messages" not in call
+    assert call["output_text"] == "kept"
+
+
+def test_sdk_spans_cut_uris_after_masking(analytics: Any) -> None:
+    # LangChain spans carry the parts uri_part built; they are masked and cut at export.
+    from langchain_core.messages import HumanMessage
+    from langchain_core.outputs import Generation, LLMResult
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+    from test_emit_spans import attrs
+
+    configure(emit_llm_calls=True, emit_spans=True, capture_content=True)
+    h = RudderStackCallbackHandler(emit_prompt=False)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    rid = UUID(int=1)
+    blocks = [{"type": "image_url", "image_url": {"url": u}} for u in (S3, SAS, *SPANNING)]
+    with i.activate():
+        h.on_chat_model_start(
+            {},
+            [[HumanMessage(content=blocks)]],
+            run_id=rid,
+            parent_run_id=None,
+            invocation_params={"model": "m"},
+            metadata={"ls_provider": "openai"},
+        )
+        h.on_llm_end(LLMResult(generations=[[Generation(text="y")]]), run_id=rid)
+    i.end()
+    out = json.dumps(analytics.events)
+    for leaked in ("SECRET", "X-Amz", "sig="):
+        assert leaked not in out
+    uris = [
+        "https://bucket.s3.amazonaws.com/a.png",
+        "https://acct.blob.core.windows.net/c/doc.pdf",
+        *SPANNING_SENT,
+    ]
+    spans = [attrs(e) for e in analytics.events if e["event"] == "ai_otel_span"]
+    span_in = next(a["gen_ai.input.messages"] for a in spans if "gen_ai.input.messages" in a)
+    assert [p["uri"] for p in span_in[0]["parts"]] == uris
+    assert [p["uri"] for p in llm_events(analytics)[0]["input_messages"][0]["parts"]] == uris
 
 
 def test_pending_call_records_keep_call_index() -> None:

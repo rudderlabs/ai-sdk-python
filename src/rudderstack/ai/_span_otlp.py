@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._call_content import byte_free as strip_binary
+from ._call_content import without_uri_queries
 from ._capture import SpanKinds
 from ._redact import mask_value
 from ._span_content import (
@@ -139,7 +140,7 @@ def encode_span(
             )
             if content and not (kinds.tool_calls if tool_kind else kinds.messages):
                 continue
-            clean = strip_binary(value)
+            clean = raw = strip_binary(value)
             # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
             error_text = key.startswith("exception.") or (
                 key == "error.message" and is_content_attribute(key, scope_name)
@@ -154,6 +155,12 @@ def encode_span(
                     continue
             if clean is None and value is not None:
                 continue
+            if key == "gen_ai.input.messages" and not content_masked and key not in masked_content_keys:
+                # Media URLs are cut after masking, as captured call content is; content masked before
+                # export was cut then.
+                clean = without_uri_queries(raw, clean, mask)
+                if clean is None and value is not None:
+                    continue
             out.append({"key": key, "value": any_value(clean)})
         return out
 

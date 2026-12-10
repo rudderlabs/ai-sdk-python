@@ -19,7 +19,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from ._redact import MAX_CHARS, mask_value
+from ._redact import MAX_CHARS, mask_builtin, mask_value
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -691,6 +691,67 @@ def data_uri_mime(uri: str) -> str | None:
     return (match[1] if match else "") or None
 
 
+def _cut_uri(raw: str, masked: str, mask: Callable[[str], str | None] | None) -> str | None:
+    """A masked URI without its query string and fragment.
+
+    The URI's part before the first ``?`` or ``#``, masked on its own, when masking the rest on its own
+    as well gives the masked URI. Otherwise a masked value runs across the cut and the URI is sent as
+    ``[secret]``. ``None`` when masking withholds either part.
+    """
+    at = re.search(r"[?#]", raw)
+    if at is None:
+        return masked
+    if mask is None:
+        return raw[: at.start()]
+    from ._core import _config
+
+    head, rest = raw[: at.start()], raw[at.start() :]
+    # Built-in patterns first, so the redact hook never sees a piece of a value they hide whole.
+    if _config.redact is not False and (mask_builtin(head) or "") + (
+        mask_builtin(rest) or ""
+    ) != mask_builtin(raw):
+        return "[secret]"
+    masked_head, masked_rest = mask(head), mask(rest)
+    if masked_head is None or masked_rest is None:
+        return None
+    return masked_head if masked_head + masked_rest == masked else "[secret]"
+
+
+def without_uri_queries(raw: Any, masked: Any, mask: Callable[[str], str | None] | None) -> Any:
+    """Masked messages with each ``uri`` part's URL cut at its query string and fragment.
+
+    ``raw`` is the same messages before masking: it says which parts are ``uri`` parts (a redact hook
+    can change ``type``). ``None`` when masking withholds a cut URL, as for any withheld string.
+    """
+    if not isinstance(raw, list) or not isinstance(masked, list):
+        return masked
+    out = []
+    for i, m in enumerate(masked):
+        r = raw[i] if i < len(raw) else None
+        if not (isinstance(m, dict) and isinstance(m.get("parts"), list)):
+            out.append(m)
+            continue
+        raw_parts = r.get("parts") if isinstance(r, dict) else None
+        raw_parts = raw_parts if isinstance(raw_parts, list) else []
+        parts = []
+        for j, p in enumerate(m["parts"]):
+            rp = raw_parts[j] if j < len(raw_parts) else None
+            if (
+                isinstance(p, dict)
+                and isinstance(p.get("uri"), str)
+                and isinstance(rp, dict)
+                and rp.get("type") == "uri"
+                and isinstance(rp.get("uri"), str)
+            ):
+                uri = _cut_uri(rp["uri"], p["uri"], mask)
+                if uri is None:
+                    return None
+                p = {**p, "uri": uri}
+            parts.append(p)
+        out.append({**m, "parts": parts})
+    return out
+
+
 def _inline_free(part: GenAiPart) -> GenAiPart:
     """A part never carries inline bytes: ``blob`` loses its ``content``, a ``data:`` URI becomes a blob."""
     if part["type"] == "blob":
@@ -880,7 +941,10 @@ def capture_call_content(
         messages = _well_formed(plain(input_messages))
         if messages:
             hit = [False]
-            masked = mask_value(_cap_strings(strip(messages), hit), mask)
+            capped = _cap_strings(strip(messages), hit)
+            masked = mask_value(capped, mask)
+            if masked is not None:
+                masked = without_uri_queries(capped, masked, mask)
             if masked is not None:
                 content["input_messages"] = masked
                 if hit[0]:
