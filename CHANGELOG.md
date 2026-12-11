@@ -14,6 +14,15 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.19.3](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.2...v0.19.3) (2026-12-11)
+
+
+### Miscellaneous
+
+* add a CI passed summary job [SDK-7587] ([#191](https://github.com/rudderlabs/ai-sdk-python/issues/191)) ([4bddd29](https://github.com/rudderlabs/ai-sdk-python/commit/4bddd29eb96a80875e247883bf97851a9b199d51))
+* build the Slack payload with jq so the tag stays literal [SDK-7644] ([#193](https://github.com/rudderlabs/ai-sdk-python/issues/193)) ([861162a](https://github.com/rudderlabs/ai-sdk-python/commit/861162a6f2777170a5275e8a02989e3af08d9c87))
+* scope CODEOWNERS to .github [SDK-7587] ([#190](https://github.com/rudderlabs/ai-sdk-python/issues/190)) ([20bceb6](https://github.com/rudderlabs/ai-sdk-python/commit/20bceb6471e2462e3a10b848e75e0c06b7a18451))
+
 ## [0.19.2](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.1...v0.19.2) (2026-12-11)
 
 
