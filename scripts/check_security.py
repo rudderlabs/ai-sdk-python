@@ -42,10 +42,19 @@ _CHROMADB_GROUPS = [
     ["GHSA-2wm9-hf6c-p5cr", "PYSEC-2026-3813"],
     ["GHSA-xph7-9rjv-w5fr", "PYSEC-2026-3815"],
 ]
+_ORJSON = (
+    "all, dspy and langchain extras only, through dspy, langsmith and langgraph-sdk; rudderstack-ai "
+    "never imports orjson itself. orjson 3.13.0 is the latest release and these advisories list no fix. "
+    "Remove once orjson ships one and the lock moves to it."
+)
 SKIPS: list[dict[str, Any]] = [
     *(
         {"ids": ids, "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB}
         for ids in _CHROMADB_GROUPS
+    ),
+    *(
+        {"ids": [pysec], "package": "orjson", "version": "3.13.0", "fixed": [], "note": _ORJSON}
+        for pysec in ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"]
     ),
     {
         "ids": ["GHSA-v4x8-3wr5-3wq8"],

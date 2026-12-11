@@ -888,13 +888,41 @@ class _Listing:
         return at is None or _now() - at >= _LISTING_REFRESH_S
 
 
+@dataclass(frozen=True)
+class _SegmentTemplate:
+    """MCP 1.x placeholders consume nonempty path segments without backtracking."""
+
+    literals: list[str]
+
+    def match(self, uri: str) -> dict[str, str] | None:
+        first = self.literals[0]
+        if len(self.literals) == 1:
+            return {} if uri == first else None
+        last = self.literals[-1]
+        if not uri.startswith(first) or not uri.endswith(last):
+            return None
+        end = len(uri) - len(last)
+        at = len(first)
+        # As in the Node matcher, each literal takes its leftmost fit. Both
+        # searches advance monotonically; a placeholder cannot contain '/'.
+        for part in self.literals[1:-1]:
+            found = uri.find(part, at + 1, end)
+            if found < 0 or found + len(part) >= end or uri.find("/", at, found) >= 0:
+                return None
+            at = found + len(part)
+        return {} if end > at and uri.find("/", at, end) < 0 else None
+
+
 def _parse_template(template: str) -> Any:
     try:
         from mcp.shared.uri_template import UriTemplate
     except ImportError:  # mcp 1.x: FastMCP's own matching, each {name} one path segment
         pattern = re.escape(template).replace(r"\{", "(?P<").replace(r"\}", r">[^/]+)")
         try:
-            return re.compile(pattern + r"\Z")
+            # Validate the trusted template with the existing group-name rules,
+            # but never run this backtracking regex against a client URI.
+            re.compile(pattern + r"\Z")
+            return _SegmentTemplate(re.split(r"\{[^}]*\}", template))
         except re.error:
             logger.debug("rudderstack.ai: unparsable resource template %s", template, exc_info=True)
             return None
