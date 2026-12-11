@@ -17,7 +17,9 @@ def test_adversarial_resource_uri_finishes_quickly(length):
         import sys
         from time import perf_counter
         from rudderstack.ai.mcp import _Listing
-        from rudderstack.ai.mcp import _parse_template
+
+        # Each child must exercise the 1.x fallback even with MCP 2.x installed.
+        sys.modules["mcp.shared.uri_template"] = None
 
         async def fetch(method, name, key):
             if key == "resources":
@@ -48,8 +50,7 @@ def test_adversarial_resource_uri_finishes_quickly(length):
             assert perf_counter() - started < 0.2
             assert await listing.resource_name(fetch, "users://42/profile") == "users://{id}/profile"
             template = "reports://{year}{month}{day}{hour}.json"
-            expected = template if _parse_template(template) is not None else "unknown"
-            assert await listing.resource_name(fetch, "reports://2026121109.json") == expected
+            assert await listing.resource_name(fetch, "reports://2026121109.json") == template
 
         asyncio.run(check())
     """)
