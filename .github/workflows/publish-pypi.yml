@@ -128,32 +128,36 @@ jobs:
         with:
           egress-policy: audit
 
+      # jq keeps the tag literal: payload-templated would expand template text in it.
+      - name: Build Slack message
+        env:
+          CHANNEL: ${{ secrets.SLACK_RELEASE_CHANNEL_ID }}
+          RESULT: ${{ needs.publish.result == 'success' && 'New release' || 'Release failed' }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          jq -n \
+            --arg channel "$CHANNEL" \
+            --arg result "$RESULT" \
+            --arg tag "$TAG" \
+            --arg release_url "$RELEASE_URL" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            'def mrkdwn: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+            "\($result): Python AI SDK (rudderstack-ai)" as $title
+            | {
+                channel: $channel,
+                text: "\($title) \($tag)",
+                blocks: [
+                  {type: "header", text: {type: "plain_text", text: $title}},
+                  {type: "divider"},
+                  {type: "section", text: {type: "mrkdwn", text: "*Release: <\($release_url)|\($tag | mrkdwn)>*\n*PyPI: <https://pypi.org/project/rudderstack-ai/|rudderstack-ai on PyPI>*\n*Run: <\($run_url)|workflow run>*"}}
+                ]
+              }' > "$RUNNER_TEMP/slack-payload.json"
+
       - name: Send release message to Slack
         continue-on-error: true
         uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
-        env:
-          PROJECT_NAME: 'Python AI SDK (rudderstack-ai)'
-          RESULT: ${{ needs.publish.result == 'success' && 'New release' || 'Release failed' }}
         with:
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
-          payload-templated: true
-          payload: |
-            {
-              "channel": "${{ secrets.SLACK_RELEASE_CHANNEL_ID }}",
-              "text": "${{ env.RESULT }}: ${{ env.PROJECT_NAME }} ${{ github.event.release.tag_name }}",
-              "blocks": [
-                {
-                  "type": "header",
-                  "text": { "type": "plain_text", "text": "${{ env.RESULT }}: ${{ env.PROJECT_NAME }}" }
-                },
-                { "type": "divider" },
-                {
-                  "type": "section",
-                  "text": {
-                    "type": "mrkdwn",
-                    "text": "*Release: <${{ github.event.release.html_url }}|${{ github.event.release.tag_name }}>*\n*PyPI: <https://pypi.org/project/rudderstack-ai/|rudderstack-ai on PyPI>*\n*Run: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|workflow run>*"
-                  }
-                }
-              ]
-            }
+          payload-file-path: ${{ runner.temp }}/slack-payload.json
