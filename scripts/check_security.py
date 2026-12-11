@@ -43,8 +43,9 @@ _CHROMADB_GROUPS = [
     ["GHSA-xph7-9rjv-w5fr", "PYSEC-2026-3815"],
 ]
 _ORJSON = (
-    "all, dspy and langchain extras only, through dspy, langsmith and langgraph-sdk: orjson 3.13.0 is the "
-    "latest release and these advisories list no fix. Remove once orjson ships one and the lock moves to it."
+    "all, dspy and langchain extras only, through dspy, langsmith and langgraph-sdk; rudderstack-ai "
+    "never imports orjson itself. orjson 3.13.0 is the latest release and these advisories list no fix. "
+    "Remove once orjson ships one and the lock moves to it."
 )
 SKIPS: list[dict[str, Any]] = [
     *(
