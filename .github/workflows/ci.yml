@@ -662,3 +662,22 @@ jobs:
             tests/test_serializer_mcp_delivery.py \
             tests/e2e/test_examples_mcp.py::test_mcp_server_fastmcp_v1_example \
             -m 'not live' --cov=rudderstack.ai._mcp_v1 --cov-report=term -v -rs
+
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test, coverage, extras, no-otel, audit, build, examples, examples-local-models, conformance, litellm, crewai, dspy, mcp-v1]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a needed job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "A needed job ended with: $result"; exit 1 ;;
+            esac
+          done
