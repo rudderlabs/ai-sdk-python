@@ -162,7 +162,8 @@ def test_an_empty_report_passes() -> None:
 
 def test_every_skip_names_an_exact_advisory_group_package_version_and_removal_note() -> None:
     for skip in check_security.SKIPS:
-        assert re.fullmatch(r"GHSA(-[23456789cfghjmpqrvwx]{4}){3}", skip["ids"][0])
+        # PyPI advisories with no GHSA record yet (orjson) group under their PYSEC id alone.
+        assert re.fullmatch(r"GHSA(-[23456789cfghjmpqrvwx]{4}){3}|PYSEC-\d{4}-\d+", skip["ids"][0])
         assert skip["package"] == check_security.normalize(skip["package"])
         assert re.fullmatch(r"\d+(\.\d+)+", skip["version"])
         assert isinstance(skip["fixed"], list) and "Remove" in skip["note"]
