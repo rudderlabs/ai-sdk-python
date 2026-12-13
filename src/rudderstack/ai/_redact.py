@@ -189,6 +189,10 @@ RULES: tuple[Rule, ...] = (
         "card",
         check="card_trailing_group",
     ),
+    # AI provider keys added after the rules above, so nothing those rules mask changes.
+    _rule("groq_api_key", r"(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{52,}", "secret"),
+    _rule("xai_api_key", r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_]{80,}", "secret"),
+    _rule("huggingface_token", r"(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}", "secret"),
 )
 
 
@@ -343,6 +347,9 @@ _STARTS: dict[str, _Lit | _Fwd | _Before] = {
     ),
     "us_ssn_trailing_hyphen": _Fwd(r"[0-9](?<![0-9-][0-9])[0-9]{2}-[0-9]{2}-[0-9]{4}-"),
     "card_trailing_group": _Fwd(r"[0-9](?<![0-9][0-9])(?:[ -]?[0-9]){12}"),
+    "groq_api_key": _Lit("gsk_"),
+    "xai_api_key": _Lit("xai-"),
+    "huggingface_token": _Lit("hf_"),
 }
 _MIN_DIGITS = {
     "ipv4": 4,
@@ -384,6 +391,9 @@ _NEEDS: dict[str, tuple[str, ...]] = {
     "ipv6": (":",),
     "us_ssn": ("-",),
     "us_ssn_trailing_hyphen": ("-",),
+    "groq_api_key": ("gsk_",),
+    "xai_api_key": ("xai-",),
+    "huggingface_token": ("hf_",),
 }
 _SCANNERS = [
     (
