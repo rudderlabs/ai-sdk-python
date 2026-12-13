@@ -5,7 +5,7 @@ description = "rudderstack-ai example: Django with DjangoAIContextMiddleware (id
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[openai]",
-    "django==6.1.1",
+    "django==6.1.4",
     "rudder-sdk-python==2.2.1",
     "python-dotenv==1.2.4",
 ]
