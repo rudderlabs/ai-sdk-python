@@ -93,7 +93,7 @@ test = [
     "trio==0.35.0",
     # Web frameworks the request middleware (rudderstack.ai.middleware) is tested with.
     "starlette==1.7.0",
-    "django==6.1.1",
+    "django==6.1.4",
     "flask==3.1.3",
     "hypothesis==6.170.15",
 ]
