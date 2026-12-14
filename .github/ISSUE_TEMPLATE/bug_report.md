@@ -1,28 +1,21 @@
 ---
 name: Bug report
 about: Report a problem with rudderstack-ai
-title: 'BUG: <title>'
 labels: bug
-assignees: []
 ---
 
 **Describe the bug**
-What happened, and what you expected instead.
+What happened, and what you expected to happen.
 
-**Integration**
-OpenAI / Anthropic / LangChain (incl. LangGraph, Deep Agents) / Claude Agent SDK / manual (`ai_interaction`, `track_action`).
+**To reproduce**
+A minimal snippet or repository, and the steps to run it.
 
-**Versions**
-- `rudderstack-ai`:
-- Provider or framework package and version (e.g. `openai==3.26.1`):
-- `rudder-sdk-python`:
-- Python:
+**Events**
+The emitted event payloads (with `RUDDERSTACK_AI_DEBUG=1` logs if relevant). Remove any personal data.
 
-**Minimal example**
-The smallest code that reproduces it, including how you set up the RudderStack client and `rudderstack.ai`.
+**Environment**
 
-**Event payload**
-The emitted event (or the missing one), with personal data removed.
-
-**Logs**
-Output with `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)`, if relevant.
+- `rudderstack-ai` version:
+- Integration (openai / anthropic / bedrock / google-genai / langchain / claude-agent-sdk / mcp) and its version:
+- `rudder-sdk-python` version:
+- Python version:

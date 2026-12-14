@@ -1,6 +1,8 @@
 # Contributing
 
-Thanks for helping improve `rudderstack-ai`. This guide covers the local setup, the checks CI runs, and the conventions the code follows.
+Thanks for helping improve the SDK. By contributing you agree to the [RudderStack Contributor Agreement](https://forms.gle/845JRGVZaC6kPZy68).
+
+This guide covers the local setup, the checks CI runs, and the conventions the code follows.
 
 ## Setup
 
