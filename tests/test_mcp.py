@@ -1366,13 +1366,17 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, mo
 
 
 @pytest.mark.parametrize("mode", ERAS)
-async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mode):
+@pytest.mark.parametrize("rewrap", [False, True])
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mode, rewrap):
     server = build_server()
-    wrap_mcp_server(server, analytics=local_analytics.client)
-    rudderstack.ai.configure(capture_content=True)
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True if rewrap else None)
+    rudderstack.ai.configure(capture_content=not rewrap)
 
     async def off_then_decline(context: Any, params: Any) -> types.ElicitResult:
-        rudderstack.ai.configure(capture_content=False)
+        if rewrap:
+            wrap_mcp_server(server, analytics=local_analytics.client, capture_content=False)
+        else:
+            rudderstack.ai.configure(capture_content=False)
         return await decline(context, params)
 
     async with client(server, mode, elicitation_callback=off_then_decline) as c:

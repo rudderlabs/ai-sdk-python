@@ -21,20 +21,20 @@ def test_fixture_limits_match():
 
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
 def test_requested_fields(case):
-    assert rmcp._requested_fields(case["params"]) == case["expected"]
+    assert rmcp._requested_fields({"params": case["params"]}) == case["expected"]
 
 
 def test_only_the_built_in_rules_run(local_analytics):
     params = {"requestedSchema": {"properties": {"ann@example.com": {}, "ok": {}}}}
     rudderstack.ai.configure(redact=False)
-    assert rmcp._requested_fields(params) == ["ok"]
+    assert rmcp._requested_fields({"params": params}) == ["ok"]
     rudderstack.ai.configure(redact=lambda text: "hooked")
-    assert rmcp._requested_fields(params) == ["ok"]
+    assert rmcp._requested_fields({"params": params}) == ["ok"]
 
 
 def test_a_name_over_32000_code_points_is_left_out():
     params = {"requestedSchema": {"properties": {"a" * 32_001: {}, "ok": {}}}}
-    assert rmcp._requested_fields(params) == ["ok"]
+    assert rmcp._requested_fields({"params": params}) == ["ok"]
 
 
 def test_a_failing_mapping_gives_no_names():
@@ -42,4 +42,10 @@ def test_a_failing_mapping_gives_no_names():
         def __iter__(self):
             raise RuntimeError("app mapping")
 
-    assert rmcp._requested_fields({"requestedSchema": {"properties": Failing(ok={})}}) is None
+    assert rmcp._requested_fields({"params": {"requestedSchema": {"properties": Failing(ok={})}}}) is None
+
+    class FailingRequest(dict):
+        def get(self, *args):
+            raise RuntimeError("app mapping")
+
+    assert rmcp._requested_fields(FailingRequest(params={})) is None

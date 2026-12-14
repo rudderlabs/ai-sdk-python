@@ -554,15 +554,15 @@ def _client_text(value: Any) -> str | None:
     return _cut_unexposed(masked, LABEL_MAX_CHARS)
 
 
-def _requested_fields(params: Any) -> list[str] | None:
-    """``requested_fields`` of a form elicitation (shared requested-fields fixture).
+def _requested_fields(request: Any) -> list[str] | None:
+    """``requested_fields`` of an ``elicitation/create`` request (shared requested-fields fixture).
 
     The top-level property names of its ``requestedSchema`` in code point order, each cut to
     ``LABEL_MAX_CHARS``, deduplicated, at most ``LIST_MAX_ITEMS``. The server builds this schema at
     call time, so a name the built-in rules would mask, whole or cut, is left out.
     """
     try:
-        params = _mapping(params)
+        params = _mapping(_mapping(request).get("params"))
         properties = _mapping(params.get("requestedSchema")).get("properties")
         if params.get("mode") == "url" or not isinstance(properties, Mapping):
             return None
@@ -2995,7 +2995,7 @@ class _Middleware:
             with guard("mcp.elicitation"):
                 asking = _asking.get(None) if _method(request) == "elicitation/create" else None
                 if asking is not None and asking[0].capture.fallback:
-                    fields = _requested_fields(_mapping(_wire(request)).get("params"))
+                    fields = _requested_fields(_wire(request))
             if asking is None:
                 return await original(request, *args, **kwargs)
             middleware, asked, tool = asking
@@ -3033,7 +3033,7 @@ class _Middleware:
         capture = self.capture.fallback
         for key, request in _mapping(result.get("inputRequests")).items():
             if _mapping(request).get("method") == "elicitation/create":
-                fields = _requested_fields(_mapping(request).get("params")) if capture else None
+                fields = _requested_fields(request) if capture else None
                 pending = _Pending(_now(), req.request_id, tool_name, position, fields)
                 with defer_reports(), self._lock:
                     self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
@@ -3087,8 +3087,9 @@ class _Middleware:
             if kind == "api_error" and type(exc).__module__.startswith("mcp."):
                 kind = "invalid_request"  # the client refused it, e.g. no elicitation support
             props["error_type"] = kind
-        # Names kept while capture was on are not sent once it is off.
-        _put(props, "requested_fields", requested_fields if self.capture.fallback else None)
+        # Names kept while capture was on are not sent once it is off, here or by a rewrap.
+        capture = self.capture.fallback and (_installed(self.server) or self).capture.fallback
+        _put(props, "requested_fields", requested_fields if capture else None)
         self._send("mcp_elicitation_completed", req, props)
 
     def identity_for(self, auth: Any) -> _Identity:

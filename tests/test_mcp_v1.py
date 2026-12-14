@@ -346,13 +346,17 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, ca
     assert "Create this audience" not in str(local_analytics.events)
 
 
-async def test_requested_fields_not_sent_once_capture_is_off(local_analytics):
+@pytest.mark.parametrize("rewrap", [False, True])
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, rewrap):
     server = build_server()
-    wrap_mcp_server(server, analytics=local_analytics.client)
-    configure(capture_content=True)
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True if rewrap else None)
+    configure(capture_content=not rewrap)
 
     async def off_then_accept(context: Any, params: Any) -> Any:
-        configure(capture_content=False)
+        if rewrap:
+            wrap_mcp_server(server, analytics=local_analytics.client, capture_content=False)
+        else:
+            configure(capture_content=False)
         return await accept(context, params)
 
     async with connect(server, elicitation_callback=off_then_accept) as c:
