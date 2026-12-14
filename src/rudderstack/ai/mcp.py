@@ -215,6 +215,7 @@ _DECLARED_ALIASES = {
 # Customer properties on a declared tool event never override these.
 _MCP_RESERVED = _TOOL_EVENT_RESERVED | {
     "mcp_session_id",
+    "mcp_session_id_source",
     "server_name",
     "server_version",
     "client_name",
@@ -365,6 +366,7 @@ class _Identity:
     state_user: str = ""
     state_account: str = ""
     state_anonymous: str = ""
+    state_oauth_client: str = ""
 
     def set_id(self, key: str, raw: Any) -> None:
         """Set an id (capped) and, for user/account/anonymous, the uncapped value state is keyed by."""
@@ -372,6 +374,8 @@ class _Identity:
         setattr(self, key, None if raw is None else _cap(str(raw), cap))
         if key in ("user_id", "account_id", "anonymous_id"):
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
+        elif key == "oauth_client_id":
+            self.state_oauth_client = "" if raw is None else str(raw)
 
 
 def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
@@ -381,6 +385,15 @@ def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
         [server_name, identity.state_account, identity.state_user, fallback, *parts],
         ensure_ascii=False,
     )
+
+
+def _derived_key(server_name: str, identity: _Identity, *parts: Any) -> str:
+    """``_caller_key`` for derived sessions: blank account, user and anonymous IDs are absent."""
+    account, user, anonymous = (
+        v if v.strip(_WHITE_SPACE) else ""
+        for v in (identity.state_account, identity.state_user, identity.state_anonymous)
+    )
+    return json.dumps([server_name, account, user, "" if user else anonymous, *parts], ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -409,6 +422,7 @@ class _Request:
     identity: _Identity
     progress_requested: bool
     started: float
+    session_source: str | None = None
     session_key: str | None = None
     """The session ID as sent: state is keyed by it uncapped, the emitted ``mcp_session_id`` is capped."""
     interaction_key: str | None = None
@@ -689,6 +703,88 @@ def _session_id(issued: Any, header: Any) -> str | None:
     return _cap(issued) or _join_id(header)
 
 
+# Each client's conversation key in params._meta, by lowercase client name (shared fixture).
+_CONVERSATION_KEYS = {
+    "openai-mcp": "openai/session",
+    "codex-mcp-client": "sessionId",
+    "visual studio code": "vscode.conversationId",
+    "visual studio code - insiders": "vscode.conversationId",
+    "claude-code": "com.anthropic/session",
+    "anthropic/claudeai": "com.anthropic/session",
+    "cursor": "gen_ai.conversation.id",
+    "cursor-vscode": "gen_ai.conversation.id",
+}
+_UUID_CONVERSATION_KEYS = frozenset({"sessionId", "vscode.conversationId"})
+_CONVERSATION_VALUE = re.compile(r"[ -~]{1,128}")
+_INACTIVITY_MS = 30 * 60 * 1000
+_DERIVED_SOURCES = frozenset({"client_conversation", "inactivity"})
+
+
+def _conversation_session(client_name: str | None, meta: Mapping[str, Any]) -> str | None:
+    """The client's own conversation ID from ``_meta``, hashed: the raw value is never sent."""
+    key = _CONVERSATION_KEYS.get(re.sub(r"[A-Z]", lambda m: m[0].lower(), client_name or ""))
+    value = meta.get(key) if key is not None else None
+    if not isinstance(value, str):
+        return None
+    value = value.strip(_WHITE_SPACE)
+    if not _CONVERSATION_VALUE.fullmatch(value):
+        return None
+    if key in _UUID_CONVERSATION_KEYS:
+        if not (_JOIN_ID.fullmatch(value) and len(value) == 36 and value.strip("0-")):
+            return None
+        value = value.lower()
+    return "sha256:" + hashlib.sha256(f"{key}:{value}".encode()).hexdigest()[:16]
+
+
+@dataclass
+class _InactivitySession:
+    id: str
+    last: int
+
+
+def _inactivity_session(state: _ServerState, key: str, now_ms: int) -> str:
+    """A minted session per key, renewed when the key's latest inactivity request is 30 minutes old."""
+    with defer_reports(), state.elicitation_keys.lock:
+        entry = state.sessions.get(key)
+        if entry is None:
+            entry = _InactivitySession(_new_id(), now_ms)
+            state.sessions.set(key, entry)
+        elif now_ms - entry.last >= _INACTIVITY_MS:
+            entry.id = _new_id()
+        entry.last = max(entry.last, now_ms)
+        return entry.id
+
+
+def _derive_session(
+    state: _ServerState,
+    server_name: str,
+    identity: _Identity,
+    client_name: str | None,
+    meta: Mapping[str, Any],
+    issued: Any,
+    header: Any,
+    now_ms: int,
+) -> tuple[str | None, str | None]:
+    """``(mcp_session_id, mcp_session_id_source)``: issued, else the header, else derived (shared fixture)."""
+    if sid := _cap(issued):
+        return sid, "transport"
+    if _raw_id(header) is not None:
+        sid = _join_id(header)
+        return (sid, "client_header") if sid else (None, None)
+    if sid := _conversation_session(client_name, meta):
+        return sid, "client_conversation"
+    # Blank values are absent; the key keeps the raw, uncapped value of those that qualify.
+    oauth, user, anonymous = (
+        v if v.strip(_WHITE_SPACE) else ""
+        for v in (identity.state_oauth_client, identity.state_user, identity.state_anonymous)
+    )
+    who = (oauth, user or anonymous)
+    if not any(who):
+        return None, None
+    key = _derived_key(server_name, identity, client_name, *who)
+    return _inactivity_session(state, key, now_ms), "inactivity"
+
+
 def _transport(request: Any) -> str:
     if request is None:
         return "stdio"
@@ -773,6 +869,7 @@ class _Position:
     call_index: int
     retry_count: int
     ms_since_previous_call: int | None
+    counter_key: str | None = None  # the counter scope the position was allocated in
 
 
 @dataclass
@@ -1008,6 +1105,7 @@ class _ServerState:
     clients: BoundedDict[str, _RememberedClient] = field(
         default_factory=lambda: BoundedDict("mcp.rememberedClients")
     )
+    sessions: _Lru[str, _InactivitySession] = field(default_factory=lambda: _Lru("mcp.inactivitySessions"))
     scopes: _Lru[str, _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
     # Calls per scope and argument hash, for retry_count.
     arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
@@ -2156,6 +2254,16 @@ class _Middleware:
         if not _has_client_label(info) and title is None:
             # Keep a title-only session only after every name/version source is exhausted.
             title = _client_text(_mapping(candidates[2]).get("title"))
+        session_id, session_source = _derive_session(
+            self.state,
+            self.server_name,
+            identity,
+            info.get("name"),
+            meta,
+            getattr(connection, "session_id", None),
+            _header(request, "mcp-session-id", raw=True),
+            int(_now() * 1000),
+        )
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
@@ -2166,9 +2274,8 @@ class _Middleware:
             client_version=info.get("version"),
             client_capabilities=_capability_names(capabilities),
             transport=_transport(request),
-            session_id=_session_id(
-                getattr(connection, "session_id", None), _header(request, "mcp-session-id", raw=True)
-            ),
+            session_id=session_id,
+            session_source=session_source,
             interaction_id=interaction_id or _new_id(),
             minted=interaction_id is None,
             trace_id=_trace_id(meta),
@@ -2204,7 +2311,8 @@ class _Middleware:
         identity = _Identity(auth_method="none" if token is None else "oauth")
         if token is not None:
             identity.set_id("user_id", getattr(token, "subject", None))
-            identity.oauth_client_id = _cap(getattr(token, "client_id", None))
+            client_id = getattr(token, "client_id", None)
+            identity.set_id("oauth_client_id", client_id if isinstance(client_id, str) else None)
             scopes = getattr(token, "scopes", None)
             identity.token_scopes = _names(scopes) if isinstance(scopes, list) else None
         if self.identify is None:
@@ -2333,6 +2441,8 @@ class _Middleware:
         props: dict[str, Any] = {"server_name": self.server_name}
         _put(props, "server_version", self.server_version)
         _put(props, "mcp_session_id", req.session_id)
+        if req.session_id is not None:
+            _put(props, "mcp_session_id_source", req.session_source)
         _put(props, "account_id", req.identity.account_id)
         _put(props, "oauth_client_id", req.identity.oauth_client_id)
         _put(props, "auth_method", req.identity.auth_method)
@@ -2683,7 +2793,10 @@ class _Middleware:
         return None if req.interaction_key is None else ("interaction", req.interaction_key)
 
     def _scope_key(self, req: _Request) -> str | None:
+        """Counters: the raw session, else the interaction ID, else the derived session."""
         scope = self._scope(req)
+        if scope is None and req.session_source in _DERIVED_SOURCES:
+            return _derived_key(self.server_name, req.identity, "derived", cast(str, req.session_id))
         return None if scope is None else self._key(req.identity, *scope)
 
     def _position(
@@ -2702,7 +2815,7 @@ class _Middleware:
             retries = self.state.arg_hashes.get((key, digest)) or 0
             if count_retry:
                 self.state.arg_hashes.set((key, digest), retries + 1)
-            position = _Position(scope.calls, retries, gap)
+            position = _Position(scope.calls, retries, gap, key)
             scope.calls += 1
         return position
 
@@ -3342,7 +3455,12 @@ class _Middleware:
                     context.run(send, ready.result() if allowed else None)
 
                 fields.add_done_callback(emit_ready)
-            if pending is not None and position is None:
+            # A position from another counter scope (the answer crossed the inactivity window) is not reused.
+            if (
+                pending is not None
+                and position is None
+                and (pending.position is None or pending.position.counter_key == self._scope_key(req))
+            ):
                 position = pending.position
         return position
 

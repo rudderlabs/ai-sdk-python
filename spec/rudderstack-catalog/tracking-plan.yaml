@@ -290,6 +290,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
           required: true
         - property: '#property:server_version'
@@ -313,6 +314,7 @@ spec:
       additional_properties: true
       properties:
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:oauth_client_id'
@@ -358,6 +360,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:interaction_id'
@@ -383,6 +386,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:oauth_client_id'
@@ -404,6 +408,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:oauth_client_id'
@@ -427,6 +432,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:oauth_client_id'
@@ -455,6 +461,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:oauth_client_id'
@@ -483,6 +490,7 @@ spec:
       properties:
         - property: '#property:sample_rate'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:account_id'
         - property: '#property:client_name'
@@ -525,6 +533,7 @@ spec:
         - property: '#property:delivery_latency_ms'
         - property: '#property:payload_size_bytes'
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_version'
         - property: '#property:client_name'
         - property: '#property:client_version'
@@ -570,6 +579,7 @@ spec:
       additional_properties: true
       properties:
         - property: '#property:mcp_session_id'
+        - property: '#property:mcp_session_id_source'
         - property: '#property:server_name'
         - property: '#property:server_version'
         - property: '#property:account_id'
