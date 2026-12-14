@@ -1,6 +1,7 @@
 """Request identity and remembered clients, shared by the MCP 1.x and 2.x test environments."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -329,7 +330,9 @@ async def test_rebuilt_stateless_server_remembers_client(local_analytics, protoc
         "oauth_client_id": "app-1",
         "auth_method": "oauth",
     }
-    assert "mcp_session_id" not in call
+    assert call["mcp_session_id_source"] == "inactivity"  # no transport session; an OAuth client ID is enough
+    keys = [json.loads(k) for k, _ in rmcp._state_for(call["server_name"]).sessions.items()]
+    assert [k[-3:-2] for k in keys] == [["initial"]]  # keyed by the remembered client name
     assert not {"token_scopes", "country"} & call.keys()
     assert len(local_analytics.named("mcp_client_seen")) == 1
     assert fallback_calls == []

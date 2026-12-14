@@ -3011,8 +3011,12 @@ async def test_stateless_http_client_info_and_per_call_identity(local_analytics)
     assert [e["properties"]["client_name"] for e in calls] == ["metadata", "resolved", "resolved"]
     assert [e["properties"].get("account_id") for e in calls] == ["w1", "w2", None]
     assert [e.get("userId") for e in calls] == ["user:w1", "user:w2", None]
-    assert all("mcp_session_id" not in e["properties"] for e in local_analytics.events)
-    assert all("retry_count" not in e["properties"] for e in calls)
+    # Identified calls get their own inactivity session and counters; the anonymous one gets neither.
+    sessions = [
+        (e["properties"].get("mcp_session_id_source"), "retry_count" in e["properties"]) for e in calls
+    ]
+    assert sessions == [("inactivity", True), ("inactivity", True), (None, False)]
+    assert all("mcp_session_id" not in e["properties"] for e in calls[2:])
 
 
 @pytest.mark.parametrize("method", ["initialize", "tools/call", "resources/read", "prompts/get", "ping"])
