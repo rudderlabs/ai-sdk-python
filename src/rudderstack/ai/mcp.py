@@ -387,6 +387,15 @@ def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
     )
 
 
+def _derived_key(server_name: str, identity: _Identity, *parts: Any) -> str:
+    """``_caller_key`` for derived sessions: blank account, user and anonymous IDs are absent."""
+    account, user, anonymous = (
+        v if v.strip(_WHITE_SPACE) else ""
+        for v in (identity.state_account, identity.state_user, identity.state_anonymous)
+    )
+    return json.dumps([server_name, account, user, "" if user else anonymous, *parts], ensure_ascii=False)
+
+
 @dataclass(frozen=True)
 class _InitializeReceipt:
     sequence: int
@@ -772,7 +781,7 @@ def _derive_session(
     who = (oauth, user or anonymous)
     if not any(who):
         return None, None
-    key = _caller_key(server_name, identity, client_name, *who)
+    key = _derived_key(server_name, identity, client_name, *who)
     return _inactivity_session(state, key, now_ms), "inactivity"
 
 
@@ -2787,7 +2796,7 @@ class _Middleware:
         """Counters: the raw session, else the interaction ID, else the derived session."""
         scope = self._scope(req)
         if scope is None and req.session_source in _DERIVED_SOURCES:
-            scope = ("derived", cast(str, req.session_id))
+            return _derived_key(self.server_name, req.identity, "derived", cast(str, req.session_id))
         return None if scope is None else self._key(req.identity, *scope)
 
     def _position(

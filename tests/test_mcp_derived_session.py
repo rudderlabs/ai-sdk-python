@@ -192,3 +192,42 @@ async def test_input_answered_after_the_window_takes_the_next_position_in_the_ne
     assert answered["mcp_session_id"] == after["mcp_session_id"]
     assert (answered["call_index"], after["call_index"]) == (0, 1)
     assert "retry_count" not in answered and "retry_count" not in after  # an answer is no retry
+
+
+async def test_blank_identify_override_is_absent_for_the_session_key_as_for_the_event(local_analytics):
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        identify=lambda auth: {"user_id": "u", "oauth_client_id": " "},
+    )
+    async with Client(server, mode="2026-07-28", client_info=CLIENT_INFO) as c:
+        for client_id in ("app-a", "app-b"):
+            token = AccessToken(token="t", client_id=client_id, scopes=[])
+            reset = auth_context_var.set(AuthenticatedUser(token))
+            try:
+                await c.call_tool("add", {"a": 1, "b": 2})
+            finally:
+                auth_context_var.reset(reset)
+
+    first, second = calls(local_analytics)
+    # The override replaces the token's value for the event (no oauth_client_id), so the key has none either.
+    assert "oauth_client_id" not in first and "oauth_client_id" not in second
+    assert first["mcp_session_id"] == second["mcp_session_id"]
+
+
+async def test_blank_and_empty_user_ids_share_one_session_and_counter(local_analytics):
+    server = build_server()
+    ids = [{"user_id": "  ", "anonymous_id": "anon-a"}, {"user_id": "", "anonymous_id": "anon-a"}]
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identity_from(ids))
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await post_stateless(url, "claude-code")
+        await post_stateless(url, "claude-code")
+
+    first, second = calls(local_analytics)
+    assert first["mcp_session_id"] == second["mcp_session_id"]
+    assert (second["call_index"], second["retry_count"]) == (1, 1)
