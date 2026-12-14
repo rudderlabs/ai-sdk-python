@@ -3036,7 +3036,12 @@ class _Middleware:
                 fields = _requested_fields(request) if capture else None
                 pending = _Pending(_now(), req.request_id, tool_name, position, fields)
                 with defer_reports(), self._lock:
-                    self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
+                    pending_key = self._pending_key(req, name, str(key), state)
+                    # Calls waiting under one key can't tell their retries apart: no names, not the other's.
+                    waiting = self.state.pending.get(pending_key)
+                    if waiting is not None and pending.at - waiting.at <= _PENDING_TTL_S:
+                        pending.requested_fields = None
+                    self.state.add_pending(pending_key, pending)
 
     def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:
         scope = self._scope(req) or (None,)

@@ -1385,6 +1385,24 @@ async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mo
     assert "requested_fields" not in elicited
 
 
+async def test_requested_fields_left_out_for_calls_waiting_under_one_key(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    rudderstack.ai.configure(capture_content=True)
+
+    async with client(server, "2026-07-28", elicitation_callback=decline) as other:
+
+        async def overlap_then_decline(context: Any, params: Any) -> types.ElicitResult:
+            await other.call_tool("create_audience", {})  # waits under the same key, answered first
+            return await decline(context, params)
+
+        async with client(server, "2026-07-28", elicitation_callback=overlap_then_decline) as c:
+            await c.call_tool("create_audience", {})
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert len(elicited) == 2
+    assert all("requested_fields" not in p for p in elicited), elicited
+
+
 def asking_server(**send: Any) -> Server[Any]:
     """``ask`` elicits an ``ok`` field and ignores failures; ``send`` goes to ``send_request``."""
     tool = types.Tool(name="ask", input_schema={"type": "object", "properties": {}})
