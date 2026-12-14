@@ -14,6 +14,13 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.19.4](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.3...v0.19.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* **core:** mask bare Groq, xAI and Hugging Face API keys [SDK-7658] ([#197](https://github.com/rudderlabs/ai-sdk-python/issues/197)) ([d9f8575](https://github.com/rudderlabs/ai-sdk-python/commit/d9f8575dda740a08c38689e75b228a34d2dfb47c))
+
 ## [0.19.3](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.2...v0.19.3) (2026-12-11)
 
 
