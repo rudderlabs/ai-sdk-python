@@ -1547,6 +1547,33 @@ async def test_requested_fields_left_out_after_server_state_eviction(local_analy
     assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
 
 
+async def test_requested_fields_left_out_when_live_server_states_overlap(local_analytics, clock):
+    limited(1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as original:
+        await continuation_post(original, 1, "control")
+        await continuation_post(original, 2, "control", decline=True)
+        assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
+
+        wrap_mcp_server(Server("other-mcp"), analytics=local_analytics.client)
+        rebuilt = continuation_server(local_analytics)
+        rebuilt_app = rebuilt.streamable_http_app(stateless_http=True, json_response=True)
+        async with (
+            rebuilt_app.router.lifespan_context(rebuilt_app),
+            continuation_http(rebuilt_app) as http,
+        ):
+            clock.now += rmcp._PENDING_TTL_S + 1
+            await continuation_post(original, 3, "A", url=True)
+            await continuation_post(http, 4, "A")
+            clock.now += 1
+            await continuation_post(http, 5, "A", decline=True)
+
+    _, declined = props(local_analytics, "mcp_elicitation_completed")
+    assert declined["elicitation_action"] == "decline"
+    assert "requested_fields" not in declined
+
+
 @pytest.mark.parametrize("evicted_map", ["pending", "servers"])
 async def test_requested_fields_left_out_for_already_pending_question_after_eviction(
     local_analytics, evicted_map

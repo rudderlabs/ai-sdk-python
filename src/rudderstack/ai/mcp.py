@@ -974,33 +974,14 @@ class _RememberedClient:
 
 
 @dataclass
-class _ServerState:
-    """What the process learns about one server name, shared by every server wrapped under that name."""
+class _ElicitationKeys:
+    """Collision tracking shared across live states of the same server name."""
 
     lock: threading.Lock = field(default_factory=threading.Lock)
-    seen: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.clientSeen"))
-    initialize_sequence: int = 0
-    clients: BoundedDict[str, _RememberedClient] = field(
-        default_factory=lambda: BoundedDict("mcp.rememberedClients")
-    )
-    scopes: _Lru[str, _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
-    # Calls per scope and argument hash, for retry_count.
-    arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
-    pending: _Lru[str, _Pending] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
+    latest: BoundedDict[str, _Pending] = field(default_factory=lambda: BoundedDict("mcp.inputRequired"))
     # When calls last waited under one ``pending`` key at once.
     shared: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
     suppress_fields_until: float = 0
-    listing: _Listing = field(default_factory=_Listing)
-    middleware: _Middleware | None = None
-    """The latest wrap's middleware: its options send the expiries."""
-
-    def add_pending(self, key: str, pending: _Pending) -> None:
-        """Keep an elicitation awaiting its retry; ones older than the TTL go first (oldest first)."""
-        now = _now()
-        for old in [k for k, p in self.pending.items() if now - p.at > _PENDING_TTL_S]:
-            self.pending.pop(old)
-        if self.pending.set(key, pending):
-            self.suppress_fields_until = now + _PENDING_TTL_S
 
     def fields_outside_cooldown(self) -> bool:
         return _now() >= max(self.suppress_fields_until, _server_fields_blocked_until)
@@ -1017,8 +998,43 @@ class _ServerState:
             self.suppress_fields_until = now + _PENDING_TTL_S
 
 
+@dataclass
+class _ServerState:
+    """What the process learns about a server name while it is cached."""
+
+    elicitation_keys: _ElicitationKeys = field(default_factory=_ElicitationKeys)
+    seen: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.clientSeen"))
+    initialize_sequence: int = 0
+    clients: BoundedDict[str, _RememberedClient] = field(
+        default_factory=lambda: BoundedDict("mcp.rememberedClients")
+    )
+    scopes: _Lru[str, _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
+    # Calls per scope and argument hash, for retry_count.
+    arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
+    pending: _Lru[str, _Pending] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
+    listing: _Listing = field(default_factory=_Listing)
+    middleware: _Middleware | None = None
+    """The latest wrap's middleware: its options send the expiries."""
+
+    def add_pending(self, key: str, pending: _Pending) -> None:
+        """Keep retry metadata local, but index pending keys across evictions."""
+        now = _now()
+        for old in [k for k, p in self.pending.items() if now - p.at > _PENDING_TTL_S]:
+            self.pending.pop(old)
+        keys = self.elicitation_keys
+        for old in [k for k, p in keys.latest.items() if now - p.at > _PENDING_TTL_S]:
+            keys.latest.pop(old)
+        evicted = self.pending.set(key, pending)
+        cap = keys.latest.set_silent(key, pending)
+        if not evicted:
+            keys.latest.report_eviction(cap)
+        if evicted or cap is not None:
+            keys.suppress_fields_until = now + _PENDING_TTL_S
+
+
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
 _states: _Lru[str, _ServerState] = _Lru("mcp.servers")
+_live_elicitation_keys: weakref.WeakValueDictionary[str, _ElicitationKeys] = weakref.WeakValueDictionary()
 _states_lock = threading.Lock()
 _server_fields_blocked_until: float = 0
 
@@ -1028,7 +1044,11 @@ def _state_for(name: str) -> _ServerState:
     with defer_reports(), _states_lock:
         state = _states.get(name)
         if state is None:
-            state = _ServerState()
+            keys = _live_elicitation_keys.get(name)
+            if keys is None:
+                keys = _ElicitationKeys()
+                _live_elicitation_keys[name] = keys
+            state = _ServerState(elicitation_keys=keys)
             if _states.set(name, state):
                 _server_fields_blocked_until = _now() + _PENDING_TTL_S
         return state
@@ -1965,7 +1985,7 @@ class _Middleware:
         self.state = _state_for(self.server_name)
         self.state.middleware = self
         self.listing = self.state.listing
-        self._lock = self.state.lock
+        self._lock = self.state.elicitation_keys.lock
         self._handlers: dict[str, Callable[[Any, Any, _Request], Awaitable[Any]]] = {
             "initialize": self._initialize,
             "tools/list": self._tools_list,
@@ -3171,7 +3191,7 @@ class _Middleware:
                 with defer_reports(), self._lock:
                     now = _now()
                     for alias in aliases:
-                        self.state.mark_shared(alias, now)
+                        self.state.elicitation_keys.mark_shared(alias, now)
             return requests
 
         with response.lock:
@@ -3198,6 +3218,7 @@ class _Middleware:
         response = _response.get()
         capture = response is not None and self.capture.fallback
         questions: dict[str, Future[list[str] | None]] = {}
+        keys = self.state.elicitation_keys
         for key, request in _mapping(result.get("inputRequests")).items():
             request = _mapping(request)
             if request.get("method") == "elicitation/create":
@@ -3208,19 +3229,19 @@ class _Middleware:
                 with defer_reports(), self._lock:
                     # Calls waiting under one key can't tell their retries apart, nor can later calls
                     # while one of them may still retry: no names, not another call's.
-                    waiting = self.state.pending.get(pending_key)
-                    shared = self.state.is_shared(pending_key, pending.at) or (
+                    waiting = keys.latest.get(pending_key)
+                    shared = keys.is_shared(pending_key, pending.at) or (
                         waiting is not None and pending.at - waiting.at <= _PENDING_TTL_S
                     )
                     if shared:
-                        self.state.mark_shared(pending_key, pending.at)
+                        keys.mark_shared(pending_key, pending.at)
                     self.state.add_pending(pending_key, pending)
                     if (
                         capture
                         and isinstance(key, str)
                         and _mapping(request.get("params")).get("mode", "form") == "form"
                         and not shared
-                        and self.state.fields_outside_cooldown()
+                        and keys.fields_outside_cooldown()
                     ):
                         pending.requested_fields = Future()
                         questions[pending_key] = pending.requested_fields
@@ -3235,7 +3256,7 @@ class _Middleware:
             for key, future in questions.items():
                 request = _mapping(requests.get(key))
                 with self._lock:
-                    shared = self.state.is_shared(key, _now())
+                    shared = keys.is_shared(key, _now())
                 future.set_result(
                     _requested_fields(request)
                     if not shared
@@ -3284,6 +3305,7 @@ class _Middleware:
         """2026-07-28: a retry carrying ``inputResponses`` completes the elicitations it answers."""
         state = req.params.get("requestState")
         capture = req.requested_fields_at_receipt and self._requested_fields_allowed()
+        keys = self.state.elicitation_keys
         position: _Position | None = None
         for key, response in _mapping(req.params.get("inputResponses")).items():
             action = _mapping(response).get("action")
@@ -3292,7 +3314,9 @@ class _Middleware:
             pending_key = self._pending_key(req, name, str(key), state)
             with defer_reports(), self._lock:
                 pending = self.state.pending.pop(pending_key)
-                shared = self.state.is_shared(pending_key, _now())
+                if pending is not None and keys.latest.get(pending_key) is pending:
+                    keys.latest.pop(pending_key)
+                shared = keys.is_shared(pending_key, _now())
             if pending is not None and _now() - pending.at > _PENDING_TTL_S:
                 pending = None  # expired: as if this process never saw it
             tool_name = event_tool_name if req.method == "tools/call" else None
@@ -3350,7 +3374,7 @@ class _Middleware:
         if (
             requested_fields
             and self._requested_fields_allowed()
-            and (not continuation or self.state.fields_outside_cooldown())
+            and (not continuation or self.state.elicitation_keys.fields_outside_cooldown())
         ):
             props["requested_fields"] = requested_fields
         self._send("mcp_elicitation_completed", req, props)

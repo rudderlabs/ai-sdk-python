@@ -150,6 +150,7 @@ def reset() -> None:
     mcp = sys.modules.get("rudderstack.ai.mcp")  # server state lives per process, by server name
     if mcp is not None:
         mcp._states.clear()
+        mcp._live_elicitation_keys.clear()
         mcp._server_fields_blocked_until = 0
         mcp._expiries.clear()
 
