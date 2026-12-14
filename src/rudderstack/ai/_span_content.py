@@ -19,6 +19,7 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "gen_ai.tool.call.result",
     "gen_ai.retrieval.documents",
     "gen_ai.retrieval.query.text",
+    "anthropic.tool_result.content",
     # OpenInference
     "input.value",
     "output.value",
@@ -192,6 +193,7 @@ NEVER_EXPORTED_ATTRIBUTE_KEYS: frozenset[str] = frozenset(
 TOOL_CALL_CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "gen_ai.tool.call.arguments",
     "gen_ai.tool.call.result",
+    "anthropic.tool_result.content",
     "ai.toolCall.args",
     "ai.toolCall.result",
     "tool_arguments",
