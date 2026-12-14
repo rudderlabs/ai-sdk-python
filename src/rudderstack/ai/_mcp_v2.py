@@ -16,7 +16,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
-from .mcp import _response, _ResponseCapture, delivering
+from .mcp import _observe_elicitation_write, _response, _ResponseCapture, delivering
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -86,7 +86,8 @@ def _install_stream() -> None:
         capture = _response.get()
         # Only the dispatcher that opened the capture: an in-memory peer's task can inherit the context.
         if capture is None or capture.writer is not self or not capture.matches(message):
-            return await write(self, message, *args, **kwargs)
+            with _observe_elicitation_write(message, getattr(self, "_write_stream", None)):
+                return await write(self, message, *args, **kwargs)
         capture.snapshot(message)
         try:
             with delivering(capture):

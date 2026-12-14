@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from typing import Any
 
+import anyio
 import pytest
 
 from mcp_transport_support import add as _shared_add
@@ -344,6 +345,25 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, ca
     assert (answered.get("requested_fields"), failed.get("requested_fields")) == (expected, expected)
     assert failed["error_type"] == "invalid_request"
     assert "Create this audience" not in str(local_analytics.events)
+
+
+async def test_requested_fields_left_out_after_failed_elicitation_write(local_analytics, monkeypatch):
+    stream = anyio.streams.memory.MemoryObjectSendStream
+    send = stream.send
+
+    async def fail_write(self, item):
+        if rmcp._method(getattr(item, "message", None)) == "elicitation/create":
+            raise BrokenPipeError("elicitation write failed")
+        return await send(self, item)
+
+    monkeypatch.setattr(stream, "send", fail_write)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with connect(server, elicitation_callback=accept) as c:
+        assert (await c.call_tool("create_audience", {})).isError
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited["elicitation_action"] == "cancel"
+    assert "requested_fields" not in elicited
 
 
 @pytest.mark.parametrize("rewrap", [False, True])

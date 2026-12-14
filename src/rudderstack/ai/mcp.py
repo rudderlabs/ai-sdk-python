@@ -37,6 +37,7 @@ import unicodedata
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict, cast
@@ -742,8 +743,10 @@ class _Lru[K, V]:
             self._data.move_to_end(key)
         return value
 
-    def set(self, key: K, value: V) -> None:
-        self._data[key] = value
+    def set(self, key: K, value: V) -> bool:
+        evicted = self._data.set_silent(key, value)
+        self._data.report_eviction(evicted)
+        return evicted is not None
 
     def pop(self, key: K) -> V | None:
         return self._data.pop(key, None)
@@ -779,7 +782,7 @@ class _Pending:
     request_id: str | None
     tool_name: str | None
     position: _Position | None
-    requested_fields: list[str] | None = None
+    requested_fields: Future[list[str] | None] | None = None
 
 
 # ``fetch(method, api, key)``: one page of the server's own listing ("tools/list", "list_tools", "tools").
@@ -985,16 +988,18 @@ class _ServerState:
     pending: _Lru[str, _Pending] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
     # When calls last waited under one ``pending`` key at once.
     shared: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
+    suppress_fields_until: float = 0
     listing: _Listing = field(default_factory=_Listing)
     middleware: _Middleware | None = None
     """The latest wrap's middleware: its options send the expiries."""
 
     def add_pending(self, key: str, pending: _Pending) -> None:
         """Keep an elicitation awaiting its retry; ones older than the TTL go first (oldest first)."""
-        cutoff = _now() - _PENDING_TTL_S
-        for old in [k for k, p in self.pending.items() if p.at < cutoff]:
+        now = _now()
+        for old in [k for k, p in self.pending.items() if now - p.at > _PENDING_TTL_S]:
             self.pending.pop(old)
-        self.pending.set(key, pending)
+        if self.pending.set(key, pending):
+            self.suppress_fields_until = now + _PENDING_TTL_S
 
 
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
@@ -1434,10 +1439,53 @@ def _install_delivery_observer() -> None:
     cls.send_nowait = observed
 
 
+@dataclass
+class _ElicitationWrite:
+    accepted: bool | None = None
+    release: Callable[[], None] | None = None
+
+
+_elicitation_write: contextvars.ContextVar[_ElicitationWrite | None] = contextvars.ContextVar(
+    "mcp_elicitation_write", default=None
+)
+
+
+@contextlib.contextmanager
+def _observe_elicitation_write(message: Any, stream: Any) -> Any:
+    outcome = _elicitation_write.get()
+    if outcome is None or outcome.accepted is not None or _method(message) != "elicitation/create":
+        yield
+        return
+    outcome.accepted = False
+    writes = getattr(stream, "writes", None)
+    if writes is not None:
+        # A queued message is not yet accepted by the HTTP or stdio writer.
+        writes.track_elicitation(getattr(getattr(message, "root", message), "id", None), outcome)
+    try:
+        yield
+    except BaseException:
+        outcome.accepted = False
+        raise
+    else:
+        if writes is None:
+            outcome.accepted = True
+
+
 class _ResponseWrites:
     def __init__(self) -> None:
         self.pending: dict[tuple[type, Any], _ResponseCapture] = {}
+        self.elicitations: dict[tuple[type, Any], _ElicitationWrite] = {}
         self.closed = False
+
+    def track_elicitation(self, request_id: Any, outcome: _ElicitationWrite) -> None:
+        key = (type(request_id), request_id)
+        self.elicitations[key] = outcome
+
+        def release() -> None:
+            if self.elicitations.get(key) is outcome:
+                self.elicitations.pop(key, None)
+
+        outcome.release = release
 
     def track(self, capture: _ResponseCapture) -> None:
         with capture.lock:
@@ -1474,13 +1522,19 @@ class _ResponseWrites:
             capture.flush()
 
     def deliver(self, body: bytes, successful: bool = True) -> None:
-        if not self.pending:
+        if not self.pending and not self.elicitations:
             return
         try:
             message = json.loads(body)
-            if not isinstance(message, dict) or "method" in message:
+            if not isinstance(message, dict):
                 return
             request_id = message.get("id")
+            if "method" in message:
+                if message["method"] == "elicitation/create":
+                    outcome = self.elicitations.pop((type(request_id), request_id), None)
+                    if outcome is not None:
+                        outcome.accepted = successful
+                return
             capture = self.pending.get((type(request_id), request_id))
             if capture is not None and ("result" in message or "error" in message):
                 capture.flush(successful and len(body) <= 1 << 20)
@@ -1489,6 +1543,7 @@ class _ResponseWrites:
 
     def close(self) -> None:
         self.closed = True
+        self.elicitations.clear()
         for capture in list(self.pending.values()):
             capture.flush()
 
@@ -1525,7 +1580,7 @@ class _ResponseWrites:
                 )
             is_body = message.get("type") == "http.response.body"
             final = not message.get("more_body", False)
-            if is_body and self.pending and not oversized:
+            if is_body and (self.pending or self.elicitations) and not oversized:
                 body.extend(message.get("body", b""))
             try:
                 await send(message)
@@ -1533,7 +1588,7 @@ class _ResponseWrites:
                 consume(False)
                 settle_request()
                 raise
-            if not is_body or not self.pending:
+            if not is_body or not (self.pending or self.elicitations):
                 body.clear()
                 return
             if sse or final:
@@ -2495,8 +2550,10 @@ class _Middleware:
             raise
         completed = getattr(ctx, "handler_completed", None)
         completed = _now() if completed is None else completed
-        if _mapping(result).get("resultType") != "input_required":
-            self._ended(req, completed)
+        if _mapping(result).get("resultType") == "input_required":
+            safe_call(self._input_required, req, call.name, _mapping(result), call.position, call.event_name)
+            return result
+        self._ended(req, completed)
         capture = _response.get()
         if capture is None:
             safe_call(self._tool_done, req, call, result, completed=completed)
@@ -2640,9 +2697,6 @@ class _Middleware:
         else:
             original = _mapping(result) if isinstance(result, Mapping) else vars(result)
             detached = {}
-        if original.get("resultType") == "input_required":
-            self._input_required(req, call.name, original, call.position, call.event_name)
-            return
         is_error = original.get("isError") is True
         props = self._tool_properties(req, call, validated=is_error, completed=completed)
         props["tool_status"] = "error" if is_error else "success"
@@ -3006,16 +3060,44 @@ class _Middleware:
                 return await original(request, *args, **kwargs)
             middleware, asked, tool = asking
             started = _now()
+            outcome = _ElicitationWrite()
+            token = _elicitation_write.set(outcome if fields else None)
             try:
                 result = await original(request, *args, **kwargs)
             except BaseException as exc:
+                if fields and outcome.accepted is None:
+                    with guard("mcp.elicitation"):
+                        # A known writer that did not run never accepted the question.
+                        metadata = kwargs.get("metadata", args[2] if len(args) > 2 else None)
+                        if getattr(metadata, "related_request_id", None) is not None:
+                            outbound = getattr(session, "_request_outbound", None)
+                        else:
+                            outbound = getattr(getattr(session, "_connection", None), "outbound", None)
+                        dispatcher = getattr(outbound, "_dispatcher", outbound)
+                        if getattr(getattr(dispatcher, "_write", None), "__rudderstack_ai_observed__", False):
+                            outcome.accepted = False
+                        if getattr(getattr(session, "_write_stream", None), "observes_elicitation", False):
+                            outcome.accepted = False
+                if outcome.accepted is False or type(exc).__name__ == "NoBackChannelError":
+                    fields = None
                 safe_call(
                     middleware._elicited, asked, tool, None, _now() - started, exc, asked.request_id, fields
                 )
                 raise
+            finally:
+                _elicitation_write.reset(token)
+                if outcome.release is not None:
+                    outcome.release()
             action = getattr(result, "action", None)
             safe_call(
-                middleware._elicited, asked, tool, action, _now() - started, None, asked.request_id, fields
+                middleware._elicited,
+                asked,
+                tool,
+                action,
+                _now() - started,
+                None,
+                asked.request_id,
+                fields if outcome.accepted is not False else None,
             )
             return result
 
@@ -3037,20 +3119,61 @@ class _Middleware:
         state = result.get("requestState")
         tool_name = event_tool_name if req.method == "tools/call" else None
         capture = self.capture.fallback
+        questions: list[tuple[Future[list[str] | None], Any]] = []
         for key, request in _mapping(result.get("inputRequests")).items():
             if _mapping(request).get("method") == "elicitation/create":
-                fields = _requested_fields(request) if capture else None
-                pending = _Pending(_now(), req.request_id, tool_name, position, fields)
+                pending = _Pending(_now(), req.request_id, tool_name, position)
                 with defer_reports(), self._lock:
                     pending_key = self._pending_key(req, name, str(key), state)
                     # Calls waiting under one key can't tell their retries apart, nor can later calls
                     # while one of them may still retry: no names, not another call's.
                     waiting = self.state.pending.get(pending_key)
                     times = (waiting.at if waiting else None, self.state.shared.get(pending_key))
-                    if any(at is not None and pending.at - at <= _PENDING_TTL_S for at in times):
-                        pending.requested_fields = None
-                        self.state.shared.set(pending_key, pending.at)
+                    shared = any(at is not None and pending.at - at <= _PENDING_TTL_S for at in times)
+                    if shared:
+                        for old, at in self.state.shared.items():
+                            if pending.at - at > _PENDING_TTL_S:
+                                self.state.shared.pop(old)
+                        if self.state.shared.set(pending_key, pending.at):
+                            self.state.suppress_fields_until = _now() + _PENDING_TTL_S
                     self.state.add_pending(pending_key, pending)
+                    if capture and not shared and _now() >= self.state.suppress_fields_until:
+                        pending.requested_fields = Future()
+                        questions.append((pending.requested_fields, request))
+
+        if not questions:
+            return
+        # Insert before filtering so even a concurrent retry keeps its original correlation.
+        fields = []
+        for future, request in questions:
+            names = _requested_fields(request)
+            if names:
+                fields.append((future, names))
+            else:
+                future.set_result(None)
+        if not fields:
+            return
+        response = _response.get()
+        if response is None:
+            for future, names in fields:
+                future.set_result(names)
+            return
+
+        def settle(successful: bool) -> None:
+            accepted = successful and _mapping(response.delivered).get("resultType") == "input_required"
+            for future, names in fields:
+                future.set_result(names if accepted else None)
+
+        with response.lock:
+            if response.closed:
+                settle(False)
+                return
+            response.method = req.method
+            response.result_jobs.append(settle)
+        writes = getattr(getattr(response.writer, "_write_stream", None), "writes", None)
+        if writes is not None:
+            writes.track(response)
+        response.start_hold()
 
     def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:
         scope = self._scope(req) or (None,)
@@ -3074,7 +3197,24 @@ class _Middleware:
             waited = _now() - pending.at if pending is not None else None
             request_id = pending.request_id if pending is not None else None
             fields = pending.requested_fields if pending is not None else None
-            safe_call(self._elicited, req, tool_name, action, waited, None, request_id, fields)
+            emit = functools.partial(
+                safe_call, self._elicited, req, tool_name, action, waited, None, request_id
+            )
+            if fields is None:
+                emit()
+            elif fields.done():
+                emit(fields.result())
+            else:
+                ctx = contextvars.copy_context()
+
+                def emit_ready(
+                    ready: Future[list[str] | None],
+                    send: Callable[[list[str] | None], Any] = emit,
+                    context: contextvars.Context = ctx,
+                ) -> None:
+                    context.run(send, ready.result())
+
+                fields.add_done_callback(emit_ready)
             if pending is not None and position is None:
                 position = pending.position
         return position
