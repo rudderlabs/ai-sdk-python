@@ -684,6 +684,26 @@
       "name": "fold_fullwidth_huggingface_token",
       "input": "hf ｈｆ＿ＦＡＫＥ０ｈｆ０ｅｘａｍｐｌｅ０ｔｏｋｅｎ０ＦＡＫＥ０ｈｆ０ｅｘａｍ end",
       "expected": "hf [secret] end"
+    },
+    {
+      "name": "secret_key_after_underscore",
+      "input": "_gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro_ keys _hf_FAKE0hf0example0token0FAKE0hf0exam_, _sk-proj-AbCdEf0123456789xyzXYZ_ and _ghp_0123456789abcdefghijABCDEFGHIJ012345_ end",
+      "expected": "_[secret]_ keys _[secret]_, _[secret] and _[secret]_ end"
+    },
+    {
+      "name": "not_key_after_underscore",
+      "input": "my_hf_FAKE0hf0example0token0FAKE0hf0exam __gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro -_hf_FAKE0hf0example0token0FAKE0hf0exam a_ghp_0123456789abcdefghijABCDEFGHIJ012345 x__sk-proj-AbCdEf0123456789xyzXYZ _token: abcdefgh",
+      "expected": "my_hf_FAKE0hf0example0token0FAKE0hf0exam __gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro -_hf_FAKE0hf0example0token0FAKE0hf0exam a_ghp_0123456789abcdefghijABCDEFGHIJ012345 x__sk-proj-AbCdEf0123456789xyzXYZ _token: abcdefgh"
+    },
+    {
+      "name": "secret_key_after_underscore_earlier_rule_wins",
+      "input": "_sk-proj-AbCdEf0123456789xyzXYZ@example.com",
+      "expected": "[email]"
+    },
+    {
+      "name": "secret_key_value_counts_code_points",
+      "input": "token: 😀😀 pwd=😀😀😀😀 api_key=a😀b😀 end",
+      "expected": "token: 😀😀 pwd=[secret] api_key=[secret] end"
     }
   ],
   "rules": [
@@ -745,7 +765,7 @@
     },
     {
       "name": "key_value_secret",
-      "pattern": "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)[^ \\t\\r\\n\"'&,;]{4,}",
+      "pattern": "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^ \\t\\r\\n\"'&,;\\uD800-\\uDFFF]){4,}",
       "token": "secret",
       "keep_group": 1
     },
@@ -814,6 +834,11 @@
     {
       "name": "huggingface_token",
       "pattern": "(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}",
+      "token": "secret"
+    },
+    {
+      "name": "key_after_underscore",
+      "pattern": "(?<=_)(?<![A-Za-z0-9_-]_)(?:[Bb]earer[ \\t]+[A-Za-z0-9._~+/-]{16,}=*|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|ya29\\.[0-9A-Za-z_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{52,}|xai-[A-Za-z0-9_]{80,}|hf_[A-Za-z0-9]{34,})",
       "token": "secret"
     }
   ],

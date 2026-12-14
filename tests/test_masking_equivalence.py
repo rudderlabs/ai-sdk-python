@@ -51,6 +51,7 @@ POSITIVE_EXAMPLES = [
     ("groq_api_key", "gsk_" + "a" * 52),
     ("xai_api_key", "xai-" + "a" * 80),
     ("huggingface_token", "hf_" + "a" * 34),
+    ("key_after_underscore", "_hf_" + "a" * 34),
     ("url_password", "https://user:abcdef@host.invalid"),
     ("email-ascii", "ana@example.com"),
     ("email-unicode", "\u00c0na@example.com"),
