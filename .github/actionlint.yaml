@@ -1,0 +1,10 @@
+# actionlint fails on a vars.* name missing from this list.
+config-variables:
+  - ANTHROPIC_MODEL
+  - AWS_REGION
+  - BEDROCK_MODEL_ID
+  - GEMINI_MODEL
+  - OPENAI_MODEL
+  - OPENROUTER_MODEL
+  - RELEASE_APP_CLIENT_ID
+  - RUDDERSTACK_DATA_PLANE_URL
