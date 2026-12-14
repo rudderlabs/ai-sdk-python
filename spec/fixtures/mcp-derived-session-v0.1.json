@@ -1,0 +1,150 @@
+{
+  "fixture_version": 1,
+  "description": "mcp_session_id and mcp_session_id_source for requests to a server whose transport may hold no session (SDK-7667). Each case runs its steps in order against fresh per-process state; each step is one request with the client_name its events carry (from any source, the User-Agent included; null when none), its _meta (null when absent) and its raw identity from identify (null when absent). `issued` and `header` are as in mcp-session-id-v0.1.json. A non-blank issued ID is sent (`transport`). Else a non-blank Mcp-Session-Id header decides alone, as mcp-session-id-v0.1.json says: sent when ID-shaped (`client_header`), otherwise no mcp_session_id. Else the request has no session and the SDK derives one. First `client_conversation`: the _meta key for the request's client_name, compared ignoring ASCII case: openai-mcp: openai/session; codex-mcp-client: sessionId; Visual Studio Code and Visual Studio Code - Insiders: vscode.conversationId; claude-code and Anthropic/ClaudeAI: com.anthropic/session; Cursor and cursor-vscode: gen_ai.conversation.id. Its value counts when it is a string that, trimmed of Unicode White_Space, is 1 to 128 characters from U+0020 to U+007E; sessionId and vscode.conversationId must also be a UUID (8-4-4-4-12 hex digits, not all zeros), lowercased. mcp_session_id is sha256: plus the first 16 lowercase hex digits of the SHA-256 of the UTF-8 of `<key>:<value>`. Another client's key or a value that fails is ignored. Else `inactivity`: a UUID the SDK mints per server_name, client_name (absent counts as empty), oauth_client_id, user_id (else anonymous_id) and account_id, kept while that key's inactivity requests arrive less than inactivity_ms apart; a request inactivity_ms or more after the key's latest one gets a new UUID, and one that arrives before the latest counts as no gap. Only inactivity requests count: a request with a session or a conversation ID neither uses nor extends the window. No inactivity session when user_id, anonymous_id and oauth_client_id are all absent. `expected_session` is the exact value, or `@label` for a minted UUID (lowercase 8-4-4-4-12; within a case the same label is the same UUID and different labels are different UUIDs), or null with `expected_source` null when no mcp_session_id is sent.",
+  "inactivity_ms": 1800000,
+  "cases": [
+    {"name": "issued_wins", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": "Q2LMR7XWJ4ZK5N3V6TB2HYC7DA", "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "transport", "expected_session": "Q2LMR7XWJ4ZK5N3V6TB2HYC7DA"}
+    ]},
+    {"name": "id_shaped_header_wins", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6", "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_header", "expected_session": "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"}
+    ]},
+    {"name": "other_header_sends_nothing", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": "jane.doe@example.com", "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "blank_issued_and_header_derive", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": " ", "header": " \t", "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"}
+    ]},
+    {"name": "openai_session", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"}
+    ]},
+    {"name": "client_name_ignores_ascii_case", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "OpenAI-MCP", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"}
+    ]},
+    {"name": "codex_session_id_lowercased", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"sessionId": "6F1C2A8E-3B4D-4C5E-9F60-718293A4B5C6", "threadId": "0b9d6c1e-7a2f-4e3b-8c5d-1f2e3a4b5c6d"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:01d32a12c8574d3d"}
+    ]},
+    {"name": "codex_thread_id_alone", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"threadId": "0b9d6c1e-7a2f-4e3b-8c5d-1f2e3a4b5c6d"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "codex_not_uuid", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"sessionId": "thread-1"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "codex_32_hex", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"sessionId": "6f1c2a8e3b4d4c5e9f60718293a4b5c6"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "codex_nil_uuid", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"sessionId": "00000000-0000-0000-0000-000000000000"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "vscode_conversation_id", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Visual Studio Code", "meta": {"vscode.conversationId": "0b9d6c1e-7a2f-4e3b-8c5d-1f2e3a4b5c6d", "vscode.requestId": "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:15efea10f6583e2f"}
+    ]},
+    {"name": "vscode_insiders", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Visual Studio Code - Insiders", "meta": {"vscode.conversationId": "0b9d6c1e-7a2f-4e3b-8c5d-1f2e3a4b5c6d"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:15efea10f6583e2f"}
+    ]},
+    {"name": "vscode_uri_value", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Visual Studio Code", "meta": {"vscode.conversationId": "vscode-chat-session://remote/7"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "claude_code", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": {"com.anthropic/session": "session_01AbCdEf"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:4a8fd7ccdd43d93c"}
+    ]},
+    {"name": "claude_ai", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Anthropic/ClaudeAI", "meta": {"com.anthropic/session": "session_01AbCdEf"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:4a8fd7ccdd43d93c"}
+    ]},
+    {"name": "cursor", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Cursor", "meta": {"gen_ai.conversation.id": "c-42"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:26e04629fdc9ac12"}
+    ]},
+    {"name": "cursor_vscode", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "cursor-vscode", "meta": {"gen_ai.conversation.id": "c-42"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:26e04629fdc9ac12"}
+    ]},
+    {"name": "other_clients_key", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "unknown_client", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "my-agent", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "no_client_name", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": null, "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "trimmed", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": " \tv1/conv-example-0001\n"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"}
+    ]},
+    {"name": "unicode_space_trimmed", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "\u00a0v1/conv-example-0001\u3000"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"}
+    ]},
+    {"name": "inner_space_kept", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "conv a"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:31ffcd3d6eb34a4d"}
+    ]},
+    {"name": "non_ascii", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "conv-\u00e9"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "control_character", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "conv\tx"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "blank", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": " "}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "empty", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": ""}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "128_characters", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:d6e5dc7b5df44571"}
+    ]},
+    {"name": "129_characters", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "number", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": 12345}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "object", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": {"id": "v1/conv-example-0001"}}, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "no_meta", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": null, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "failed_conversation_falls_back_to_inactivity", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "codex-mcp-client", "meta": {"sessionId": "thread-1"}, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"}
+    ]},
+    {"name": "no_identity_no_session", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": null, "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": null, "expected_session": null}
+    ]},
+    {"name": "anonymous_id_counts", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": null, "anonymous_id": "anon-1", "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"}
+    ]},
+    {"name": "oauth_client_id_counts", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": null, "anonymous_id": null, "oauth_client_id": "client-1", "account_id": null, "expected_source": "inactivity", "expected_session": "@A"}
+    ]},
+    {"name": "window_slides_then_expires", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 1799999, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 3599998, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 5399998, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@B"},
+      {"at_ms": 5399999, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@B"}
+    ]},
+    {"name": "earlier_request_counts_as_no_gap", "steps": [
+      {"at_ms": 1800000, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 3599999, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"}
+    ]},
+    {"name": "keyed_by_server_client_and_identity", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "Cursor", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@B"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u2", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@C"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-2", "expected_source": "inactivity", "expected_session": "@D"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": "client-1", "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@E"},
+      {"at_ms": 0, "server_name": "other-server", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@F"},
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": null, "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@G"},
+      {"at_ms": 0, "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": "acct-1", "expected_source": "inactivity", "expected_session": "@A", "server_name": "srv"}
+    ]},
+    {"name": "conversation_requests_do_not_extend_the_window", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 1799999, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": {"openai/session": "v1/conv-example-0001"}, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_conversation", "expected_session": "sha256:222abee5c4827d63"},
+      {"at_ms": 1800000, "server_name": "srv", "issued": null, "header": null, "client_name": "openai-mcp", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@B"}
+    ]},
+    {"name": "sessions_do_not_touch_the_window", "steps": [
+      {"at_ms": 0, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@A"},
+      {"at_ms": 1799999, "server_name": "srv", "issued": null, "header": "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6", "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "client_header", "expected_session": "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"},
+      {"at_ms": 1800000, "server_name": "srv", "issued": null, "header": null, "client_name": "claude-code", "meta": null, "user_id": "u1", "anonymous_id": null, "oauth_client_id": null, "account_id": null, "expected_source": "inactivity", "expected_session": "@B"}
+    ]}
+  ]
+}

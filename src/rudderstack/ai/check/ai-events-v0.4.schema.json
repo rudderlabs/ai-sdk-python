@@ -1186,7 +1186,11 @@
         "mcp_session_id": {
           "type": "string",
           "minLength": 1,
-          "description": "The session ID the server transport issued, sent as is. Without one, a client-sent Mcp-Session-Id header counts only as a UUID (8-4-4-4-12 hex digits) or 32 hex digits, in either case and not all zeros; absent otherwise."
+          "description": "The session ID the server transport issued, sent as is. Without one, a client-sent Mcp-Session-Id header counts only as a UUID (8-4-4-4-12 hex digits) or 32 hex digits, in either case and not all zeros; any other header sends none. With neither (no session), the SDK derives one: a hash of the client's conversation ID from the request's _meta (sha256: plus 16 hex characters), else a UUID minted for the server, client and identity that lasts until 30 minutes pass without a request, per process; absent when neither applies (spec/fixtures/mcp-derived-session-v0.1.json)."
+        },
+        "mcp_session_id_source": {
+          "enum": ["transport", "client_header", "client_conversation", "inactivity"],
+          "description": "Since v0.4 (SDK-7667). Where mcp_session_id came from: the transport issued it, the client's Mcp-Session-Id header, a hash of the client's conversation ID, or a session minted after 30 minutes without a request. Sent only with mcp_session_id."
         },
         "server_name": {
           "type": "string",
@@ -1408,7 +1412,7 @@
         "call_index": {
           "type": "integer",
           "minimum": 0,
-          "description": "Position of this call within its MCP session (its mcp_session_id, or a client-sent Mcp-Session-Id that is not sent), else its interaction_id."
+          "description": "Position of this call within its MCP session (its mcp_session_id, or a client-sent Mcp-Session-Id that is not sent), else its interaction_id, else its derived mcp_session_id (mcp_session_id_source client_conversation or inactivity). Counted per process."
         },
         "ms_since_previous_call": {
           "type": "number",
