@@ -366,6 +366,7 @@ class _Identity:
     state_user: str = ""
     state_account: str = ""
     state_anonymous: str = ""
+    state_oauth_client: str = ""
 
     def set_id(self, key: str, raw: Any) -> None:
         """Set an id (capped) and, for user/account/anonymous, the uncapped value state is keyed by."""
@@ -373,6 +374,8 @@ class _Identity:
         setattr(self, key, None if raw is None else _cap(str(raw), cap))
         if key in ("user_id", "account_id", "anonymous_id"):
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
+        elif key == "oauth_client_id":
+            self.state_oauth_client = "" if raw is None else str(raw)
 
 
 def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
@@ -761,7 +764,12 @@ def _derive_session(
         return (sid, "client_header") if sid else (None, None)
     if sid := _conversation_session(client_name, meta):
         return sid, "client_conversation"
-    who = (identity.oauth_client_id, identity.state_user or identity.state_anonymous)
+    # Blank values are absent; the key keeps the raw, uncapped value of those that qualify.
+    oauth, user, anonymous = (
+        v if v.strip(_WHITE_SPACE) else ""
+        for v in (identity.state_oauth_client, identity.state_user, identity.state_anonymous)
+    )
+    who = (oauth, user or anonymous)
     if not any(who):
         return None, None
     key = _caller_key(server_name, identity, client_name, *who)
@@ -852,6 +860,7 @@ class _Position:
     call_index: int
     retry_count: int
     ms_since_previous_call: int | None
+    counter_key: str | None = None  # the counter scope the position was allocated in
 
 
 @dataclass
@@ -2293,7 +2302,8 @@ class _Middleware:
         identity = _Identity(auth_method="none" if token is None else "oauth")
         if token is not None:
             identity.set_id("user_id", getattr(token, "subject", None))
-            identity.oauth_client_id = _cap(getattr(token, "client_id", None))
+            client_id = getattr(token, "client_id", None)
+            identity.set_id("oauth_client_id", client_id if isinstance(client_id, str) else None)
             scopes = getattr(token, "scopes", None)
             identity.token_scopes = _names(scopes) if isinstance(scopes, list) else None
         if self.identify is None:
@@ -2796,7 +2806,7 @@ class _Middleware:
             retries = self.state.arg_hashes.get((key, digest)) or 0
             if count_retry:
                 self.state.arg_hashes.set((key, digest), retries + 1)
-            position = _Position(scope.calls, retries, gap)
+            position = _Position(scope.calls, retries, gap, key)
             scope.calls += 1
         return position
 
@@ -3436,7 +3446,12 @@ class _Middleware:
                     context.run(send, ready.result() if allowed else None)
 
                 fields.add_done_callback(emit_ready)
-            if pending is not None and position is None:
+            # A position from another counter scope (the answer crossed the inactivity window) is not reused.
+            if (
+                pending is not None
+                and position is None
+                and (pending.position is None or pending.position.counter_key == self._scope_key(req))
+            ):
                 position = pending.position
         return position
 

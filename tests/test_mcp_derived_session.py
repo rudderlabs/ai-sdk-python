@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
+import mcp_types as types
 from mcp import Client
 
 from mcp_support import CLIENT_INFO, build_server, serve_http
@@ -15,6 +16,10 @@ from rudderstack.ai.mcp import wrap_mcp_server
 
 CONVERSATION = "6F1C2A8E-3B4D-4C5E-9F60-718293A4B5C6"
 HEADERS = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+
+
+async def accept(context, params):
+    return types.ElicitResult(action="accept", content={"ok": True})
 
 
 def calls(analytics):
@@ -104,3 +109,86 @@ async def test_declared_event_cannot_forge_the_session_source(local_analytics):
 
     for event in local_analytics.events:
         assert "mcp_session_id_source" not in event["properties"]
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def fake_clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(rmcp, "_monotonic", clock)
+    return clock
+
+
+def identity_from(identities):
+    queue = iter(identities)
+    return lambda auth: next(queue)
+
+
+async def test_blank_user_id_does_not_merge_anonymous_callers(local_analytics):
+    server = build_server()
+    ids = [{"user_id": " ", "anonymous_id": "anon-a"}, {"user_id": " ", "anonymous_id": "anon-b"}]
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identity_from(ids))
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await post_stateless(url, "claude-code")
+        await post_stateless(url, "claude-code")
+
+    first, second = calls(local_analytics)
+    assert first["mcp_session_id"] != second["mcp_session_id"]
+    assert first["retry_count"] == 0 and second["retry_count"] == 0
+
+
+async def test_blank_user_id_alone_gets_no_inactivity_session(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=lambda auth: {"user_id": " "})
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await post_stateless(url, "claude-code")
+
+    (call,) = calls(local_analytics)
+    assert not {"mcp_session_id", "mcp_session_id_source", "retry_count"} & call.keys()
+
+
+async def test_oauth_client_ids_differing_after_the_cap_get_separate_sessions(local_analytics):
+    server = build_server()
+    prefix = "c" * rmcp.ID_MAX_CHARS
+    ids = [{"oauth_client_id": prefix + "1"}, {"oauth_client_id": prefix + "2"}]
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identity_from(ids))
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await post_stateless(url, "claude-code")
+        await post_stateless(url, "claude-code")
+
+    first, second = calls(local_analytics)
+    assert first["oauth_client_id"] == second["oauth_client_id"]  # the event still carries the capped ID
+    assert first["mcp_session_id"] != second["mcp_session_id"]
+    assert first["retry_count"] == 0 and second["retry_count"] == 0
+
+
+async def test_input_answered_after_the_window_takes_the_next_position_in_the_new_session(
+    local_analytics, monkeypatch
+):
+    clock = fake_clock(monkeypatch)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=lambda auth: {"user_id": "u1"})
+    async with Client(server, mode="2026-07-28", client_info=CLIENT_INFO, elicitation_callback=accept) as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+        first = await c.session.call_tool("create_audience", {}, allow_input_required=True)
+        clock.now += 31 * 60
+        key = next(iter(first.input_requests or {}))
+        await c.call_tool(
+            "create_audience",
+            {},
+            input_responses={key: types.ElicitResult(action="accept", content={"ok": True})},
+            request_state=first.request_state,
+        )
+        await c.call_tool("create_audience", {})
+
+    add, answered, after = calls(local_analytics)
+    assert answered["mcp_session_id"] != add["mcp_session_id"]
+    assert answered["mcp_session_id"] == after["mcp_session_id"]
+    assert (answered["call_index"], after["call_index"]) == (0, 1)
+    assert "retry_count" not in answered and "retry_count" not in after  # an answer is no retry
