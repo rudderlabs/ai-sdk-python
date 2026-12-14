@@ -416,6 +416,7 @@ class _Request:
     initialize_receipt: _InitializeReceipt | None = None
     caller_model: Mapping[str, str] = field(default_factory=dict)
     """Read before the handler runs: middleware or the tool may change ``_meta``."""
+    requested_fields_at_receipt: bool = False
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -1000,6 +1001,9 @@ class _ServerState:
             self.pending.pop(old)
         if self.pending.set(key, pending):
             self.suppress_fields_until = now + _PENDING_TTL_S
+
+    def fields_outside_cooldown(self) -> bool:
+        return _now() >= max(self.suppress_fields_until, _server_fields_blocked_until)
 
 
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
@@ -2051,6 +2055,7 @@ class _Middleware:
                 client, "capabilities", None
             )
             version = getattr(ctx, "protocol_version", None)
+        requested_fields_at_receipt = "inputResponses" in params and self._requested_fields_allowed()
         identity = await self._identity(request, ctx)
         candidates = (
             params.get("clientInfo") if ctx.method == "initialize" else None,
@@ -2127,6 +2132,7 @@ class _Middleware:
             identity=identity,
             progress_requested=meta.get("progressToken") is not None,
             caller_model=caller_model,
+            requested_fields_at_receipt=requested_fields_at_receipt,
             started=started,
             session_key=_raw_header(request, "mcp-session-id")
             or _raw_id(getattr(connection, "session_id", None)),
@@ -3071,23 +3077,15 @@ class _Middleware:
             try:
                 result = await original(request, *args, **kwargs)
             except BaseException as exc:
-                if fields and outcome.accepted is None:
-                    with guard("mcp.elicitation"):
-                        # A known writer that did not run never accepted the question.
-                        metadata = kwargs.get("metadata", args[2] if len(args) > 2 else None)
-                        if getattr(metadata, "related_request_id", None) is not None:
-                            outbound = getattr(session, "_request_outbound", None)
-                        else:
-                            outbound = getattr(getattr(session, "_connection", None), "outbound", None)
-                        dispatcher = getattr(outbound, "_dispatcher", outbound)
-                        if getattr(getattr(dispatcher, "_write", None), "__rudderstack_ai_observed__", False):
-                            outcome.accepted = False
-                        if getattr(getattr(session, "_write_stream", None), "observes_elicitation", False):
-                            outcome.accepted = False
-                if outcome.accepted is False or type(exc).__name__ == "NoBackChannelError":
-                    fields = None
                 safe_call(
-                    middleware._elicited, asked, tool, None, _now() - started, exc, asked.request_id, fields
+                    middleware._elicited,
+                    asked,
+                    tool,
+                    None,
+                    _now() - started,
+                    exc,
+                    asked.request_id,
+                    fields if outcome.accepted else None,
                 )
                 raise
             finally:
@@ -3143,11 +3141,7 @@ class _Middleware:
                         if self.state.shared.set(pending_key, pending.at):
                             self.state.suppress_fields_until = _now() + _PENDING_TTL_S
                     self.state.add_pending(pending_key, pending)
-                    if (
-                        capture
-                        and not shared
-                        and _now() >= max(self.state.suppress_fields_until, _server_fields_blocked_until)
-                    ):
+                    if capture and not shared and self.state.fields_outside_cooldown():
                         pending.requested_fields = Future()
                         questions.append((pending.requested_fields, request))
 
@@ -3194,7 +3188,7 @@ class _Middleware:
     def _answered(self, req: _Request, name: str, event_tool_name: str | None = None) -> _Position | None:
         """2026-07-28: a retry carrying ``inputResponses`` completes the elicitations it answers."""
         state = req.params.get("requestState")
-        capture = self._requested_fields_allowed()
+        capture = req.requested_fields_at_receipt and self._requested_fields_allowed()
         position: _Position | None = None
         for key, response in _mapping(req.params.get("inputResponses")).items():
             action = _mapping(response).get("action")
@@ -3209,7 +3203,7 @@ class _Middleware:
             request_id = pending.request_id if pending is not None else None
             fields = pending.requested_fields if pending is not None else None
             emit = functools.partial(
-                safe_call, self._elicited, req, tool_name, action, waited, None, request_id
+                safe_call, self._elicited, req, tool_name, action, waited, None, request_id, continuation=True
             )
             if fields is None:
                 emit()
@@ -3239,6 +3233,8 @@ class _Middleware:
         exc: BaseException | None,
         request_id: str | None,
         requested_fields: list[str] | None = None,
+        *,
+        continuation: bool = False,
     ) -> None:
         props = self._common(req)
         # The schema requires an action: a request that failed was never answered.
@@ -3253,7 +3249,12 @@ class _Middleware:
                 kind = "invalid_request"  # the client refused it, e.g. no elicitation support
             props["error_type"] = kind
         # Names kept while capture was on are not sent once it is off, here or by a rewrap.
-        _put(props, "requested_fields", requested_fields if self._requested_fields_allowed() else None)
+        if (
+            requested_fields
+            and self._requested_fields_allowed()
+            and (not continuation or self.state.fields_outside_cooldown())
+        ):
+            props["requested_fields"] = requested_fields
         self._send("mcp_elicitation_completed", req, props)
 
     def identity_for(self, auth: Any) -> _Identity:

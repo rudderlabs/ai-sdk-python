@@ -204,8 +204,6 @@ class _InitializeReader(_Stream):
 
 
 class _InitializeWriter(_Stream):
-    observes_elicitation = True
-
     def __init__(
         self, stream: Any, reader: _InitializeReader, lowlevel: Any, *, stateless: bool = True
     ) -> None:

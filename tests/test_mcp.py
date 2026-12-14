@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -1417,7 +1418,7 @@ async def test_requested_fields_left_out_for_calls_under_one_key_and_calls_after
     assert all("requested_fields" not in p for p in elicited), elicited
 
 
-def continuation_server(local_analytics, *, capture_content=True):
+def continuation_server(local_analytics, *, capture_content=True, identify=None):
     async def call_tool(ctx, params):
         if params.input_responses:
             return types.CallToolResult(content=[])
@@ -1433,7 +1434,9 @@ def continuation_server(local_analytics, *, capture_content=True):
         )
 
     server = Server("continuation-mcp", on_call_tool=call_tool)
-    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture_content)
+    wrap_mcp_server(
+        server, analytics=local_analytics.client, capture_content=capture_content, identify=identify
+    )
     return server
 
 
@@ -1523,6 +1526,34 @@ async def test_requested_fields_left_out_after_server_state_eviction(local_analy
     assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
 
 
+@pytest.mark.parametrize("evicted_map", ["pending", "servers"])
+async def test_requested_fields_left_out_for_already_pending_question_after_eviction(
+    local_analytics, evicted_map
+):
+    limited(2 if evicted_map == "pending" else 1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        if evicted_map == "pending":
+            await continuation_post(http, 1, "older", url=True)
+        await continuation_post(http, 2, "A")
+        if evicted_map == "pending":
+            await continuation_post(http, 3, "newer", url=True)
+        else:
+            wrap_mcp_server(Server("other-mcp"), analytics=local_analytics.client)
+            rebuilt = continuation_server(local_analytics)
+            rebuilt_app = rebuilt.streamable_http_app(stateless_http=True, json_response=True)
+            async with (
+                rebuilt_app.router.lifespan_context(rebuilt_app),
+                continuation_http(rebuilt_app) as other,
+            ):
+                await continuation_post(other, 3, "A", url=True)
+        await continuation_post(http, 4, "A", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("2", "decline")
+    assert "requested_fields" not in declined
+
+
 @pytest.mark.parametrize("failure", [BrokenPipeError, TimeoutError])
 async def test_requested_fields_left_out_after_failed_input_required_write(local_analytics, failure):
     server = continuation_server(local_analytics)
@@ -1574,6 +1605,35 @@ async def test_requested_fields_registration_precedes_filter_and_write(local_ana
     assert registered == ["1"]
     (declined,) = props(local_analytics, "mcp_elicitation_completed")
     assert (declined["request_id"], declined["requested_fields"]) == ("1", ["later"])
+
+
+async def test_requested_fields_left_out_when_capture_is_off_before_identify(local_analytics):
+    identifying, resume = anyio.Event(), anyio.Event()
+
+    async def identify(auth, ctx):
+        if ctx.request_id == 2:
+            identifying.set()
+            await resume.wait()
+
+    rudderstack.ai.configure(capture_content=True)
+    server = continuation_server(local_analytics, capture_content=None, identify=identify)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        await continuation_post(http, 1, "A")
+        rudderstack.ai.configure(capture_content=False)
+
+        async def retry():
+            await continuation_post(http, 2, "A", decline=True)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(retry)
+            with anyio.fail_after(5):
+                await identifying.wait()
+            rudderstack.ai.configure(capture_content=True)
+            resume.set()
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("1", "decline")
+    assert "requested_fields" not in declined
 
 
 async def test_requested_fields_left_out_when_capture_is_off_during_retry(local_analytics):
@@ -1664,6 +1724,31 @@ async def test_requested_fields_left_out_after_failed_elicitation_write(
     assert elicited["elicitation_action"] == "cancel"
     assert "requested_fields" not in elicited
     assert elicited["request_id"] == props(local_analytics, "mcp_tool_called")[0]["request_id"]
+
+
+async def test_requested_fields_left_out_when_elicitation_write_is_unobserved(local_analytics):
+    async def fail_write(request):
+        raise BrokenPipeError("elicitation write failed")
+
+    server = asking_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    wrapped = middleware(server)
+    session = SimpleNamespace(send_request=fail_write)
+    ctx = SimpleNamespace(method="tools/call", request_id=1, params={}, session=session)
+    req = await wrapped._request(ctx)
+    question = types.ElicitRequestFormParams(
+        message="Continue?", requested_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    )
+    token = rmcp._asking.set(None)
+    try:
+        wrapped._watch_elicitation(ctx, req, "ask")
+        with pytest.raises(BrokenPipeError):
+            await session.send_request(types.ElicitRequest(params=question))
+    finally:
+        rmcp._asking.reset(token)
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited["elicitation_action"] == "cancel"
+    assert "requested_fields" not in elicited
 
 
 @pytest.mark.parametrize("mode", ERAS)
