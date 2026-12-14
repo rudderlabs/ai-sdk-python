@@ -1530,7 +1530,7 @@ class _ResponseWrites:
         if capture is not None:
             with capture.lock:
                 if not capture.closed and capture.matches(response):
-                    if not capture.pending and not capture.result_jobs:
+                    if not capture.pending and not capture.result_jobs and capture.input_keys is None:
                         capture.settle()
                         return
                     self.track(capture)
@@ -1565,6 +1565,8 @@ class _ResponseWrites:
                         or _mapping(message.get("result")).get("resultType") == "input_required"
                     ):
                         capture.wire = _mapping(message.get("result")) if "error" not in message else None
+                        if successful and capture.wire is not None and capture.input_keys is not None:
+                            safe_call(capture.input_keys, capture.wire)
                 capture.flush(successful and len(body) <= 1 << 20)
         except (ValueError, TypeError):
             pass
@@ -2583,8 +2585,9 @@ class _Middleware:
             raise
         completed = getattr(ctx, "handler_completed", None)
         completed = _now() if completed is None else completed
-        if _mapping(result).get("resultType") == "input_required":
-            safe_call(self._input_required, req, call.name, _mapping(result), call.position, call.event_name)
+        mapped = _mapping(result)
+        safe_call(self._input_required, req, call.name, mapped, call.position, call.event_name)
+        if mapped.get("resultType") == "input_required":
             return result
         self._ended(req, completed)
         capture = _response.get()
@@ -3039,9 +3042,9 @@ class _Middleware:
                 self._read_or_used(req, resource, name, None, kind)
             raise
         with guard("mcp.resource_or_prompt"):
-            if _mapping(result).get("resultType") == "input_required":
-                self._input_required(req, name, _mapping(result), None)
-            else:
+            mapped = _mapping(result)
+            self._input_required(req, name, mapped, None)
+            if mapped.get("resultType") != "input_required":
                 self._read_or_used(req, resource, name, result, None)
         return result
 
@@ -3140,14 +3143,18 @@ class _Middleware:
         position: _Position | None,
         event_tool_name: str | None = None,
     ) -> None:
-        """2026-07-28: keep each elicitation of an ``input_required`` result until the retry answers it."""
+        """Track original elicitations and check delivered keys for ambiguous retries."""
+        input_required = result.get("resultType") == "input_required"
+        if not input_required and META_PROTOCOL_VERSION not in _mapping(req.params.get("_meta")):
+            return
         state = result.get("requestState")
         tool_name = event_tool_name if req.method == "tools/call" else None
         response = _response.get()
         capture = response is not None and self.capture.fallback
         registered: set[str] = set()
         questions: dict[str, Future[list[str] | None]] = {}
-        for key, request in _mapping(result.get("inputRequests")).items():
+        requests = _mapping(result.get("inputRequests")) if input_required else {}
+        for key, request in requests.items():
             request = _mapping(request)
             if request.get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
@@ -3180,6 +3187,10 @@ class _Middleware:
             if delivered.get("resultType") != "input_required":
                 return {}
             delivered_state = delivered.get("requestState")
+            if isinstance(delivered_state, str):
+                delivered_state = self._unsealed_state(delivered_state)
+                if delivered_state is None:
+                    return {}
             requests = {
                 self._pending_key(req, name, key, delivered_state): _mapping(request)
                 for key, request in _mapping(delivered.get("inputRequests")).items()
@@ -3211,11 +3222,32 @@ class _Middleware:
                 return
             response.method = req.method
             response.input_keys = input_keys
+            if not input_required:
+                return
             response.result_jobs.append(settle)
         writes = getattr(getattr(response.writer, "_write_stream", None), "writes", None)
         if writes is not None:
             writes.track(response)
         response.start_hold()
+
+    def _unsealed_state(self, state: str) -> str | None:
+        """Read the handler-side state from the authenticated wire token for correlation only."""
+        try:
+            from mcp.server.request_state import InvalidRequestState, RequestStateBoundary
+        except ImportError:
+            return state
+        for middleware in self.server.middleware:
+            if middleware is self:
+                break
+            if isinstance(middleware, RequestStateBoundary):
+                try:
+                    plain = _mapping(json.loads(middleware._security.codec.unseal(state))).get("s")
+                except (InvalidRequestState, ValueError, TypeError):
+                    return None
+                if not isinstance(plain, str):
+                    return None
+                state = plain
+        return state
 
     def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:
         scope = self._scope(req) or (None,)

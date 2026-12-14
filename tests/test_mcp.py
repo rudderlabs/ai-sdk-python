@@ -1365,7 +1365,7 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, mo
         async with client(f"{url}/mcp" if url else server, mode, elicitation_callback=decline) as c:
             await c.call_tool("create_audience", {})
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
-    assert elicited.get("requested_fields") == (None if mode == "2026-07-28" else expected)
+    assert elicited.get("requested_fields") == expected
     assert "Create this audience" not in str(local_analytics.events)
 
 
@@ -1420,9 +1420,11 @@ async def test_requested_fields_left_out_for_calls_under_one_key_and_calls_after
     assert all("requested_fields" not in p for p in elicited), elicited
 
 
-def continuation_server(local_analytics, *, capture_content=True, identify=None, url_key="ask"):
+def continuation_server(
+    local_analytics, *, capture_content=True, identify=None, url_key="ask", complete=False
+):
     async def call_tool(ctx, params):
-        if params.input_responses:
+        if params.input_responses or (complete and params.arguments.get("url")):
             return types.CallToolResult(content=[])
         if params.arguments.get("url"):
             key = url_key
@@ -1617,9 +1619,11 @@ async def test_requested_fields_use_delivered_input_request(local_analytics, rep
         assert "requested_fields" not in declined
 
 
-@pytest.mark.parametrize("rewrite", ["key", "state", "unchanged"])
+@pytest.mark.parametrize("rewrite", ["key", "state", "complete", "unchanged"])
 async def test_requested_fields_require_an_unambiguous_delivered_key(local_analytics, rewrite):
-    server = continuation_server(local_analytics, url_key="other" if rewrite == "key" else "ask")
+    server = continuation_server(
+        local_analytics, url_key="other" if rewrite == "key" else "ask", complete=rewrite == "complete"
+    )
 
     async def outer(ctx, call_next):
         result = await call_next(ctx)
@@ -1628,6 +1632,14 @@ async def test_requested_fields_require_an_unambiguous_delivered_key(local_analy
                 result["inputRequests"]["ask"] = result["inputRequests"].pop("other")
             elif rewrite == "state":
                 result["requestState"] = {"B": "C", "A": "B"}[result["requestState"]]
+        elif rewrite == "complete" and ctx.request_id == 2:
+            assert result["resultType"] == "complete"
+            question = types.ElicitRequestURLParams(
+                message="Continue?", url="https://example.com", elicitation_id="url"
+            )
+            return types.InputRequiredResult(
+                input_requests={"ask": types.ElicitRequest(params=question)}, request_state="B"
+            ).model_dump(by_alias=True, exclude_none=True)
         return result
 
     server.middleware.insert(0, outer)
