@@ -1360,8 +1360,10 @@ async def test_elicitation_from_a_prompt(local_analytics, mode):
 async def test_requested_fields_only_with_content_capture_on(local_analytics, mode, capture, expected):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture)
-    async with client(server, mode, elicitation_callback=decline) as c:
-        await c.call_tool("create_audience", {})
+    app = server.streamable_http_app() if mode != "legacy" else None
+    with serve_http(app) if app is not None else contextlib.nullcontext() as url:
+        async with client(f"{url}/mcp" if url else server, mode, elicitation_callback=decline) as c:
+            await c.call_tool("create_audience", {})
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
     assert elicited.get("requested_fields") == expected
     assert "Create this audience" not in str(local_analytics.events)
@@ -1578,19 +1580,50 @@ async def test_requested_fields_left_out_after_failed_input_required_write(local
     assert props(local_analytics, "mcp_tool_called")[0]["call_index"] == 0
 
 
-async def test_requested_fields_registration_precedes_filter_and_write(local_analytics, monkeypatch):
+@pytest.mark.parametrize("replacement", ["form", "url", "different_key"])
+async def test_requested_fields_use_delivered_input_request(local_analytics, replacement):
+    server = continuation_server(local_analytics)
+    question = (
+        types.ElicitRequestURLParams(message="Continue?", url="https://example.com", elicitation_id="url")
+        if replacement == "url"
+        else types.ElicitRequestFormParams(
+            message="Continue?",
+            requested_schema={"type": "object", "properties": {"new": {"type": "boolean"}}},
+        )
+    )
+    delivered = types.InputRequiredResult(
+        input_requests={
+            "other" if replacement == "different_key" else "ask": types.ElicitRequest(params=question)
+        },
+        request_state="A",
+    ).model_dump(by_alias=True, exclude_none=True)
+
+    async def outer(ctx, call_next):
+        result = await call_next(ctx)
+        return delivered if result.get("resultType") == "input_required" else result
+
+    server.middleware.insert(0, outer)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        assert await continuation_post(http, 1, "A") == delivered
+        await continuation_post(http, 2, "A", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert declined["request_id"] == "1"
+    if replacement == "form":
+        assert declined["requested_fields"] == ["new"]
+    else:
+        assert "requested_fields" not in declined
+
+
+async def test_requested_fields_registration_precedes_write(local_analytics):
     server = continuation_server(local_analytics)
     app = server.streamable_http_app(stateless_http=True, json_response=True)
-    original_filter = rmcp._requested_fields
-    registered = []
-
-    def check_registration(request):
-        registered.extend(pending.request_id for _, pending in middleware(server).state.pending.items())
-        return original_filter(request)
 
     async def retry_during_write(scope, receive, send):
         async def observed(message):
             if b'"input_required"' in message.get("body", b""):
+                pending = middleware(server).state.pending
+                assert [waiting.request_id for _, waiting in pending.items()] == ["1"]
                 async with continuation_http(app) as other:
                     await continuation_post(other, 2, "A", decline=True)
                 assert not props(local_analytics, "mcp_elicitation_completed")
@@ -1599,10 +1632,8 @@ async def test_requested_fields_registration_precedes_filter_and_write(local_ana
 
         await app(scope, receive, observed)
 
-    monkeypatch.setattr(rmcp, "_requested_fields", check_registration)
     async with app.router.lifespan_context(app), continuation_http(retry_during_write) as http:
         await continuation_post(http, 1, "A")
-    assert registered == ["1"]
     (declined,) = props(local_analytics, "mcp_elicitation_completed")
     assert (declined["request_id"], declined["requested_fields"]) == ("1", ["later"])
 

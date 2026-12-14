@@ -1544,6 +1544,12 @@ class _ResponseWrites:
                 return
             capture = self.pending.get((type(request_id), request_id))
             if capture is not None and ("result" in message or "error" in message):
+                with capture.lock:
+                    if not capture.closed and (
+                        _mapping(capture.wire).get("resultType") == "input_required"
+                        or _mapping(message.get("result")).get("resultType") == "input_required"
+                    ):
+                        capture.wire = _mapping(message.get("result")) if "error" not in message else None
                 capture.flush(successful and len(body) <= 1 << 20)
         except (ValueError, TypeError):
             pass
@@ -3122,8 +3128,9 @@ class _Middleware:
         """2026-07-28: keep each elicitation of an ``input_required`` result until the retry answers it."""
         state = result.get("requestState")
         tool_name = event_tool_name if req.method == "tools/call" else None
-        capture = self.capture.fallback
-        questions: list[tuple[Future[list[str] | None], Any]] = []
+        response = _response.get()
+        capture = response is not None and self.capture.fallback
+        questions: list[tuple[str, Future[list[str] | None]]] = []
         for key, request in _mapping(result.get("inputRequests")).items():
             if _mapping(request).get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
@@ -3141,32 +3148,30 @@ class _Middleware:
                         if self.state.shared.set(pending_key, pending.at):
                             self.state.suppress_fields_until = _now() + _PENDING_TTL_S
                     self.state.add_pending(pending_key, pending)
-                    if capture and not shared and self.state.fields_outside_cooldown():
+                    if (
+                        capture
+                        and isinstance(key, str)
+                        and not shared
+                        and self.state.fields_outside_cooldown()
+                    ):
                         pending.requested_fields = Future()
-                        questions.append((pending.requested_fields, request))
+                        questions.append((key, pending.requested_fields))
 
-        if not questions:
-            return
-        # Insert before filtering so even a concurrent retry keeps its original correlation.
-        fields = []
-        for future, request in questions:
-            names = _requested_fields(request)
-            if names:
-                fields.append((future, names))
-            else:
-                future.set_result(None)
-        if not fields:
-            return
-        response = _response.get()
-        if response is None:
-            for future, names in fields:
-                future.set_result(names)
+        if response is None or not questions:
             return
 
         def settle(successful: bool) -> None:
-            accepted = successful and _mapping(response.delivered).get("resultType") == "input_required"
-            for future, names in fields:
-                future.set_result(names if accepted else None)
+            delivered = _mapping(response.delivered)
+            requests = (
+                _mapping(delivered.get("inputRequests"))
+                if successful and delivered.get("resultType") == "input_required"
+                else {}
+            )
+            for key, future in questions:
+                request = _mapping(requests.get(key))
+                future.set_result(
+                    _requested_fields(request) if request.get("method") == "elicitation/create" else None
+                )
 
         with response.lock:
             if response.closed:
