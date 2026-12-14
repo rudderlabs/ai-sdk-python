@@ -2343,6 +2343,41 @@
       "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'ai_llm_response_received': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nRESULT: PASS\n"
     },
     {
+      "name": "elicitation requested_fields with capture off",
+      "command": "check",
+      "captures": [
+        "mcp_requested_fields"
+      ],
+      "args": [],
+      "exit_code": 1,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'create_audience', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 1 of 1 tool calls\nevents: {'mcp_tool_called': 1, 'mcp_elicitation_completed': 1}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'rudderstack-ai': 2}\ninteractions: 0\nFAIL: #1 mcp_elicitation_completed: content sent with capture off: ['requested_fields']\nRESULT: FAIL\n"
+    },
+    {
+      "name": "elicitation requested_fields with capture on",
+      "command": "check",
+      "captures": [
+        "mcp_requested_fields"
+      ],
+      "args": [
+        "--capture-content"
+      ],
+      "exit_code": 0,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'create_audience', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 1 of 1 tool calls\nevents: {'mcp_tool_called': 1, 'mcp_elicitation_completed': 1}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'rudderstack-ai': 2}\ninteractions: 0\nRESULT: PASS\n"
+    },
+    {
+      "name": "capture policy: call_reason on does not allow requested_fields",
+      "command": "check",
+      "captures": [
+        "mcp_requested_fields"
+      ],
+      "args": [
+        "--capture-policy",
+        "{\"default\": false, \"call_reason\": true}"
+      ],
+      "exit_code": 1,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'create_audience', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 1 of 1 tool calls\nevents: {'mcp_tool_called': 1, 'mcp_elicitation_completed': 1}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'rudderstack-ai': 2}\ninteractions: 0\nFAIL: #1 mcp_elicitation_completed: content sent with capture off: ['requested_fields']\nRESULT: FAIL\n"
+    },
+    {
       "name": "stale browser ID with --client-surface",
       "command": "check",
       "captures": [

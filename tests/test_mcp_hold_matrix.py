@@ -1431,7 +1431,15 @@ def test_held_field_snapshot(local_analytics, transport, field):
             result.update(
                 resultType="input_required",
                 requestState="first-state",
-                inputRequests={"first": {"method": "elicitation/create"}},
+                inputRequests={
+                    "first": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "message": "Continue?",
+                            "requestedSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+                        },
+                    }
+                },
             )
         response = (
             types.JSONRPCError(
@@ -1467,6 +1475,10 @@ def test_held_field_snapshot(local_analytics, transport, field):
                         Error(types.ErrorData(code=-32602, message="first failure"))
                         if V1
                         else Error(code=-32602, message="first failure"),
+                    )
+                elif input_field:
+                    middleware._input_required(
+                        req, call.name, response.result, call.position, call.event_name
                     )
                 else:
                     middleware._tool_done(req, call, response.result)
@@ -1539,8 +1551,10 @@ def test_held_field_snapshot(local_analytics, transport, field):
                 gate.set()
         if input_field:
             key = middleware._pending_key(req, "lookup", "first", "first-state")
-            assert middleware.state.pending.get(key) is not None
-            assert middleware.state.pending.get(key).request_id == "1"
+            pending = middleware.state.pending.get(key)
+            assert pending is not None
+            assert pending.request_id == "1"
+            assert pending.requested_fields.result() == ["ok"]
             assert not local_analytics.named("mcp_tool_called")
             return
         event = local_analytics.named("mcp_tool_called")[0]

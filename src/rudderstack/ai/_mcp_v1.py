@@ -24,6 +24,7 @@ from .mcp import (
     _mapping,
     _Middleware,
     _now,
+    _observe_elicitation_write,
     _response,
     _ResponseCapture,
     _wire,
@@ -226,7 +227,7 @@ class _InitializeWriter(_Stream):
         if capture is not None:
             capture.snapshot(response)
         try:
-            with delivering(capture):
+            with delivering(capture), _observe_elicitation_write(response, self.stream):
                 await self.stream.send(message)
         except BaseException:
             if capture is not None:

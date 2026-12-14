@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from typing import Any
 
+import anyio
 import pytest
 
 from mcp_transport_support import add as _shared_add
@@ -34,7 +35,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import BaseModel
 
 from join_ids import ia
-from rudderstack.ai import _mcp_v1
+from rudderstack.ai import _mcp_v1, configure
 from rudderstack.ai import mcp as rmcp
 from rudderstack.ai.mcp import track_mcp_event_subscription, wrap_mcp_server
 
@@ -327,6 +328,61 @@ async def test_elicitations_are_credited_to_their_own_call(local_analytics):
         (ia("ia-second"), calls[ia("ia-second")]["request_id"], "create_audience"),
     ]
     assert all(e["elicitation_action"] == "accept" and e["duration_ms"] >= 0 for e in elicited)
+
+
+@pytest.mark.parametrize(
+    ("capture", "expected"),
+    [(True, ["ok"]), ({"default": True}, ["ok"]), (None, None), ({"call_reason": True}, None)],
+)
+async def test_requested_fields_only_with_content_capture_on(local_analytics, capture, expected):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture)
+    async with connect(server, elicitation_callback=accept) as c:
+        await c.call_tool("create_audience", {})
+    async with connect(server) as c:  # no elicitation callback: the client answers with an error
+        await c.call_tool("create_audience", {})
+    answered, failed = props(local_analytics, "mcp_elicitation_completed")
+    assert (answered.get("requested_fields"), failed.get("requested_fields")) == (expected, expected)
+    assert failed["error_type"] == "invalid_request"
+    assert "Create this audience" not in str(local_analytics.events)
+
+
+async def test_requested_fields_left_out_after_failed_elicitation_write(local_analytics, monkeypatch):
+    stream = anyio.streams.memory.MemoryObjectSendStream
+    send = stream.send
+
+    async def fail_write(self, item):
+        if rmcp._method(getattr(item, "message", None)) == "elicitation/create":
+            raise BrokenPipeError("elicitation write failed")
+        return await send(self, item)
+
+    monkeypatch.setattr(stream, "send", fail_write)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with connect(server, elicitation_callback=accept) as c:
+        assert (await c.call_tool("create_audience", {})).isError
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited["elicitation_action"] == "cancel"
+    assert "requested_fields" not in elicited
+
+
+@pytest.mark.parametrize("rewrap", [False, True])
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, rewrap):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True if rewrap else None)
+    configure(capture_content=not rewrap)
+
+    async def off_then_accept(context: Any, params: Any) -> Any:
+        if rewrap:
+            wrap_mcp_server(server, analytics=local_analytics.client, capture_content=False)
+        else:
+            configure(capture_content=False)
+        return await accept(context, params)
+
+    async with connect(server, elicitation_callback=off_then_accept) as c:
+        await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert "requested_fields" not in elicited
 
 
 @pytest.mark.parametrize("list_first", [True, False])

@@ -791,6 +791,11 @@ spec:
       description: How the client answered an elicitation.
       config:
         enum: [accept, decline, cancel]
+    - id: requested_fields
+      name: requested_fields
+      type: array
+      item_types: [string]
+      description: Opt-in. Names of the fields an MCP elicitation asked for, sorted by Unicode code point; a name the built-in masking rules would change is left out. Never the question or the answers.
     - id: capability
       name: capability
       type: string

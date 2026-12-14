@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -32,6 +33,7 @@ from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 from mcp.server.lowlevel import Server
+from mcp.shared._context_streams import ContextSendStream
 from mcp.shared.exceptions import MCPError
 
 import rudderstack.ai
@@ -1348,6 +1350,550 @@ async def test_elicitation_from_a_prompt(local_analytics, mode):
     assert elicited["elicitation_action"] == "decline" and "tool_name" not in elicited
     (used,) = props(local_analytics, "mcp_prompt_used")  # the interim input_required sends none
     assert (used["prompt_name"], used["tool_status"]) == ("confirm_prompt", "success")
+
+
+@pytest.mark.parametrize(
+    ("capture", "expected"),
+    [(True, ["ok"]), ({"default": True}, ["ok"]), (None, None), ({"call_reason": True}, None)],
+)
+@pytest.mark.parametrize("mode", ERAS)
+async def test_requested_fields_only_with_content_capture_on(local_analytics, mode, capture, expected):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture)
+    app = server.streamable_http_app() if mode != "legacy" else None
+    with serve_http(app) if app is not None else contextlib.nullcontext() as url:
+        async with client(f"{url}/mcp" if url else server, mode, elicitation_callback=decline) as c:
+            await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited.get("requested_fields") == expected
+    assert "Create this audience" not in str(local_analytics.events)
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("rewrap", [False, True])
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mode, rewrap):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True if rewrap else None)
+    rudderstack.ai.configure(capture_content=not rewrap)
+
+    async def off_then_decline(context: Any, params: Any) -> types.ElicitResult:
+        if rewrap:
+            wrap_mcp_server(server, analytics=local_analytics.client, capture_content=False)
+        else:
+            rudderstack.ai.configure(capture_content=False)
+        return await decline(context, params)
+
+    async with client(server, mode, elicitation_callback=off_then_decline) as c:
+        await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert "requested_fields" not in elicited
+
+
+async def test_requested_fields_left_out_for_calls_under_one_key_and_calls_after_them(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    rudderstack.ai.configure(capture_content=True)
+    charlie_asked, alpha_done = anyio.Event(), anyio.Event()
+
+    async def charlie_answers(context: Any, params: Any) -> types.ElicitResult:
+        charlie_asked.set()
+        await alpha_done.wait()
+        return await decline(context, params)
+
+    async with (
+        client(server, "2026-07-28", elicitation_callback=decline) as bravo,
+        client(server, "2026-07-28", elicitation_callback=charlie_answers) as charlie,
+        anyio.create_task_group() as tg,
+    ):
+        # Bravo waits under Alpha's key and retries first; Charlie asks before Alpha retries.
+        async def alpha_answers(context: Any, params: Any) -> types.ElicitResult:
+            await bravo.call_tool("create_audience", {})
+            tg.start_soon(charlie.call_tool, "create_audience", {})
+            await charlie_asked.wait()
+            return await decline(context, params)
+
+        async with client(server, "2026-07-28", elicitation_callback=alpha_answers) as alpha:
+            await alpha.call_tool("create_audience", {})
+        alpha_done.set()
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert len(elicited) == 3
+    assert all("requested_fields" not in p for p in elicited), elicited
+
+
+def continuation_server(
+    local_analytics, *, capture_content=True, identify=None, url_key="ask", complete=False
+):
+    def ask(ctx, params, completed):
+        url = (getattr(params, "arguments", None) or {}).get("url") or (complete and ctx.request_id == 2)
+        if params.input_responses or (complete and url):
+            return completed
+        if url:
+            key = url_key
+            question = types.ElicitRequestURLParams(
+                message="Continue?", url="https://example.com", elicitation_id="url"
+            )
+        else:
+            key = "ask"
+            form = {"type": "object", "properties": {"later": {"type": "boolean"}}}
+            question = types.ElicitRequestFormParams(message="Continue?", requested_schema=form)
+        return types.InputRequiredResult(
+            input_requests={key: types.ElicitRequest(params=question)}, request_state=params.request_state
+        )
+
+    async def call_tool(ctx, params):
+        return ask(ctx, params, types.CallToolResult(content=[]))
+
+    async def get_prompt(ctx, params):
+        return ask(ctx, params, types.GetPromptResult(messages=[]))
+
+    async def read_resource(ctx, params):
+        return ask(ctx, params, types.ReadResourceResult(contents=[]))
+
+    server = Server(
+        "continuation-mcp", on_call_tool=call_tool, on_get_prompt=get_prompt, on_read_resource=read_resource
+    )
+    wrap_mcp_server(
+        server, analytics=local_analytics.client, capture_content=capture_content, identify=identify
+    )
+    return server
+
+
+async def continuation_post(http, request_id, state, *, url=False, decline=False, method="tools/call"):
+    params = (
+        {"uri": "test://ask"}
+        if method == "resources/read"
+        else {"name": "ask", **({"arguments": {"url": url}} if method == "tools/call" else {})}
+    )
+    response = await http.post(
+        "/mcp",
+        headers={"mcp-method": method, "mcp-name": params.get("uri", "ask")},
+        json={
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": {
+                **params,
+                "requestState": state,
+                **({"inputResponses": {"ask": {"action": "decline"}}} if decline else {}),
+                "_meta": {
+                    types.PROTOCOL_VERSION_META_KEY: "2026-07-28",
+                    types.CLIENT_CAPABILITIES_META_KEY: {"elicitation": {"form": {}, "url": {}}},
+                    INTERACTION: ia("ia-requested-fields"),
+                },
+            },
+        },
+    )
+    response.raise_for_status()
+    return response.json()["result"]
+
+
+def continuation_http(app):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+        headers={
+            "accept": "application/json, text/event-stream",
+            "host": "localhost:8000",
+            "mcp-protocol-version": "2026-07-28",
+        },
+    )
+
+
+@pytest.mark.parametrize("evicted_map", ["pending", "shared"])
+async def test_requested_fields_left_out_after_capacity_eviction(local_analytics, clock, evicted_map):
+    limited(1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        await continuation_post(http, 1, "A", url=True)
+        if evicted_map == "shared":
+            await continuation_post(http, 2, "A", url=True)
+            await continuation_post(http, 3, "A", decline=True)
+        await continuation_post(http, 4, "B", url=True)
+        if evicted_map == "shared":
+            await continuation_post(http, 5, "B", url=True)
+            await continuation_post(http, 6, "B", decline=True)
+        await continuation_post(http, 7, "A")
+        await continuation_post(http, 8, "A", decline=True)
+        declined = props(local_analytics, "mcp_elicitation_completed")[-1]
+        assert declined["elicitation_action"] == "decline"
+        assert "requested_fields" not in declined
+        clock.now += rmcp._PENDING_TTL_S + 1
+        await continuation_post(http, 9, "C")
+        await continuation_post(http, 10, "C", decline=True)
+    assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
+
+
+async def test_requested_fields_left_out_after_server_state_eviction(local_analytics, clock):
+    limited(1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        await continuation_post(http, 1, "A", url=True)
+
+    wrap_mcp_server(Server("other-mcp"), analytics=local_analytics.client)
+    rebuilt = continuation_server(local_analytics)
+    assert middleware(rebuilt).state is not middleware(server).state
+    app = rebuilt.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        await continuation_post(http, 2, "A")
+        await continuation_post(http, 3, "A", decline=True)
+        (declined,) = props(local_analytics, "mcp_elicitation_completed")
+        assert declined["elicitation_action"] == "decline"
+        assert "requested_fields" not in declined
+        clock.now += rmcp._PENDING_TTL_S + 1
+        await continuation_post(http, 4, "B")
+        await continuation_post(http, 5, "B", decline=True)
+    assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
+
+
+async def test_requested_fields_left_out_when_live_server_states_overlap(local_analytics, clock):
+    limited(1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as original:
+        await continuation_post(original, 1, "control")
+        await continuation_post(original, 2, "control", decline=True)
+        assert props(local_analytics, "mcp_elicitation_completed")[-1]["requested_fields"] == ["later"]
+
+        wrap_mcp_server(Server("other-mcp"), analytics=local_analytics.client)
+        rebuilt = continuation_server(local_analytics)
+        rebuilt_app = rebuilt.streamable_http_app(stateless_http=True, json_response=True)
+        async with (
+            rebuilt_app.router.lifespan_context(rebuilt_app),
+            continuation_http(rebuilt_app) as http,
+        ):
+            clock.now += rmcp._PENDING_TTL_S + 1
+            await continuation_post(original, 3, "A", url=True)
+            await continuation_post(http, 4, "A")
+            clock.now += 1
+            await continuation_post(http, 5, "A", decline=True)
+
+    _, declined = props(local_analytics, "mcp_elicitation_completed")
+    assert declined["elicitation_action"] == "decline"
+    assert "requested_fields" not in declined
+
+
+@pytest.mark.parametrize("evicted_map", ["pending", "servers"])
+async def test_requested_fields_left_out_for_already_pending_question_after_eviction(
+    local_analytics, evicted_map
+):
+    limited(2 if evicted_map == "pending" else 1)
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        if evicted_map == "pending":
+            await continuation_post(http, 1, "older", url=True)
+        await continuation_post(http, 2, "A")
+        if evicted_map == "pending":
+            await continuation_post(http, 3, "newer", url=True)
+        else:
+            wrap_mcp_server(Server("other-mcp"), analytics=local_analytics.client)
+            rebuilt = continuation_server(local_analytics)
+            rebuilt_app = rebuilt.streamable_http_app(stateless_http=True, json_response=True)
+            async with (
+                rebuilt_app.router.lifespan_context(rebuilt_app),
+                continuation_http(rebuilt_app) as other,
+            ):
+                await continuation_post(other, 3, "A", url=True)
+        await continuation_post(http, 4, "A", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("2", "decline")
+    assert "requested_fields" not in declined
+
+
+@pytest.mark.parametrize("failure", [BrokenPipeError, TimeoutError])
+async def test_requested_fields_left_out_after_failed_input_required_write(local_analytics, failure):
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+
+    async def fail_write(scope, receive, send):
+        async def observed(message):
+            if b'"input_required"' in message.get("body", b""):
+                raise failure("input_required write failed")
+            await send(message)
+
+        await app(scope, receive, observed)
+
+    async with app.router.lifespan_context(app), continuation_http(fail_write) as http:
+        with pytest.raises(failure, match="input_required write failed"):
+            await continuation_post(http, 1, "A")
+        await continuation_post(http, 2, "A", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert declined["elicitation_action"] == "decline"
+    assert "requested_fields" not in declined
+    assert declined["request_id"] == "1"
+    assert props(local_analytics, "mcp_tool_called")[0]["call_index"] == 0
+
+
+@pytest.mark.parametrize("replacement", ["form", "url", "different_key"])
+async def test_requested_fields_use_delivered_input_request(local_analytics, replacement):
+    server = continuation_server(local_analytics)
+    question = (
+        types.ElicitRequestURLParams(message="Continue?", url="https://example.com", elicitation_id="url")
+        if replacement == "url"
+        else types.ElicitRequestFormParams(
+            message="Continue?",
+            requested_schema={"type": "object", "properties": {"new": {"type": "boolean"}}},
+        )
+    )
+    delivered = types.InputRequiredResult(
+        input_requests={
+            "other" if replacement == "different_key" else "ask": types.ElicitRequest(params=question)
+        },
+        request_state="A",
+    ).model_dump(by_alias=True, exclude_none=True)
+
+    async def outer(ctx, call_next):
+        result = await call_next(ctx)
+        return delivered if result.get("resultType") == "input_required" else result
+
+    server.middleware.insert(0, outer)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        assert await continuation_post(http, 1, "A") == delivered
+        await continuation_post(http, 2, "A", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert declined["request_id"] == "1"
+    if replacement == "form":
+        assert declined["requested_fields"] == ["new"]
+    else:
+        assert "requested_fields" not in declined
+
+
+@pytest.mark.parametrize(
+    ("method", "rewrite"),
+    [
+        ("tools/call", "key"),
+        ("tools/call", "state"),
+        ("tools/call", "unchanged"),
+        *(
+            (method, rewrite)
+            for method in ("tools/call", "prompts/get", "resources/read")
+            for rewrite in ("complete", "raised")
+        ),
+    ],
+)
+async def test_requested_fields_require_an_unambiguous_delivered_key(local_analytics, method, rewrite):
+    server = continuation_server(
+        local_analytics, url_key="other" if rewrite == "key" else "ask", complete=rewrite == "complete"
+    )
+
+    async def inner(ctx, call_next):
+        if rewrite == "raised" and ctx.request_id == 2:
+            raise PermissionError("ask for authorization")
+        return await call_next(ctx)
+
+    async def outer(ctx, call_next):
+        try:
+            result = await call_next(ctx)
+        except PermissionError as exc:
+            if rewrite != "raised" or str(exc) != "ask for authorization":
+                raise
+            result = {}
+        if result.get("resultType") == "input_required":
+            if rewrite == "key" and "other" in result["inputRequests"]:
+                result["inputRequests"]["ask"] = result["inputRequests"].pop("other")
+            elif rewrite == "state":
+                result["requestState"] = {"B": "C", "A": "B"}[result["requestState"]]
+        elif rewrite in {"complete", "raised"} and ctx.request_id == 2:
+            if rewrite == "complete":
+                assert result["resultType"] == "complete"
+            question = types.ElicitRequestURLParams(
+                message="Continue?", url="https://example.com", elicitation_id="url"
+            )
+            return types.InputRequiredResult(
+                input_requests={"ask": types.ElicitRequest(params=question)}, request_state="B"
+            ).model_dump(by_alias=True, exclude_none=True)
+        return result
+
+    server.middleware.insert(0, outer)
+    server.middleware.append(inner)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        form = await continuation_post(http, 1, "B", method=method)
+        assert form["requestState"] == ("C" if rewrite == "state" else "B")
+        assert form["inputRequests"]["ask"]["params"]["mode"] == "form"
+        if rewrite != "unchanged":
+            url = await continuation_post(
+                http, 2, "A" if rewrite == "state" else "B", url=True, method=method
+            )
+            assert url["requestState"] == "B"
+            assert url["inputRequests"]["ask"]["params"]["mode"] == "url"
+        await continuation_post(http, 3, "B", decline=True, method=method)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("1", "decline")
+    if rewrite == "unchanged":
+        assert declined["requested_fields"] == ["later"]
+    else:
+        assert "requested_fields" not in declined, declined.get("requested_fields")
+
+
+async def test_requested_fields_registration_precedes_write(local_analytics):
+    server = continuation_server(local_analytics)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+
+    async def retry_during_write(scope, receive, send):
+        async def observed(message):
+            if b'"input_required"' in message.get("body", b""):
+                pending = middleware(server).state.pending
+                assert [waiting.request_id for _, waiting in pending.items()] == ["1"]
+                async with continuation_http(app) as other:
+                    await continuation_post(other, 2, "A", decline=True)
+                assert not props(local_analytics, "mcp_elicitation_completed")
+                assert props(local_analytics, "mcp_tool_called")[0]["call_index"] == 0
+            await send(message)
+
+        await app(scope, receive, observed)
+
+    async with app.router.lifespan_context(app), continuation_http(retry_during_write) as http:
+        await continuation_post(http, 1, "A")
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["requested_fields"]) == ("1", ["later"])
+
+
+async def test_requested_fields_left_out_when_capture_is_off_before_identify(local_analytics):
+    identifying, resume = anyio.Event(), anyio.Event()
+
+    async def identify(auth, ctx):
+        if ctx.request_id == 2:
+            identifying.set()
+            await resume.wait()
+
+    rudderstack.ai.configure(capture_content=True)
+    server = continuation_server(local_analytics, capture_content=None, identify=identify)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        await continuation_post(http, 1, "A")
+        rudderstack.ai.configure(capture_content=False)
+
+        async def retry():
+            await continuation_post(http, 2, "A", decline=True)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(retry)
+            with anyio.fail_after(5):
+                await identifying.wait()
+            rudderstack.ai.configure(capture_content=True)
+            resume.set()
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("1", "decline")
+    assert "requested_fields" not in declined
+
+
+async def test_requested_fields_left_out_when_capture_is_off_during_retry(local_analytics):
+    rudderstack.ai.configure(capture_content=True)
+    server = continuation_server(local_analytics, capture_content=None)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+
+    async def retry_during_write(scope, receive, send):
+        async def observed(message):
+            if b'"input_required"' in message.get("body", b""):
+                rudderstack.ai.configure(capture_content=False)
+                async with continuation_http(app) as other:
+                    await continuation_post(other, 2, "A", decline=True)
+                assert not props(local_analytics, "mcp_elicitation_completed")
+                rudderstack.ai.configure(capture_content=True)
+            await send(message)
+
+        await app(scope, receive, observed)
+
+    async with app.router.lifespan_context(app), continuation_http(retry_during_write) as http:
+        await continuation_post(http, 1, "A")
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("1", "decline")
+    assert "requested_fields" not in declined
+
+
+def asking_server(**send: Any) -> Server[Any]:
+    """``ask`` elicits an ``ok`` field and ignores failures; ``send`` goes to ``send_request``."""
+    tool = types.Tool(name="ask", input_schema={"type": "object", "properties": {}})
+
+    async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[tool])
+
+    async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        form = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+        question = types.ElicitRequestFormParams(message="secret-question?", requested_schema=form)
+        with contextlib.suppress(Exception):
+            await ctx.session.send_request(types.ElicitRequest(params=question), types.ElicitResult, **send)
+        return types.CallToolResult(content=[])
+
+    return Server("asking-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+
+
+async def test_requested_fields_when_the_elicitation_fails(local_analytics):
+    """The client cannot answer, the request cannot be sent, or the server stops waiting."""
+
+    async def hang(context: Any, params: Any) -> types.ElicitResult:
+        await anyio.sleep_forever()
+        raise AssertionError
+
+    server = asking_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with client(server, "legacy") as c:  # no elicitation callback
+        await c.call_tool("ask", {})
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        async with Client(streamable_http_client(f"{url}/mcp"), mode="legacy") as c:  # no back-channel
+            await c.call_tool("ask", {})
+    slow = asking_server(request_read_timeout_seconds=0.05)
+    wrap_mcp_server(slow, analytics=local_analytics.client, capture_content=True)
+    async with client(slow, "legacy", elicitation_callback=hang) as c:
+        await c.call_tool("ask", {})
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert [(e["error_type"], e.get("requested_fields")) for e in elicited] == [
+        ("invalid_request", ["ok"]),
+        ("invalid_request", None),
+        ("timeout", ["ok"]),
+    ]
+    assert "secret-question" not in str(local_analytics.events)
+
+
+@pytest.mark.parametrize("failure", [BrokenPipeError, TimeoutError])
+async def test_requested_fields_left_out_after_failed_elicitation_write(
+    local_analytics, monkeypatch, failure
+):
+    send = ContextSendStream.send
+
+    async def fail_write(self, item):
+        if rmcp._method(getattr(item, "message", None)) == "elicitation/create":
+            raise failure("elicitation write failed")
+        return await send(self, item)
+
+    monkeypatch.setattr(ContextSendStream, "send", fail_write)
+    server = asking_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with client(server, "legacy", elicitation_callback=accept) as c:
+        await c.call_tool("ask", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited["elicitation_action"] == "cancel"
+    assert "requested_fields" not in elicited
+    assert elicited["request_id"] == props(local_analytics, "mcp_tool_called")[0]["request_id"]
+
+
+async def test_requested_fields_left_out_when_elicitation_write_is_unobserved(local_analytics):
+    async def fail_write(request):
+        raise BrokenPipeError("elicitation write failed")
+
+    server = asking_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    wrapped = middleware(server)
+    session = SimpleNamespace(send_request=fail_write)
+    ctx = SimpleNamespace(method="tools/call", request_id=1, params={}, session=session)
+    req = await wrapped._request(ctx)
+    question = types.ElicitRequestFormParams(
+        message="Continue?", requested_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    )
+    token = rmcp._asking.set(None)
+    try:
+        wrapped._watch_elicitation(ctx, req, "ask")
+        with pytest.raises(BrokenPipeError):
+            await session.send_request(types.ElicitRequest(params=question))
+    finally:
+        rmcp._asking.reset(token)
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited["elicitation_action"] == "cancel"
+    assert "requested_fields" not in elicited
 
 
 @pytest.mark.parametrize("mode", ERAS)
