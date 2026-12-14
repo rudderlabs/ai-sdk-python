@@ -73,6 +73,23 @@ def test_bundled_schemas_are_the_spec():
     assert json.loads(Path(bundled(SPEC_FILE)).read_text())["$id"].endswith(ai.SPEC_VERSION)
 
 
+@pytest.mark.parametrize(("count", "keyword"), [(0, "minItems"), (1, None), (100, None), (101, "maxItems")])
+def test_elicitation_requested_fields_array_bounds(tmp_path, count, keyword):
+    fixture = FIXTURES / "migration-check" / "mcp_requested_fields.jsonl"
+    tool_call, elicitation = fixture.read_text(encoding="utf-8").splitlines()
+    event = json.loads(elicitation)
+    event["properties"]["requested_fields"] = [f"field{index}" for index in range(count)]
+    capture = tmp_path / "events.jsonl"
+    capture.write_text(f"{tool_call}\n{json.dumps(event)}\n", encoding="utf-8")
+
+    code, out, err = run_cli(str(capture), "--capture-content")
+    assert code == (0 if keyword is None else 1), err or out
+    if keyword is not None:
+        assert [line for line in out.splitlines() if line.startswith("FAIL:")] == [
+            f"FAIL: #1 mcp_elicitation_completed (spec): properties.requested_fields: fails {keyword}"
+        ]
+
+
 def test_schema_overrides(tmp_path):
     capture = str(FIXTURES / "migration-check" / "pass.jsonl")
     spec, client = str(ROOT / "spec" / SPEC_FILE), str(ROOT / "spec" / CLIENT_FILE)
@@ -261,9 +278,19 @@ def test_without_the_check_extra_the_command_names_it():
     )
 
 
-def test_invalid_schema_override_exits_2(tmp_path):
-    bad = tmp_path / "bad-pattern.json"
-    bad.write_text('{"$id": "https://example.com/c", "$defs": {"ai_user_action": {"pattern": "["}}}')
+@pytest.mark.parametrize(
+    "definition",
+    [
+        {"pattern": "["},
+        {"minItems": -1},
+        {"maxItems": -1},
+        {"minItems": 1.5},
+        {"maxItems": 1.5},
+    ],
+)
+def test_invalid_schema_override_exits_2(tmp_path, definition):
+    bad = tmp_path / "bad-schema.json"
+    bad.write_text(json.dumps({"$id": "https://example.com/c", "$defs": {"ai_user_action": definition}}))
     empty = str(FIXTURES / "migration-check" / "empty.jsonl")
     assert run_cli(empty, "--no-ai-events", "--client-schema", str(bad)) == (
         2,
