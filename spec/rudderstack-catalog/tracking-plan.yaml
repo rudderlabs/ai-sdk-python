@@ -368,6 +368,7 @@ spec:
         - property: '#property:request_id'
         - property: '#property:duration_ms'
         - property: '#property:error_type'
+        - property: '#property:requested_fields'
         - property: '#property:server_version'
         - property: '#property:oauth_client_id'
         - property: '#property:auth_method'

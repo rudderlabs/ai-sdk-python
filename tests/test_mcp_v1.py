@@ -329,6 +329,23 @@ async def test_elicitations_are_credited_to_their_own_call(local_analytics):
     assert all(e["elicitation_action"] == "accept" and e["duration_ms"] >= 0 for e in elicited)
 
 
+@pytest.mark.parametrize(
+    ("capture", "expected"),
+    [(True, ["ok"]), ({"default": True}, ["ok"]), (None, None), ({"call_reason": True}, None)],
+)
+async def test_requested_fields_only_with_content_capture_on(local_analytics, capture, expected):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture)
+    async with connect(server, elicitation_callback=accept) as c:
+        await c.call_tool("create_audience", {})
+    async with connect(server) as c:  # no elicitation callback: the client answers with an error
+        await c.call_tool("create_audience", {})
+    answered, failed = props(local_analytics, "mcp_elicitation_completed")
+    assert (answered.get("requested_fields"), failed.get("requested_fields")) == (expected, expected)
+    assert failed["error_type"] == "invalid_request"
+    assert "Create this audience" not in str(local_analytics.events)
+
+
 @pytest.mark.parametrize("list_first", [True, False])
 async def test_resource_names_normalized_once(local_analytics, list_first):
     template = "memo://" + "a" * 309 + "/{id}"

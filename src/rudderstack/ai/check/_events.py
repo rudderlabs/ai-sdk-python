@@ -307,6 +307,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             leaked.add("feedback_text")
         if capture.intent_summary is False and "intent_summary" in props:
             leaked.add("intent_summary")
+        if not capture.fallback and name == "mcp_elicitation_completed" and "requested_fields" in props:
+            leaked.add("requested_fields")
         if leaked:
             problems.append(f"{where}: content sent with capture off: {sorted(leaked)}")
         if system and user:

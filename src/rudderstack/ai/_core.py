@@ -1007,7 +1007,7 @@ def fit_properties(
 
     An oversized event keeps its metrics rather than being dropped whole: a call's ``input_messages``
     shrink first (oldest after the system prompt, then the longest strings), then captured text goes
-    (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``,
+    (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``, ``requested_fields``,
     ``action_details.feedback_text``), then ``tool_breakdown`` and ``usage_breakdown`` entries from the end.
     """
     if _properties_bytes(properties) <= budget:
@@ -1047,7 +1047,7 @@ def fit_properties(
             del p["input_truncated"]
         if fits():
             return trimmed()
-    for key in ("output_text", "output_tool_calls", "response_text", "prompt_text"):
+    for key in ("output_text", "output_tool_calls", "response_text", "prompt_text", "requested_fields"):
         if key in p:
             del p[key]
             if fits():

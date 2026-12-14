@@ -16,7 +16,7 @@ with ai_interaction(user_id="u", capture_content={"llm_calls": False}):  # the r
 
 | Key | Sends |
 | --- | --- |
-| `default` | Every key not set at this level (not `intent_summary` or `spans["http"]`). |
+| `default` | Every key not set at this level (not `intent_summary` or `spans["http"]`), and MCP `requested_fields`. |
 | `answer_text` | `prompt_text` and `response_text`. |
 | `llm_calls` | `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (with `emit_llm_calls`). |
 | `spans` | Span content: a bool for all kinds but `http`, or `{"default", "messages", "tool_calls", "http"}`, see below. |

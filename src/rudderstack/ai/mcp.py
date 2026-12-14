@@ -554,6 +554,28 @@ def _client_text(value: Any) -> str | None:
     return _cut_unexposed(masked, LABEL_MAX_CHARS)
 
 
+def _requested_fields(params: Any) -> list[str] | None:
+    """``requested_fields`` of a form elicitation (shared requested-fields fixture).
+
+    The top-level property names of its ``requestedSchema`` in code point order, each cut to
+    ``LABEL_MAX_CHARS``, deduplicated, at most ``LIST_MAX_ITEMS``. The server builds this schema at
+    call time, so a name the built-in rules would mask, whole or cut, is left out.
+    """
+    params = _mapping(params)
+    properties = _mapping(params.get("requestedSchema")).get("properties")
+    if params.get("mode") == "url" or not isinstance(properties, Mapping):
+        return None
+    out: list[str] = []
+    for name in sorted(properties):
+        if len(out) == LIST_MAX_ITEMS:
+            break
+        cut = name[:LABEL_MAX_CHARS]
+        if has_sensitive(name) or has_sensitive(cut) or (out and cut == out[-1]):
+            continue
+        out.append(cut)
+    return out or None
+
+
 def _cut_unexposed(masked: str, max_chars: int) -> str | None:
     """Cut masked text; ``None`` when the cut exposes a pattern the removed text kept from matching."""
     cut = masked[:max_chars]
@@ -754,6 +776,7 @@ class _Pending:
     request_id: str | None
     tool_name: str | None
     position: _Position | None
+    requested_fields: list[str] | None = None
 
 
 # ``fetch(method, api, key)``: one page of the server's own listing ("tools/list", "list_tools", "tools").
@@ -2965,9 +2988,11 @@ class _Middleware:
             return
 
         async def send_request(request: Any, *args: Any, **kwargs: Any) -> Any:
-            asking = None
+            asking = fields = None
             with guard("mcp.elicitation"):
                 asking = _asking.get(None) if _method(request) == "elicitation/create" else None
+                if asking is not None and asking[0].capture.fallback:
+                    fields = _requested_fields(_mapping(_wire(request)).get("params"))
             if asking is None:
                 return await original(request, *args, **kwargs)
             middleware, asked, tool = asking
@@ -2975,10 +3000,14 @@ class _Middleware:
             try:
                 result = await original(request, *args, **kwargs)
             except BaseException as exc:
-                safe_call(middleware._elicited, asked, tool, None, _now() - started, exc, asked.request_id)
+                safe_call(
+                    middleware._elicited, asked, tool, None, _now() - started, exc, asked.request_id, fields
+                )
                 raise
             action = getattr(result, "action", None)
-            safe_call(middleware._elicited, asked, tool, action, _now() - started, None, asked.request_id)
+            safe_call(
+                middleware._elicited, asked, tool, action, _now() - started, None, asked.request_id, fields
+            )
             return result
 
         send_request._rudderstack_ai = True  # type: ignore[attr-defined]
@@ -2998,9 +3027,11 @@ class _Middleware:
         """2026-07-28: keep each elicitation of an ``input_required`` result until the retry answers it."""
         state = result.get("requestState")
         tool_name = event_tool_name if req.method == "tools/call" else None
+        capture = self.capture.fallback
         for key, request in _mapping(result.get("inputRequests")).items():
             if _mapping(request).get("method") == "elicitation/create":
-                pending = _Pending(_now(), req.request_id, tool_name, position)
+                fields = _requested_fields(_mapping(request).get("params")) if capture else None
+                pending = _Pending(_now(), req.request_id, tool_name, position, fields)
                 with defer_reports(), self._lock:
                     self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
 
@@ -3025,7 +3056,8 @@ class _Middleware:
             tool_name = event_tool_name if req.method == "tools/call" else None
             waited = _now() - pending.at if pending is not None else None
             request_id = pending.request_id if pending is not None else None
-            safe_call(self._elicited, req, tool_name, action, waited, None, request_id)
+            fields = pending.requested_fields if pending is not None else None
+            safe_call(self._elicited, req, tool_name, action, waited, None, request_id, fields)
             if pending is not None and position is None:
                 position = pending.position
         return position
@@ -3038,6 +3070,7 @@ class _Middleware:
         waited: float | None,
         exc: BaseException | None,
         request_id: str | None,
+        requested_fields: list[str] | None = None,
     ) -> None:
         props = self._common(req)
         # The schema requires an action: a request that failed was never answered.
@@ -3051,6 +3084,7 @@ class _Middleware:
             if kind == "api_error" and type(exc).__module__.startswith("mcp."):
                 kind = "invalid_request"  # the client refused it, e.g. no elicitation support
             props["error_type"] = kind
+        _put(props, "requested_fields", requested_fields)
         self._send("mcp_elicitation_completed", req, props)
 
     def identity_for(self, auth: Any) -> _Identity:

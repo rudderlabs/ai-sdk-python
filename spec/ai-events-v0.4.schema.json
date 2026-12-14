@@ -1514,6 +1514,15 @@
         },
         "error_type": {
           "$ref": "#/$defs/mcp_error_type"
+        },
+        "requested_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "uniqueItems": true,
+          "description": "Opt-in, with content capture on. The top-level property names of the elicitation's requestedSchema, sorted by Unicode code point, each cut to 64 characters, at most 100. A name the built-in masking rules would change, whole or cut, is left out. Never the question, values, defaults, titles, descriptions or enum options. Absent for URL-mode elicitations and when no name is left."
         }
       }
     },

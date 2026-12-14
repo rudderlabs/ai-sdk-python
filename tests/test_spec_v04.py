@@ -860,6 +860,16 @@ def test_feedback_text_is_dropped_from_action_details(analytics):
     }
 
 
+def test_requested_fields_needing_too_much_escaping_are_dropped(analytics):
+    from rudderstack.ai._core import fit_properties
+
+    p = {
+        "elicitation_action": "decline",
+        "requested_fields": [str(i).ljust(64, "\u0001") for i in range(100)],
+    }
+    assert fit_properties("mcp_elicitation_completed", p) == {"elicitation_action": "decline"}
+
+
 @pytest.mark.parametrize("bundled", [False, True])
 def test_review_sample_rate_zero_fails_v04_schema(bundled):
     import json

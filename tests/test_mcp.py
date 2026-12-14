@@ -1350,6 +1350,65 @@ async def test_elicitation_from_a_prompt(local_analytics, mode):
     assert (used["prompt_name"], used["tool_status"]) == ("confirm_prompt", "success")
 
 
+@pytest.mark.parametrize(
+    ("capture", "expected"),
+    [(True, ["ok"]), ({"default": True}, ["ok"]), (None, None), ({"call_reason": True}, None)],
+)
+@pytest.mark.parametrize("mode", ERAS)
+async def test_requested_fields_only_with_content_capture_on(local_analytics, mode, capture, expected):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture)
+    async with client(server, mode, elicitation_callback=decline) as c:
+        await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert elicited.get("requested_fields") == expected
+    assert "Create this audience" not in str(local_analytics.events)
+
+
+def asking_server(**send: Any) -> Server[Any]:
+    """``ask`` elicits an ``ok`` field and ignores failures; ``send`` goes to ``send_request``."""
+    tool = types.Tool(name="ask", input_schema={"type": "object", "properties": {}})
+
+    async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[tool])
+
+    async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        form = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+        question = types.ElicitRequestFormParams(message="secret-question?", requested_schema=form)
+        with contextlib.suppress(Exception):
+            await ctx.session.send_request(types.ElicitRequest(params=question), types.ElicitResult, **send)
+        return types.CallToolResult(content=[])
+
+    return Server("asking-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
+
+
+async def test_requested_fields_when_the_elicitation_fails(local_analytics):
+    """The client cannot answer, the request cannot be sent, or the server stops waiting."""
+
+    async def hang(context: Any, params: Any) -> types.ElicitResult:
+        await anyio.sleep_forever()
+        raise AssertionError
+
+    server = asking_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with client(server, "legacy") as c:  # no elicitation callback
+        await c.call_tool("ask", {})
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        async with Client(streamable_http_client(f"{url}/mcp"), mode="legacy") as c:  # no back-channel
+            await c.call_tool("ask", {})
+    slow = asking_server(request_read_timeout_seconds=0.05)
+    wrap_mcp_server(slow, analytics=local_analytics.client, capture_content=True)
+    async with client(slow, "legacy", elicitation_callback=hang) as c:
+        await c.call_tool("ask", {})
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert [(e["error_type"], e["requested_fields"]) for e in elicited] == [
+        ("invalid_request", ["ok"]),
+        ("invalid_request", ["ok"]),
+        ("timeout", ["ok"]),
+    ]
+    assert "secret-question" not in str(local_analytics.events)
+
+
 @pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize("list_first", [True, False])
 async def test_resource_names_normalized_once(local_analytics, mode, list_first):
