@@ -983,6 +983,8 @@ class _ServerState:
     # Calls per scope and argument hash, for retry_count.
     arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
     pending: _Lru[str, _Pending] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
+    # When calls last waited under one ``pending`` key at once.
+    shared: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
     listing: _Listing = field(default_factory=_Listing)
     middleware: _Middleware | None = None
     """The latest wrap's middleware: its options send the expiries."""
@@ -2995,7 +2997,11 @@ class _Middleware:
             with guard("mcp.elicitation"):
                 asking = _asking.get(None) if _method(request) == "elicitation/create" else None
                 if asking is not None and asking[0].capture.fallback:
-                    fields = _requested_fields(_wire(request))
+                    # Only the schema's keys: the whole question isn't serialized twice.
+                    params = getattr(getattr(request, "root", request), "params", None)
+                    schema = getattr(params, "requested_schema", getattr(params, "requestedSchema", None))
+                    mode = getattr(params, "mode", None)
+                    fields = _requested_fields({"params": {"mode": mode, "requestedSchema": schema}})
             if asking is None:
                 return await original(request, *args, **kwargs)
             middleware, asked, tool = asking
@@ -3037,10 +3043,13 @@ class _Middleware:
                 pending = _Pending(_now(), req.request_id, tool_name, position, fields)
                 with defer_reports(), self._lock:
                     pending_key = self._pending_key(req, name, str(key), state)
-                    # Calls waiting under one key can't tell their retries apart: no names, not the other's.
+                    # Calls waiting under one key can't tell their retries apart, nor can later calls
+                    # while one of them may still retry: no names, not another call's.
                     waiting = self.state.pending.get(pending_key)
-                    if waiting is not None and pending.at - waiting.at <= _PENDING_TTL_S:
+                    times = (waiting.at if waiting else None, self.state.shared.get(pending_key))
+                    if any(at is not None and pending.at - at <= _PENDING_TTL_S for at in times):
                         pending.requested_fields = None
+                        self.state.shared.set(pending_key, pending.at)
                     self.state.add_pending(pending_key, pending)
 
     def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:

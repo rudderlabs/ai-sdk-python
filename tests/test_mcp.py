@@ -1385,21 +1385,34 @@ async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mo
     assert "requested_fields" not in elicited
 
 
-async def test_requested_fields_left_out_for_calls_waiting_under_one_key(local_analytics):
+async def test_requested_fields_left_out_for_calls_under_one_key_and_calls_after_them(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     rudderstack.ai.configure(capture_content=True)
+    charlie_asked, alpha_done = anyio.Event(), anyio.Event()
 
-    async with client(server, "2026-07-28", elicitation_callback=decline) as other:
+    async def charlie_answers(context: Any, params: Any) -> types.ElicitResult:
+        charlie_asked.set()
+        await alpha_done.wait()
+        return await decline(context, params)
 
-        async def overlap_then_decline(context: Any, params: Any) -> types.ElicitResult:
-            await other.call_tool("create_audience", {})  # waits under the same key, answered first
+    async with (
+        client(server, "2026-07-28", elicitation_callback=decline) as bravo,
+        client(server, "2026-07-28", elicitation_callback=charlie_answers) as charlie,
+        anyio.create_task_group() as tg,
+    ):
+        # Bravo waits under Alpha's key and retries first; Charlie asks before Alpha retries.
+        async def alpha_answers(context: Any, params: Any) -> types.ElicitResult:
+            await bravo.call_tool("create_audience", {})
+            tg.start_soon(charlie.call_tool, "create_audience", {})
+            await charlie_asked.wait()
             return await decline(context, params)
 
-        async with client(server, "2026-07-28", elicitation_callback=overlap_then_decline) as c:
-            await c.call_tool("create_audience", {})
+        async with client(server, "2026-07-28", elicitation_callback=alpha_answers) as alpha:
+            await alpha.call_tool("create_audience", {})
+        alpha_done.set()
     elicited = props(local_analytics, "mcp_elicitation_completed")
-    assert len(elicited) == 2
+    assert len(elicited) == 3
     assert all("requested_fields" not in p for p in elicited), elicited
 
 
