@@ -1005,14 +1005,17 @@ class _ServerState:
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
 _states: _Lru[str, _ServerState] = _Lru("mcp.servers")
 _states_lock = threading.Lock()
+_server_fields_blocked_until: float = 0
 
 
 def _state_for(name: str) -> _ServerState:
+    global _server_fields_blocked_until
     with defer_reports(), _states_lock:
         state = _states.get(name)
         if state is None:
             state = _ServerState()
-            _states.set(name, state)
+            if _states.set(name, state):
+                _server_fields_blocked_until = _now() + _PENDING_TTL_S
         return state
 
 
@@ -1947,6 +1950,9 @@ class _Middleware:
     def _error_message_allowed(self) -> bool:
         """``error_message`` per the wrapper installed on the server now (a rewrap replaces this one)."""
         return (_installed(self.server) or self).capture.error_message
+
+    def _requested_fields_allowed(self) -> bool:
+        return self.capture.fallback and (_installed(self.server) or self).capture.fallback
 
     @property
     def capture(self) -> ResolvedCapture:
@@ -3137,7 +3143,11 @@ class _Middleware:
                         if self.state.shared.set(pending_key, pending.at):
                             self.state.suppress_fields_until = _now() + _PENDING_TTL_S
                     self.state.add_pending(pending_key, pending)
-                    if capture and not shared and _now() >= self.state.suppress_fields_until:
+                    if (
+                        capture
+                        and not shared
+                        and _now() >= max(self.state.suppress_fields_until, _server_fields_blocked_until)
+                    ):
                         pending.requested_fields = Future()
                         questions.append((pending.requested_fields, request))
 
@@ -3184,6 +3194,7 @@ class _Middleware:
     def _answered(self, req: _Request, name: str, event_tool_name: str | None = None) -> _Position | None:
         """2026-07-28: a retry carrying ``inputResponses`` completes the elicitations it answers."""
         state = req.params.get("requestState")
+        capture = self._requested_fields_allowed()
         position: _Position | None = None
         for key, response in _mapping(req.params.get("inputResponses")).items():
             action = _mapping(response).get("action")
@@ -3203,7 +3214,7 @@ class _Middleware:
             if fields is None:
                 emit()
             elif fields.done():
-                emit(fields.result())
+                emit(fields.result() if capture else None)
             else:
                 ctx = contextvars.copy_context()
 
@@ -3212,7 +3223,7 @@ class _Middleware:
                     send: Callable[[list[str] | None], Any] = emit,
                     context: contextvars.Context = ctx,
                 ) -> None:
-                    context.run(send, ready.result())
+                    context.run(send, ready.result() if capture else None)
 
                 fields.add_done_callback(emit_ready)
             if pending is not None and position is None:
@@ -3242,8 +3253,7 @@ class _Middleware:
                 kind = "invalid_request"  # the client refused it, e.g. no elicitation support
             props["error_type"] = kind
         # Names kept while capture was on are not sent once it is off, here or by a rewrap.
-        capture = self.capture.fallback and (_installed(self.server) or self).capture.fallback
-        _put(props, "requested_fields", requested_fields if capture else None)
+        _put(props, "requested_fields", requested_fields if self._requested_fields_allowed() else None)
         self._send("mcp_elicitation_completed", req, props)
 
     def identity_for(self, auth: Any) -> _Identity:
