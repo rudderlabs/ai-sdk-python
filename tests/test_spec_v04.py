@@ -870,6 +870,13 @@ def test_requested_fields_needing_too_much_escaping_are_dropped(analytics):
     assert fit_properties("mcp_elicitation_completed", p) == {"elicitation_action": "decline"}
 
 
+def test_a_custom_requested_fields_property_on_another_event_is_kept(analytics):
+    from rudderstack.ai._core import fit_properties
+
+    p = {"requested_fields": ["kept"], "action_details": {"feedback_text": "x" * 40_000}}
+    assert fit_properties("ai_feedback_submitted", p) == {"requested_fields": ["kept"], "action_details": {}}
+
+
 @pytest.mark.parametrize("bundled", [False, True])
 def test_review_sample_rate_zero_fails_v04_schema(bundled):
     import json

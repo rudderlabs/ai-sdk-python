@@ -561,19 +561,22 @@ def _requested_fields(params: Any) -> list[str] | None:
     ``LABEL_MAX_CHARS``, deduplicated, at most ``LIST_MAX_ITEMS``. The server builds this schema at
     call time, so a name the built-in rules would mask, whole or cut, is left out.
     """
-    params = _mapping(params)
-    properties = _mapping(params.get("requestedSchema")).get("properties")
-    if params.get("mode") == "url" or not isinstance(properties, Mapping):
-        return None
-    out: list[str] = []
-    for name in sorted(properties):
-        if len(out) == LIST_MAX_ITEMS:
-            break
-        cut = name[:LABEL_MAX_CHARS]
-        if has_sensitive(name) or has_sensitive(cut) or (out and cut == out[-1]):
-            continue
-        out.append(cut)
-    return out or None
+    try:
+        params = _mapping(params)
+        properties = _mapping(params.get("requestedSchema")).get("properties")
+        if params.get("mode") == "url" or not isinstance(properties, Mapping):
+            return None
+        out: list[str] = []
+        for name in sorted(properties):
+            if len(out) == LIST_MAX_ITEMS:
+                break
+            cut = name[:LABEL_MAX_CHARS]
+            if has_sensitive(name) or has_sensitive(cut) or (out and cut == out[-1]):
+                continue
+            out.append(cut)
+        return out or None
+    except Exception:
+        return None  # a mapping in the app's result that fails costs the names, not the event
 
 
 def _cut_unexposed(masked: str, max_chars: int) -> str | None:
@@ -3084,7 +3087,8 @@ class _Middleware:
             if kind == "api_error" and type(exc).__module__.startswith("mcp."):
                 kind = "invalid_request"  # the client refused it, e.g. no elicitation support
             props["error_type"] = kind
-        _put(props, "requested_fields", requested_fields)
+        # Names kept while capture was on are not sent once it is off.
+        _put(props, "requested_fields", requested_fields if self.capture.fallback else None)
         self._send("mcp_elicitation_completed", req, props)
 
     def identity_for(self, auth: Any) -> _Identity:

@@ -34,7 +34,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import BaseModel
 
 from join_ids import ia
-from rudderstack.ai import _mcp_v1
+from rudderstack.ai import _mcp_v1, configure
 from rudderstack.ai import mcp as rmcp
 from rudderstack.ai.mcp import track_mcp_event_subscription, wrap_mcp_server
 
@@ -344,6 +344,21 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, ca
     assert (answered.get("requested_fields"), failed.get("requested_fields")) == (expected, expected)
     assert failed["error_type"] == "invalid_request"
     assert "Create this audience" not in str(local_analytics.events)
+
+
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    configure(capture_content=True)
+
+    async def off_then_accept(context: Any, params: Any) -> Any:
+        configure(capture_content=False)
+        return await accept(context, params)
+
+    async with connect(server, elicitation_callback=off_then_accept) as c:
+        await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert "requested_fields" not in elicited
 
 
 @pytest.mark.parametrize("list_first", [True, False])

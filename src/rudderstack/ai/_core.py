@@ -1007,8 +1007,9 @@ def fit_properties(
 
     An oversized event keeps its metrics rather than being dropped whole: a call's ``input_messages``
     shrink first (oldest after the system prompt, then the longest strings), then captured text goes
-    (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``, ``requested_fields``,
-    ``action_details.feedback_text``), then ``tool_breakdown`` and ``usage_breakdown`` entries from the end.
+    (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``, an elicitation's
+    ``requested_fields``, ``action_details.feedback_text``), then ``tool_breakdown`` and
+    ``usage_breakdown`` entries from the end.
     """
     if _properties_bytes(properties) <= budget:
         return properties
@@ -1047,7 +1048,9 @@ def fit_properties(
             del p["input_truncated"]
         if fits():
             return trimmed()
-    for key in ("output_text", "output_tool_calls", "response_text", "prompt_text", "requested_fields"):
+    text = ("output_text", "output_tool_calls", "response_text", "prompt_text")
+    # Only the SDK's own requested_fields: an app's custom property of that name stays.
+    for key in (*text, "requested_fields") if event == "mcp_elicitation_completed" else text:
         if key in p:
             del p[key]
             if fits():

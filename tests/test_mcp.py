@@ -1365,6 +1365,22 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, mo
     assert "Create this audience" not in str(local_analytics.events)
 
 
+@pytest.mark.parametrize("mode", ERAS)
+async def test_requested_fields_not_sent_once_capture_is_off(local_analytics, mode):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    rudderstack.ai.configure(capture_content=True)
+
+    async def off_then_decline(context: Any, params: Any) -> types.ElicitResult:
+        rudderstack.ai.configure(capture_content=False)
+        return await decline(context, params)
+
+    async with client(server, mode, elicitation_callback=off_then_decline) as c:
+        await c.call_tool("create_audience", {})
+    (elicited,) = props(local_analytics, "mcp_elicitation_completed")
+    assert "requested_fields" not in elicited
+
+
 def asking_server(**send: Any) -> Server[Any]:
     """``ask`` elicits an ``ok`` field and ignores failures; ``send`` goes to ``send_request``."""
     tool = types.Tool(name="ask", input_schema={"type": "object", "properties": {}})

@@ -35,3 +35,11 @@ def test_only_the_built_in_rules_run(local_analytics):
 def test_a_name_over_32000_code_points_is_left_out():
     params = {"requestedSchema": {"properties": {"a" * 32_001: {}, "ok": {}}}}
     assert rmcp._requested_fields(params) == ["ok"]
+
+
+def test_a_failing_mapping_gives_no_names():
+    class Failing(dict):
+        def __iter__(self):
+            raise RuntimeError("app mapping")
+
+    assert rmcp._requested_fields({"requestedSchema": {"properties": Failing(ok={})}}) is None
