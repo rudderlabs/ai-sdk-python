@@ -18,7 +18,7 @@ assert _SPEC is not None and _SPEC.loader is not None
 check_security = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(check_security)
 
-PATH = "/tmp/audit/crewai/requirements.txt"
+PATH = str(check_security.ROOT / "uv.lock")
 
 
 def record(
@@ -45,7 +45,7 @@ def report(name: str, version: str, records: list[dict[str, Any]], **group: Any)
 
 
 def run(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    return check_security.findings(data, {PATH: "crewai"})
+    return check_security.findings(data)
 
 
 def skipped_group(skip: dict[str, Any], *, fixed: list[str] | None = None) -> list[dict[str, Any]]:
@@ -62,7 +62,7 @@ def test_blocks_high_and_critical_advisories_only(label: str, blocks: bool) -> N
     found, messages = run(report("example", "1.0.0", [record("GHSA-aaaa-bbbb-cccc", "example", label=label)]))
     assert bool(found) is blocks and messages == []
     if blocks:
-        assert found[0]["severity"] == label and found[0]["extras"] == {"crewai"}
+        assert found[0]["severity"] == label and found[0]["lockfiles"] == {"uv.lock"}
 
 
 def test_the_highest_label_in_an_alias_group_wins() -> None:
@@ -120,22 +120,29 @@ def test_a_skip_stops_applying_once_osv_lists_a_different_fix() -> None:
     assert [f["ids"] for f in found] == [tuple(sorted(skip["ids"]))] and messages == []
 
 
-def test_a_skip_stops_applying_once_an_alias_lists_a_fix() -> None:
-    skip = next(skip for skip in check_security.SKIPS if len(skip["ids"]) > 1)
+def test_a_skip_stops_applying_once_an_alias_lists_a_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip = {
+        "ids": ["GHSA-aaaa-bbbb-cccc", "PYSEC-2026-1"],
+        "package": "example",
+        "version": "1.0.0",
+        "fixed": [],
+        "note": "Remove once a fix is available.",
+    }
+    monkeypatch.setattr(check_security, "SKIPS", [skip])
     records = skipped_group(skip, fixed=[*skip["fixed"], "99.0.0"])
     found, messages = run(report(skip["package"], skip["version"], records))
     assert [f["ids"] for f in found] == [tuple(sorted(skip["ids"]))] and messages == []
 
 
-def test_findings_are_reported_once_with_every_extra() -> None:
+def test_findings_are_reported_once_with_every_lockfile() -> None:
     data = report("example", "1.0.0", [record("GHSA-aaaa-bbbb-cccc", "example", label="HIGH")])
     second = {
-        "source": {"path": "/tmp/audit/all/requirements.txt"},
+        "source": {"path": str(check_security.ROOT / "examples/example/uv.lock")},
         "packages": data["results"][0]["packages"],
     }
     data["results"].append(second)
-    found, _ = check_security.findings(data, {PATH: "crewai", "/tmp/audit/all/requirements.txt": "all"})
-    assert len(found) == 1 and found[0]["extras"] == {"crewai", "all"}
+    found, _ = run(data)
+    assert len(found) == 1 and found[0]["lockfiles"] == {"uv.lock", "examples/example/uv.lock"}
 
 
 @pytest.mark.parametrize(
@@ -170,22 +177,16 @@ def test_every_skip_names_an_exact_advisory_group_package_version_and_removal_no
 
 
 class FakeRun:
-    """Stands in for subprocess.run: uv export passes unless told not to; osv-scanner returns a set scan."""
+    """Stands in for subprocess.run and returns a fixed osv-scanner result."""
 
-    def __init__(
-        self, *, export_code: int = 0, scan_code: int = 0, stderr: str = "", scan: Any = None
-    ) -> None:
-        self.export_code, self.scan_code, self.stderr, self.scan = export_code, scan_code, stderr, scan
+    def __init__(self, *, scan_code: int = 0, stderr: str = "", scan: Any = None) -> None:
+        self.scan_code, self.stderr, self.scan = scan_code, stderr, scan
         self.scanner_argv: list[str] = []
 
     def __call__(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "uv":
-            return subprocess.CompletedProcess(argv, self.export_code, "", "lock is stale")
         self.scanner_argv = argv
-        paths = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--lockfile"]
-        scan = self.scan(paths[0]) if callable(self.scan) else self.scan
         return subprocess.CompletedProcess(
-            argv, self.scan_code, json.dumps(scan or {"results": []}), self.stderr
+            argv, self.scan_code, json.dumps(self.scan or {"results": []}), self.stderr
         )
 
 
@@ -194,25 +195,28 @@ def main_with(monkeypatch: pytest.MonkeyPatch, fake: FakeRun) -> int:
     return int(check_security.main())
 
 
-def test_main_scans_every_extra_without_transitive_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_scans_lockfiles_recursively_without_transitive_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = FakeRun()
     assert main_with(monkeypatch, fake) == 0
+    assert "--recursive" in fake.scanner_argv
     assert "--no-resolve" in fake.scanner_argv
-    assert fake.scanner_argv.count("--lockfile") == len(check_security.extras())
+    assert "--no-call-analysis=go" in fake.scanner_argv
+    assert fake.scanner_argv[-1] == str(check_security.ROOT)
 
 
 @pytest.mark.parametrize(
     ("fake", "message"),
     [
-        (FakeRun(export_code=2), "uv export --extra"),
         (FakeRun(scan_code=127, stderr="failed"), "osv-scanner exited 127"),
         (
-            FakeRun(scan_code=1, stderr="Error during extraction: (extracting as python/requirements) boom"),
+            FakeRun(scan_code=1, stderr="Error during extraction: (extracting as python/uv) boom"),
             "boom",
         ),
     ],
 )
-def test_main_fails_when_export_or_the_scanner_fails(
+def test_main_fails_when_the_scanner_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fake: FakeRun, message: str
 ) -> None:
     assert main_with(monkeypatch, fake) == 1
@@ -222,18 +226,10 @@ def test_main_fails_when_export_or_the_scanner_fails(
 def test_main_fails_on_a_blocking_finding_and_passes_on_a_skipped_one(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def scan_with(records: list[dict[str, Any]], package: str, version: str) -> Any:
-        def build(path: str) -> Any:
-            data = report(package, version, records)
-            data["results"][0]["source"]["path"] = path
-            return data
-
-        return build
-
     blocking = [record("GHSA-aaaa-bbbb-cccc", "example", label="HIGH")]
-    assert main_with(monkeypatch, FakeRun(scan_code=1, scan=scan_with(blocking, "example", "1.0.0"))) == 1
-    assert "example 1.0.0 (HIGH)" in capsys.readouterr().err
+    assert main_with(monkeypatch, FakeRun(scan_code=1, scan=report("example", "1.0.0", blocking))) == 1
+    assert "example 1.0.0 (HIGH) in [uv.lock]" in capsys.readouterr().err
     skip = check_security.SKIPS[0]
-    fake = FakeRun(scan_code=1, scan=scan_with(skipped_group(skip), skip["package"], skip["version"]))
+    fake = FakeRun(scan_code=1, scan=report(skip["package"], skip["version"], skipped_group(skip)))
     assert main_with(monkeypatch, fake) == 0
     assert "was skipped for" in capsys.readouterr().out

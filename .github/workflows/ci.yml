@@ -299,7 +299,7 @@ jobs:
         run: .venv-extras/bin/python -m pytest -n auto --dist worksteal --durations=10
 
   audit:
-    # High or critical advisories in each extra's locked dependencies, the Node SDK's check:security threshold.
+    # High, critical or unrated advisories in any lockfile.
     name: Dependency vulnerability audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -336,7 +336,7 @@ jobs:
           chmod +x "$dir/osv-scanner"
           echo "$dir" >> "$GITHUB_PATH"
 
-      - name: Audit each extra's locked dependencies
+      - name: Audit every lockfile
         run: uv run --no-project scripts/check_security.py
 
   build:
