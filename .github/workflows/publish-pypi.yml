@@ -122,6 +122,55 @@ jobs:
           attestations: true
           skip-existing: false
 
+  verify:
+    name: Verify the published release
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Download the published wheel and sdist
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          mkdir -p dist
+          cd dist
+          if ! timeout 10m bash -eo pipefail <<'BASH'; then
+            until urls=$(curl -fsS "https://pypi.org/pypi/rudderstack-ai/${VERSION}/json" |
+              jq -er '[.urls[] | select(.packagetype == "bdist_wheel" or .packagetype == "sdist")]
+                | select((map(.packagetype) | unique) == ["bdist_wheel", "sdist"])
+                | .[].url') &&
+              mapfile -t downloads <<< "$urls" &&
+              curl -fsS --fail-early --remote-name-all -- "${downloads[@]}"; do
+              sleep 20
+            done
+          BASH
+            echo "::error::PyPI did not serve the wheel and sdist for rudderstack-ai ${VERSION} within 10 minutes."
+            exit 1
+          fi
+
+      - name: Check distributions
+        run: ./scripts/check-dist.sh
+
   notify-slack:
     name: Notify Slack
     if: ${{ always() && needs.build.outputs.already-published != 'true' }}
