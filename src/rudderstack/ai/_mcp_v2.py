@@ -169,7 +169,9 @@ def _install_modern() -> None:
         # The method is unknown here; the middleware records it when it holds an event.
         capture.request_id, capture.dispatch = request_id, _dispatch_of(coro)
         message = await respond(request_id, coro, *args, **kwargs)
-        if (capture.pending or capture.result_jobs) and capture.matches(message):
+        if (capture.pending or capture.result_jobs or capture.input_keys is not None) and capture.matches(
+            message
+        ):
             capture.snapshot(message)
         return message
 

@@ -2578,6 +2578,7 @@ class _Middleware:
                     safe_call(self._tool_failed, req, prepared[1], exc)
             raise
         self._watch_elicitation(ctx, req, call.event_name)
+        registered = self._watch_input_keys(req, call.name)
         try:
             result = await call_next(ctx)
         except BaseException as exc:
@@ -2586,8 +2587,16 @@ class _Middleware:
         completed = getattr(ctx, "handler_completed", None)
         completed = _now() if completed is None else completed
         mapped = _mapping(result)
-        safe_call(self._input_required, req, call.name, mapped, call.position, call.event_name)
         if mapped.get("resultType") == "input_required":
+            safe_call(
+                self._input_required,
+                req,
+                call.name,
+                mapped,
+                call.position,
+                call.event_name,
+                registered=registered,
+            )
             return result
         self._ended(req, completed)
         capture = _response.get()
@@ -3034,6 +3043,7 @@ class _Middleware:
             logger.debug("rudderstack.ai: could not read the request", exc_info=True)
             return await call_next(ctx)
         self._watch_elicitation(ctx, req, None)
+        registered = self._watch_input_keys(req, name)
         try:
             result = await call_next(ctx)
         except BaseException as exc:
@@ -3043,8 +3053,9 @@ class _Middleware:
             raise
         with guard("mcp.resource_or_prompt"):
             mapped = _mapping(result)
-            self._input_required(req, name, mapped, None)
-            if mapped.get("resultType") != "input_required":
+            if mapped.get("resultType") == "input_required":
+                self._input_required(req, name, mapped, None, registered=registered)
+            else:
                 self._read_or_used(req, resource, name, result, None)
         return result
 
@@ -3135,6 +3146,40 @@ class _Middleware:
         except Exception:  # a session that refuses the attribute: elicitations go untimed
             logger.debug("rudderstack.ai: cannot observe elicitation on this session", exc_info=True)
 
+    def _watch_input_keys(self, req: _Request, name: str, *, input_required: bool = False) -> set[str] | None:
+        """Check delivered keys for ambiguous retries, even if outer middleware recovers an error."""
+        response = _response.get()
+        if response is None or (
+            not input_required and META_PROTOCOL_VERSION not in _mapping(req.params.get("_meta"))
+        ):
+            return None
+        registered: set[str] = set()
+
+        def input_keys(delivered: Mapping[str, Any]) -> Mapping[str, Any]:
+            if delivered.get("resultType") != "input_required":
+                return {}
+            delivered_state = delivered.get("requestState")
+            if isinstance(delivered_state, str):
+                delivered_state = self._unsealed_state(delivered_state)
+                if delivered_state is None:
+                    return {}
+            requests = {
+                self._pending_key(req, name, key, delivered_state): _mapping(request)
+                for key, request in _mapping(delivered.get("inputRequests")).items()
+            }
+            if aliases := requests.keys() - registered:
+                with defer_reports(), self._lock:
+                    now = _now()
+                    for alias in aliases:
+                        self.state.mark_shared(alias, now)
+            return requests
+
+        with response.lock:
+            if not response.closed:
+                response.method = req.method
+                response.input_keys = input_keys
+        return registered
+
     def _input_required(
         self,
         req: _Request,
@@ -3142,24 +3187,24 @@ class _Middleware:
         result: Mapping[str, Any],
         position: _Position | None,
         event_tool_name: str | None = None,
+        *,
+        registered: set[str] | None = None,
     ) -> None:
-        """Track original elicitations and check delivered keys for ambiguous retries."""
-        input_required = result.get("resultType") == "input_required"
-        if not input_required and META_PROTOCOL_VERSION not in _mapping(req.params.get("_meta")):
-            return
+        """Track original elicitations and settle requested fields from the delivered result."""
+        if registered is None:
+            registered = self._watch_input_keys(req, name, input_required=True)
         state = result.get("requestState")
         tool_name = event_tool_name if req.method == "tools/call" else None
         response = _response.get()
         capture = response is not None and self.capture.fallback
-        registered: set[str] = set()
         questions: dict[str, Future[list[str] | None]] = {}
-        requests = _mapping(result.get("inputRequests")) if input_required else {}
-        for key, request in requests.items():
+        for key, request in _mapping(result.get("inputRequests")).items():
             request = _mapping(request)
             if request.get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
                 pending_key = self._pending_key(req, name, str(key), state)
-                registered.add(pending_key)
+                if registered is not None:
+                    registered.add(pending_key)
                 with defer_reports(), self._lock:
                     # Calls waiting under one key can't tell their retries apart, nor can later calls
                     # while one of them may still retry: no names, not another call's.
@@ -3183,27 +3228,10 @@ class _Middleware:
         if response is None:
             return
 
-        def input_keys(delivered: Mapping[str, Any]) -> Mapping[str, Any]:
-            if delivered.get("resultType") != "input_required":
-                return {}
-            delivered_state = delivered.get("requestState")
-            if isinstance(delivered_state, str):
-                delivered_state = self._unsealed_state(delivered_state)
-                if delivered_state is None:
-                    return {}
-            requests = {
-                self._pending_key(req, name, key, delivered_state): _mapping(request)
-                for key, request in _mapping(delivered.get("inputRequests")).items()
-            }
-            if aliases := requests.keys() - registered:
-                with defer_reports(), self._lock:
-                    now = _now()
-                    for alias in aliases:
-                        self.state.mark_shared(alias, now)
-            return requests
-
         def settle(successful: bool) -> None:
-            requests = input_keys(_mapping(response.delivered)) if successful else {}
+            requests = (
+                input_keys(_mapping(response.delivered)) if successful and input_keys is not None else {}
+            )
             for key, future in questions.items():
                 request = _mapping(requests.get(key))
                 with self._lock:
@@ -3217,12 +3245,9 @@ class _Middleware:
                 )
 
         with response.lock:
+            input_keys = response.input_keys
             if response.closed:
                 settle(False)
-                return
-            response.method = req.method
-            response.input_keys = input_keys
-            if not input_required:
                 return
             response.result_jobs.append(settle)
         writes = getattr(getattr(response.writer, "_write_stream", None), "writes", None)
