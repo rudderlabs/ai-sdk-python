@@ -1365,7 +1365,7 @@ async def test_requested_fields_only_with_content_capture_on(local_analytics, mo
         async with client(f"{url}/mcp" if url else server, mode, elicitation_callback=decline) as c:
             await c.call_tool("create_audience", {})
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
-    assert elicited.get("requested_fields") == expected
+    assert elicited.get("requested_fields") == (None if mode == "2026-07-28" else expected)
     assert "Create this audience" not in str(local_analytics.events)
 
 
@@ -1420,19 +1420,21 @@ async def test_requested_fields_left_out_for_calls_under_one_key_and_calls_after
     assert all("requested_fields" not in p for p in elicited), elicited
 
 
-def continuation_server(local_analytics, *, capture_content=True, identify=None):
+def continuation_server(local_analytics, *, capture_content=True, identify=None, url_key="ask"):
     async def call_tool(ctx, params):
         if params.input_responses:
             return types.CallToolResult(content=[])
         if params.arguments.get("url"):
+            key = url_key
             question = types.ElicitRequestURLParams(
                 message="Continue?", url="https://example.com", elicitation_id="url"
             )
         else:
+            key = "ask"
             form = {"type": "object", "properties": {"later": {"type": "boolean"}}}
             question = types.ElicitRequestFormParams(message="Continue?", requested_schema=form)
         return types.InputRequiredResult(
-            input_requests={"ask": types.ElicitRequest(params=question)}, request_state=params.request_state
+            input_requests={key: types.ElicitRequest(params=question)}, request_state=params.request_state
         )
 
     server = Server("continuation-mcp", on_call_tool=call_tool)
@@ -1611,6 +1613,37 @@ async def test_requested_fields_use_delivered_input_request(local_analytics, rep
     assert declined["request_id"] == "1"
     if replacement == "form":
         assert declined["requested_fields"] == ["new"]
+    else:
+        assert "requested_fields" not in declined
+
+
+@pytest.mark.parametrize("rewrite", ["key", "state", "unchanged"])
+async def test_requested_fields_require_an_unambiguous_delivered_key(local_analytics, rewrite):
+    server = continuation_server(local_analytics, url_key="other" if rewrite == "key" else "ask")
+
+    async def outer(ctx, call_next):
+        result = await call_next(ctx)
+        if result.get("resultType") == "input_required":
+            if rewrite == "key" and "other" in result["inputRequests"]:
+                result["inputRequests"]["ask"] = result["inputRequests"].pop("other")
+            elif rewrite == "state":
+                result["requestState"] = {"B": "C", "A": "B"}[result["requestState"]]
+        return result
+
+    server.middleware.insert(0, outer)
+    app = server.streamable_http_app(stateless_http=True, json_response=True)
+    async with app.router.lifespan_context(app), continuation_http(app) as http:
+        form = await continuation_post(http, 1, "B")
+        assert form["requestState"] == ("C" if rewrite == "state" else "B")
+        if rewrite != "unchanged":
+            url = await continuation_post(http, 2, "A" if rewrite == "state" else "B", url=True)
+            assert url["requestState"] == "B"
+            assert url["inputRequests"]["ask"]["params"]["mode"] == "url"
+        await continuation_post(http, 3, "B", decline=True)
+    (declined,) = props(local_analytics, "mcp_elicitation_completed")
+    assert (declined["request_id"], declined["elicitation_action"]) == ("1", "decline")
+    if rewrite == "unchanged":
+        assert declined["requested_fields"] == ["later"]
     else:
         assert "requested_fields" not in declined
 

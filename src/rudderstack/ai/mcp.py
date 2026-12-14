@@ -1005,6 +1005,17 @@ class _ServerState:
     def fields_outside_cooldown(self) -> bool:
         return _now() >= max(self.suppress_fields_until, _server_fields_blocked_until)
 
+    def is_shared(self, key: str, now: float) -> bool:
+        at = self.shared.get(key)
+        return at is not None and now - at <= _PENDING_TTL_S
+
+    def mark_shared(self, key: str, now: float) -> None:
+        for old, at in self.shared.items():
+            if now - at > _PENDING_TTL_S:
+                self.shared.pop(old)
+        if self.shared.set(key, now):
+            self.suppress_fields_until = now + _PENDING_TTL_S
+
 
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
 _states: _Lru[str, _ServerState] = _Lru("mcp.servers")
@@ -1209,6 +1220,7 @@ class _ResponseCapture:
     successful: bool = False
     wire: Mapping[str, Any] | None = None
     delivered: Mapping[str, Any] | None = None  # the result the client received, while result jobs run
+    input_keys: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         with self.lock:
@@ -1242,6 +1254,8 @@ class _ResponseCapture:
                 result = _mapping(getattr(response, "result", None))
                 error = getattr(response, "error", None)
                 self.wire = result if result and error is None else None
+                if self.wire is not None and self.input_keys is not None:
+                    self.input_keys(self.wire)
                 self.text = _error_text(
                     error=(
                         {
@@ -1342,6 +1356,7 @@ class _ResponseCapture:
             props, allows, text, wire = self.props, self.allows, self.text, self.wire
             ctx, self.context = self.context, None
             self.props = self.allows = self.dispatch = self.writer = self.text = self.wire = None
+            self.input_keys = None
             pending, self.pending = self.pending, []
             self.emitting = bool(pending)
         error: BaseException | None = None
@@ -3130,47 +3145,64 @@ class _Middleware:
         tool_name = event_tool_name if req.method == "tools/call" else None
         response = _response.get()
         capture = response is not None and self.capture.fallback
-        questions: list[tuple[str, Future[list[str] | None]]] = []
+        registered: set[str] = set()
+        questions: dict[str, Future[list[str] | None]] = {}
         for key, request in _mapping(result.get("inputRequests")).items():
-            if _mapping(request).get("method") == "elicitation/create":
+            request = _mapping(request)
+            if request.get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
+                pending_key = self._pending_key(req, name, str(key), state)
+                registered.add(pending_key)
                 with defer_reports(), self._lock:
-                    pending_key = self._pending_key(req, name, str(key), state)
                     # Calls waiting under one key can't tell their retries apart, nor can later calls
                     # while one of them may still retry: no names, not another call's.
                     waiting = self.state.pending.get(pending_key)
-                    times = (waiting.at if waiting else None, self.state.shared.get(pending_key))
-                    shared = any(at is not None and pending.at - at <= _PENDING_TTL_S for at in times)
+                    shared = self.state.is_shared(pending_key, pending.at) or (
+                        waiting is not None and pending.at - waiting.at <= _PENDING_TTL_S
+                    )
                     if shared:
-                        for old, at in self.state.shared.items():
-                            if pending.at - at > _PENDING_TTL_S:
-                                self.state.shared.pop(old)
-                        if self.state.shared.set(pending_key, pending.at):
-                            self.state.suppress_fields_until = _now() + _PENDING_TTL_S
+                        self.state.mark_shared(pending_key, pending.at)
                     self.state.add_pending(pending_key, pending)
                     if (
                         capture
                         and isinstance(key, str)
+                        and _mapping(request.get("params")).get("mode", "form") == "form"
                         and not shared
                         and self.state.fields_outside_cooldown()
                     ):
                         pending.requested_fields = Future()
-                        questions.append((key, pending.requested_fields))
+                        questions[pending_key] = pending.requested_fields
 
-        if response is None or not questions:
+        if response is None:
             return
 
+        def input_keys(delivered: Mapping[str, Any]) -> Mapping[str, Any]:
+            if delivered.get("resultType") != "input_required":
+                return {}
+            delivered_state = delivered.get("requestState")
+            requests = {
+                self._pending_key(req, name, key, delivered_state): _mapping(request)
+                for key, request in _mapping(delivered.get("inputRequests")).items()
+            }
+            if aliases := requests.keys() - registered:
+                with defer_reports(), self._lock:
+                    now = _now()
+                    for alias in aliases:
+                        self.state.mark_shared(alias, now)
+            return requests
+
         def settle(successful: bool) -> None:
-            delivered = _mapping(response.delivered)
-            requests = (
-                _mapping(delivered.get("inputRequests"))
-                if successful and delivered.get("resultType") == "input_required"
-                else {}
-            )
-            for key, future in questions:
+            requests = input_keys(_mapping(response.delivered)) if successful else {}
+            for key, future in questions.items():
                 request = _mapping(requests.get(key))
+                with self._lock:
+                    shared = self.state.is_shared(key, _now())
                 future.set_result(
-                    _requested_fields(request) if request.get("method") == "elicitation/create" else None
+                    _requested_fields(request)
+                    if not shared
+                    and request.get("method") == "elicitation/create"
+                    and _mapping(request.get("params")).get("mode", "form") == "form"
+                    else None
                 )
 
         with response.lock:
@@ -3178,6 +3210,7 @@ class _Middleware:
                 settle(False)
                 return
             response.method = req.method
+            response.input_keys = input_keys
             response.result_jobs.append(settle)
         writes = getattr(getattr(response.writer, "_write_stream", None), "writes", None)
         if writes is not None:
@@ -3199,8 +3232,10 @@ class _Middleware:
             action = _mapping(response).get("action")
             if action not in _ELICITATION_ACTIONS:
                 continue
+            pending_key = self._pending_key(req, name, str(key), state)
             with defer_reports(), self._lock:
-                pending = self.state.pending.pop(self._pending_key(req, name, str(key), state))
+                pending = self.state.pending.pop(pending_key)
+                shared = self.state.is_shared(pending_key, _now())
             if pending is not None and _now() - pending.at > _PENDING_TTL_S:
                 pending = None  # expired: as if this process never saw it
             tool_name = event_tool_name if req.method == "tools/call" else None
@@ -3213,7 +3248,7 @@ class _Middleware:
             if fields is None:
                 emit()
             elif fields.done():
-                emit(fields.result() if capture else None)
+                emit(fields.result() if capture and not shared else None)
             else:
                 ctx = contextvars.copy_context()
 
@@ -3221,8 +3256,9 @@ class _Middleware:
                     ready: Future[list[str] | None],
                     send: Callable[[list[str] | None], Any] = emit,
                     context: contextvars.Context = ctx,
+                    allowed: bool = capture and not shared,
                 ) -> None:
-                    context.run(send, ready.result() if capture else None)
+                    context.run(send, ready.result() if allowed else None)
 
                 fields.add_done_callback(emit_ready)
             if pending is not None and position is None:
