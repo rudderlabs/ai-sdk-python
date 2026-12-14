@@ -624,6 +624,96 @@
       "name": "fold_decomposed_accent_email",
       "input": "Mail jose\u0301@example.com today",
       "expected": "Mail [email] today"
+    },
+    {
+      "name": "secret_groq_xai_huggingface",
+      "input": "groq gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro, xai xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 and hf hf_FAKE0hf0example0token0FAKE0hf0exam.",
+      "expected": "groq [secret], xai [secret] and hf [secret]."
+    },
+    {
+      "name": "secret_ai_provider_keys_env_vars",
+      "input": "GROQ_API_KEY=gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0groAb12 XAI_API_KEY=\"xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0_x\" HF_TOKEN='hf_FAKE0hf0example0token0FAKE0hf0exam'",
+      "expected": "GROQ_API_KEY=[secret] XAI_API_KEY=\"[secret]\" HF_TOKEN='[secret]'"
+    },
+    {
+      "name": "secret_ai_provider_keys_key_value",
+      "input": "api_key=gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro&token: xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0, password=\"hf_FAKE0hf0example0token0FAKE0hf0exam\"",
+      "expected": "api_key=[secret]&token: [secret], password=\"[secret]\""
+    },
+    {
+      "name": "not_groq_key",
+      "input": "short gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gr joined Xgsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro my_gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro pre-gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro and gsk_ alone",
+      "expected": "short gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gr joined Xgsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro my_gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro pre-gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro and gsk_ alone"
+    },
+    {
+      "name": "not_xai_key",
+      "input": "short xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example joined Axai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 my_xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 pre-xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 and the xai-sdk package",
+      "expected": "short xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example joined Axai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 my_xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 pre-xai-FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 and the xai-sdk package"
+    },
+    {
+      "name": "not_huggingface_token",
+      "input": "short hf_FAKE0hf0example0token0FAKE0hf0exa joined phf_FAKE0hf0example0token0FAKE0hf0exam my_hf_FAKE0hf0example0token0FAKE0hf0exam pre-hf_FAKE0hf0example0token0FAKE0hf0exam and hf_hub_download",
+      "expected": "short hf_FAKE0hf0example0token0FAKE0hf0exa joined phf_FAKE0hf0example0token0FAKE0hf0exam my_hf_FAKE0hf0example0token0FAKE0hf0exam pre-hf_FAKE0hf0example0token0FAKE0hf0exam and hf_hub_download"
+    },
+    {
+      "name": "fold_format_groq_api_key",
+      "input": "groq gsk_FAKE0groq0exampl\u200be0key0FAKE0groq0example0key0FAKE0gro end",
+      "expected": "groq [secret] end"
+    },
+    {
+      "name": "fold_format_xai_api_key",
+      "input": "xai xai-FAKE0xai0example0key0FAKE0\u2060xai0example0key0FAKE0xai0example0key0FAKE0xai0example0 end",
+      "expected": "xai [secret] end"
+    },
+    {
+      "name": "fold_format_huggingface_token",
+      "input": "hf hf_FAKE0hf0e\ufeffxample0token0FAKE0hf0exam end",
+      "expected": "hf [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_groq_api_key",
+      "input": "groq ｇｓｋ＿ＦＡＫＥ０ｇｒｏｑ０ｅｘａｍｐｌｅ０ｋｅｙ０ＦＡＫＥ０ｇｒｏｑ０ｅｘａｍｐｌｅ０ｋｅｙ０ＦＡＫＥ０ｇｒｏ end",
+      "expected": "groq [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_xai_api_key",
+      "input": "xai ｘａｉ－ＦＡＫＥ０ｘａｉ０ｅｘａｍｐｌｅ０ｋｅｙ０ＦＡＫＥ０ｘａｉ０ｅｘａｍｐｌｅ０ｋｅｙ０ＦＡＫＥ０ｘａｉ０ｅｘａｍｐｌｅ０ｋｅｙ０ＦＡＫＥ０ｘａｉ０ｅｘａｍｐｌｅ０ end",
+      "expected": "xai [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_huggingface_token",
+      "input": "hf ｈｆ＿ＦＡＫＥ０ｈｆ０ｅｘａｍｐｌｅ０ｔｏｋｅｎ０ＦＡＫＥ０ｈｆ０ｅｘａｍ end",
+      "expected": "hf [secret] end"
+    },
+    {
+      "name": "secret_key_after_underscore",
+      "input": "_gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro_ keys _hf_FAKE0hf0example0token0FAKE0hf0exam_, _sk-proj-AbCdEf0123456789xyzXYZ_ and _ghp_0123456789abcdefghijABCDEFGHIJ012345_ end",
+      "expected": "_[secret]_ keys _[secret]_, _[secret] and _[secret]_ end"
+    },
+    {
+      "name": "not_key_after_underscore",
+      "input": "my_hf_FAKE0hf0example0token0FAKE0hf0exam __gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro -_hf_FAKE0hf0example0token0FAKE0hf0exam a_ghp_0123456789abcdefghijABCDEFGHIJ012345 x__sk-proj-AbCdEf0123456789xyzXYZ _token: abcdefgh",
+      "expected": "my_hf_FAKE0hf0example0token0FAKE0hf0exam __gsk_FAKE0groq0example0key0FAKE0groq0example0key0FAKE0gro -_hf_FAKE0hf0example0token0FAKE0hf0exam a_ghp_0123456789abcdefghijABCDEFGHIJ012345 x__sk-proj-AbCdEf0123456789xyzXYZ _token: abcdefgh"
+    },
+    {
+      "name": "secret_key_after_underscore_earlier_rule_wins",
+      "input": "_sk-proj-AbCdEf0123456789xyzXYZ@example.com",
+      "expected": "[email]"
+    },
+    {
+      "name": "secret_key_value_counts_code_points",
+      "input": "token: 😀😀 pwd=😀😀😀😀 api_key=a😀b😀 end",
+      "expected": "token: 😀😀 pwd=[secret] api_key=[secret] end"
+    },
+    {
+      "name": "secret_google_key_after_underscore",
+      "input": "_AIzaFAKE0google0example0key0FAKE0google_ and _AIzaFAKE0google0example0key0FAKE0google_x",
+      "expected": "_[secret]_ and _AIzaFAKE0google0example0key0FAKE0google_x"
+    },
+    {
+      "name": "secret_google_key_after_underscore_then_punctuation",
+      "input": "_AIzaFAKE0google0example0key0FAKE0google_-rotated and _AIzaFAKE0google0example0key0FAKE0google__ end",
+      "expected": "_[secret]_-rotated and _[secret]__ end"
     }
   ],
   "rules": [
@@ -685,7 +775,7 @@
     },
     {
       "name": "key_value_secret",
-      "pattern": "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)[^ \\t\\r\\n\"'&,;]{4,}",
+      "pattern": "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[^ \\t\\r\\n\"'&,;\\uD800-\\uDFFF]){4,}",
       "token": "secret",
       "keep_group": 1
     },
@@ -740,6 +830,26 @@
       "pattern": "(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
       "token": "card",
       "check": "card_trailing_group"
+    },
+    {
+      "name": "groq_api_key",
+      "pattern": "(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{52,}",
+      "token": "secret"
+    },
+    {
+      "name": "xai_api_key",
+      "pattern": "(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_]{80,}",
+      "token": "secret"
+    },
+    {
+      "name": "huggingface_token",
+      "pattern": "(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}",
+      "token": "secret"
+    },
+    {
+      "name": "key_after_underscore",
+      "pattern": "(?<=_)(?<![A-Za-z0-9_-]_)(?:[Bb]earer[ \\t]+[A-Za-z0-9._~+/-]{16,}=*|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z-]|_[0-9A-Za-z])|ya29\\.[0-9A-Za-z_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{52,}|xai-[A-Za-z0-9_]{80,}|hf_[A-Za-z0-9]{34,})",
+      "token": "secret"
     }
   ],
   "format_characters": [

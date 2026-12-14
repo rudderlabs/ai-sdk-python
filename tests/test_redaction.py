@@ -64,6 +64,10 @@ def test_public_mask_text_limit_counts_code_points():
     assert rudderstack.ai.mask_text(text + "😀") is None
 
 
+def test_lone_surrogate_stays_inside_a_secret_value():
+    assert rudderstack.ai.mask_text("token=abcd\ud800efgh pwd=ab\udc00cd") == "token=[secret] pwd=[secret]"
+
+
 def test_rules_are_the_shared_pattern_sources():
     """Both SDKs compile the same strings, in the same order, with the same tokens and checks."""
     ours = [

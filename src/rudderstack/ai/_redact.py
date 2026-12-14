@@ -144,7 +144,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         "key_value_secret",
-        "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)[^ \\t\\r\\n\"'&,;]{4,}",  # noqa: E501 - the shared source, verbatim
+        "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[^ \\t\\r\\n\"'&,;\\uD800-\\uDFFF]){4,}",  # noqa: E501 - the shared source, verbatim
         "secret",
         keep_group=True,
     ),
@@ -188,6 +188,17 @@ RULES: tuple[Rule, ...] = (
         r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
         "card",
         check="card_trailing_group",
+    ),
+    # AI provider keys added after the rules above, so nothing those rules mask changes.
+    _rule("groq_api_key", r"(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{52,}", "secret"),
+    _rule("xai_api_key", r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_]{80,}", "secret"),
+    _rule("huggingface_token", r"(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}", "secret"),
+    # The key rules above, after one `_` that follows none of [A-Za-z0-9_-] (a key in Markdown emphasis).
+    # Last, so nothing the rules above mask changes.
+    _rule(
+        "key_after_underscore",
+        r"(?<=_)(?<![A-Za-z0-9_-]_)(?:[Bb]earer[ \t]+[A-Za-z0-9._~+/-]{16,}=*|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z-]|_[0-9A-Za-z])|ya29\.[0-9A-Za-z_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{52,}|xai-[A-Za-z0-9_]{80,}|hf_[A-Za-z0-9]{34,})",  # noqa: E501 - the shared source, verbatim
+        "secret",
     ),
 )
 
@@ -343,6 +354,10 @@ _STARTS: dict[str, _Lit | _Fwd | _Before] = {
     ),
     "us_ssn_trailing_hyphen": _Fwd(r"[0-9](?<![0-9-][0-9])[0-9]{2}-[0-9]{2}-[0-9]{4}-"),
     "card_trailing_group": _Fwd(r"[0-9](?<![0-9][0-9])(?:[ -]?[0-9]){12}"),
+    "groq_api_key": _Lit("gsk_"),
+    "xai_api_key": _Lit("xai-"),
+    "huggingface_token": _Lit("hf_"),
+    "key_after_underscore": _Fwd(r"(?<=_)(?<![A-Za-z0-9_-]_)"),
 }
 _MIN_DIGITS = {
     "ipv4": 4,
@@ -384,6 +399,10 @@ _NEEDS: dict[str, tuple[str, ...]] = {
     "ipv6": (":",),
     "us_ssn": ("-",),
     "us_ssn_trailing_hyphen": ("-",),
+    "groq_api_key": ("gsk_",),
+    "xai_api_key": ("xai-",),
+    "huggingface_token": ("hf_",),
+    "key_after_underscore": ("_",),
 }
 _SCANNERS = [
     (
