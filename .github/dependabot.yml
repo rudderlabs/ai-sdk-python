@@ -16,15 +16,21 @@ updates:
       - 'dependencies'
       - 'github_actions'
     open-pull-requests-limit: 0
+    commit-message:
+      prefix: 'chore'
+      include: 'scope'
     groups:
       github-actions-version:
         applies-to: 'version-updates'
         patterns: ['*']
 
   # pyproject.toml (dev tooling and example pins, extras ranges) and uv.lock, including
-  # the examples, which are uv workspace members.
+  # the workspace examples; the two examples outside the workspace have pyproject.toml pins only.
   - package-ecosystem: 'uv'
-    directory: '/'
+    directories:
+      - '/'
+      - '/examples/litellm-quickstart'
+      - '/examples/mcp-server-fastmcp-v1'
     schedule:
       interval: 'monthly'
     cooldown:
@@ -34,6 +40,9 @@ updates:
     labels:
       - 'dependencies'
     open-pull-requests-limit: 0
+    commit-message:
+      prefix: 'chore'
+      include: 'scope'
     groups:
       uv-version-non-major:
         applies-to: 'version-updates'

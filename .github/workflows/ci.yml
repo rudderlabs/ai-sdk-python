@@ -19,6 +19,10 @@ env:
   # uv-managed CPython (latest patch), not the runner image's system Python.
   UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
+  ACTIONLINT_VERSION: '1.7.12'
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  GITLEAKS_VERSION: '8.30.1'
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
 
 # LiteLLM 1.83.1+ requires openai<3 and the workspace uses openai 3, so every job but `litellm`
@@ -41,6 +45,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install gitleaks
+        run: |
+          archive="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -fsSL -o "${archive}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" gitleaks
+
+      # Reads .gitleaks.toml from the repo root; --redact keeps any match out of the log.
+      - name: Scan for secrets
+        run: '"${RUNNER_TEMP}/gitleaks" dir --redact --no-banner .'
+
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -62,6 +77,16 @@ jobs:
 
       - name: Mypy (strict)
         run: uv run --no-sync mypy
+
+      - name: Install actionlint
+        run: |
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl -fsSL -o "${archive}" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" actionlint
+
+      - name: Lint workflows
+        run: '"${RUNNER_TEMP}/actionlint" -color'
 
   test:
     name: Unit tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/8)
@@ -274,7 +299,7 @@ jobs:
         run: .venv-extras/bin/python -m pytest -n auto --dist worksteal --durations=10
 
   audit:
-    # High or critical advisories in each extra's locked dependencies, the Node SDK's check:security threshold.
+    # High, critical or unrated advisories in any lockfile.
     name: Dependency vulnerability audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -311,7 +336,7 @@ jobs:
           chmod +x "$dir/osv-scanner"
           echo "$dir" >> "$GITHUB_PATH"
 
-      - name: Audit each extra's locked dependencies
+      - name: Audit every lockfile
         run: uv run --no-project scripts/check_security.py
 
   build:
@@ -447,11 +472,11 @@ jobs:
           uv sync --locked $INSTALL
 
       - name: Setup Ollama
-        uses: ./.github/actions/setup-ollama
+        uses: ./.github/actions/setup-ollama # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form (rhysd/actionlint#711)
 
       - name: Setup LiteLLM
         if: matrix.tier == 'litellm'
-        uses: ./.github/actions/setup-litellm
+        uses: ./.github/actions/setup-litellm # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form (rhysd/actionlint#711)
         with:
           config: tests/litellm/config.yaml
 
