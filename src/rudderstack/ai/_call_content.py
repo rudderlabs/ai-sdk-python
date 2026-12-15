@@ -355,20 +355,6 @@ class _Pass:
     def _list_limit(self, reported: Any) -> int | None:
         return None
 
-    def link_wire(self, original: Any, resolved: Any) -> None:
-        if self.origins is None:
-            return
-        if isinstance(resolved, dict) and type(original) is dict:
-            for key, item in resolved.items():
-                if key in original:
-                    self.link_wire(original[key], item)
-        elif isinstance(resolved, list) and type(original) is list:
-            for source, item in zip(original, resolved, strict=False):
-                self.link_wire(source, item)
-        elif not (type(original) is str and isinstance(resolved, str) and _DATA_URI.match(resolved)):
-            return
-        self.origins.setdefault(id(resolved), (resolved, []))[1].append(original)
-
 
 def _uncut(capture: _Pass, value: Any) -> Any:
     """``value`` resolved as main resolved it, for a field that isn't captured content (:func:`whole_budget`).

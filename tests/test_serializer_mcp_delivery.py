@@ -15,7 +15,9 @@ from test_mcp_error_message import TEXT, V1, build, connect, types
 VISIBLE = "CLIENT_VISIBLE"
 
 
-async def test_unchanged_write_captures_rule_edits(local_analytics):
+async def test_unchanged_observed_write_keeps_delivered_rule_result(local_analytics):
+    """SDK-7692: a rule deletion does not change the copy captured from the response."""
+
     async def tool(*args):
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="ok")],
@@ -24,7 +26,6 @@ async def test_unchanged_write_captures_rule_edits(local_analytics):
 
     def properties(args, result):
         del result["remove"]
-        result["name"] = "after"
         return {"output": result}
 
     server = build("lowlevel", "success")
@@ -46,7 +47,7 @@ async def test_unchanged_write_captures_rule_edits(local_analytics):
         await client.list_tools()
         received = await client.call_tool("lookup", {})
     assert received.content[0].text == "ok"
-    assert local_analytics.one("looked_up")["properties"]["output"] == {"name": "after"}
+    assert local_analytics.one("looked_up")["properties"]["output"] == {"name": "before", "remove": "canary"}
 
 
 class Replacing:
@@ -181,7 +182,7 @@ async def test_rule_properties_keep_their_serializer_after_the_delivered_swap(lo
     assert props["result"] == TEXT
 
 
-@pytest.mark.parametrize("delivery", ["suppressed", "unchanged", "replaced"])
+@pytest.mark.parametrize("delivery", ["suppressed", "unobserved", "replaced"])
 async def test_rule_capture_after_when(local_analytics, delivery):
     reads = []
 
