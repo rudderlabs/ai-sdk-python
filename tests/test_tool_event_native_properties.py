@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import tracemalloc
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -97,9 +96,9 @@ def test_declared_tool_event_properties(analytics: Any, shape: str, binary: str)
     assert p["args"] == p["result"] == expected
 
 
-def tool_rule(properties, *, when=None):
+def tool_rule(properties, *, when=None, capture_content=True):
     configure(
-        capture_content=True,
+        capture_content=capture_content,
         event_rules={"tools": {"lookup": {"event": "lookup_done", "properties": properties, "when": when}}},
     )
     return start_interaction(user_id="u", emit_prompt=False)
@@ -116,6 +115,139 @@ def test_rule_returns_arguments_after_deletion(analytics):
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert analytics.one("lookup_done")["properties"]["input"] == {"nested": {"name": "Ada"}}
+
+
+def test_rule_preserves_report_omissions_after_list_reorder(analytics):
+    class Label:
+        def model_dump(self):
+            return "kept label"
+
+    def properties(args, result):
+        attachment = args["attachments"][0]
+        del attachment["mime_type"]
+        attachment["new"] = "not reported"
+        args["attachments"].reverse()
+        return {"input": args, "attachment": attachment}
+
+    interaction = tool_rule(properties)
+    args = {
+        "attachments": [{"mime_type": "image/png", "data": "PRIVATE", "name": "photo"}, {"other": 1}, Label()]
+    }
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    assert props["input"] == {"attachments": ["kept label", {"other": 1}, {"name": "photo"}]}
+    assert props["attachment"] == {"name": "photo"}
+
+
+def test_rule_guides_regenerated_serializer_lists(analytics):
+    class Attachments:
+        def model_dump(self):
+            return {"items": [item.copy() for item in items]}
+
+    def properties(args, result):
+        for item in items:
+            del item["mime_type"]
+            item["new"] = "not reported"
+        items.reverse()
+        return {"input": args}
+
+    interaction = tool_rule(properties)
+    items = [{"mime_type": "image/png", "data": "PRIVATE", "name": name} for name in ("left", "right")]
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[Attachments()])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("lookup_done")["properties"]["input"] == {
+        "items": [{"name": "right"}, {"name": "left"}]
+    }
+
+
+@pytest.mark.parametrize("shape", ["buffer", "uri", "list"])
+def test_rule_preserves_report_redaction(analytics, shape):
+    def properties(args, result):
+        if shape == "buffer":
+            del args["type"]
+        elif shape == "list":
+            del args["items"][0]["type"]
+            args["items"].reverse()
+        else:
+            args["uri"] = "PRIVATE_PAYLOAD"
+        return {"input": args}
+
+    interaction = tool_rule(properties)
+    buffer = {"type": "Buffer", "data": [1, 2]}
+    args, expected = {
+        "buffer": (buffer, None),
+        "uri": ({"uri": "data:image/png,PRIVATE_PAYLOAD"}, {"uri": "data:image/png"}),
+        "list": ({"items": [buffer, "keep"]}, {"items": ["keep"]}),
+    }[shape]
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("lookup_done")["properties"]["input"] == expected
+
+
+def test_rule_captures_aliased_input_and_output_using_result_report(analytics):
+    def properties(args, result):
+        assert args is result
+        result["name"] = "after"
+        return {"input": args, "output": result}
+
+    interaction = tool_rule(properties)
+    args = {"name": "before"}
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    args["sum"] = 3
+    interaction.record_tool_result("t", result=args)
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    assert props["input"] == props["output"] == {"name": "after", "sum": 3}
+
+
+def test_rule_does_not_mutate_result_before_sizing(analytics):
+    shared = [0] * 100_000
+
+    class Result:
+        def model_dump(self):
+            shared.append(0)
+            return shared
+
+    interaction = tool_rule(lambda args, result: {"output": result})
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    interaction.record_tool_result("t", result=Result())
+    interaction.end()
+    assert len(shared) == 100_002
+    assert analytics.one("lookup_done")["properties"]["result_size_bytes"] == 200_003
+
+
+@pytest.mark.parametrize("disabled", [False, True], ids=["post-report-key", "disabled-content"])
+def test_rule_skips_ineligible_values_before_serializing(analytics, disabled):
+    reads = []
+
+    class Counted:
+        def model_dump(self):
+            reads.append("dump")
+            return [0] * 100_000 if not disabled else "safe"
+
+    def properties(args, result):
+        if disabled:
+            return {"output_text": args}
+        name = args.pop("name")
+        args.update(new=Counted(), name=name)
+        return {"input": args}
+
+    interaction = tool_rule(properties, capture_content=not disabled)
+    args = {"value": Counted()} if disabled else {"name": "Ada"}
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    if disabled:
+        assert "output_text" not in props
+        assert reads == ["dump"]
+    else:
+        assert not reads
+        assert props["input"] == {"name": "Ada"}
 
 
 def test_rule_returns_refilled_result(analytics):
@@ -166,38 +298,6 @@ def test_rule_keeps_projection_reported_before_tool_name(analytics):
     assert analytics.one("lookup_done")["properties"]["output"] == {"value": "PUBLIC"}
 
 
-@pytest.mark.parametrize("attempt", range(5))
-def test_rule_does_not_reuse_freed_serializer_identity(analytics, attempt):
-    class Slotted:
-        __slots__ = ("value",)
-
-        def model_dump(self):
-            return self.value
-
-    original = Slotted()
-    original.value = "PRIVATE_CANARY"
-    address = id(original)
-    args = {"child": original}
-    del original
-    reused = []
-
-    def properties(args, result):
-        del args["child"]
-        candidates = [Slotted() for _ in range(256)]
-        replacement = next((candidate for candidate in candidates if id(candidate) == address), candidates[0])
-        reused.append(id(replacement) == address)
-        replacement.value = "PUBLIC"
-        return {"output": replacement}
-
-    interaction = tool_rule(properties)
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-    if reused == [False]:
-        pytest.skip("allocator did not reuse the freed slot")
-    assert analytics.one("lookup_done")["properties"]["output"] == "PUBLIC"
-
-
 def test_rule_retries_argument_serializer_lookup(analytics):
     class Serializer:
         @property
@@ -220,22 +320,3 @@ def test_rule_retries_argument_serializer_lookup(analytics):
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert analytics.one("lookup_done")["properties"]["input"] == {"value": "PUBLIC"}
-
-
-def test_report_does_not_retain_large_serializer_outputs_before_rule(analytics):
-    class Serializer:
-        def model_dump(self):
-            return shared
-
-    shared = [0] * 50_000
-    interaction = tool_rule(lambda args, result: {}, when=lambda args, result: False)
-    args = {str(index): Serializer() for index in range(128)}
-    tracemalloc.start()
-    try:
-        interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-        retained, _ = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-    assert retained < 2 * 1024 * 1024

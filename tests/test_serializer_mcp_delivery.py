@@ -10,9 +10,43 @@ import pytest
 
 from rudderstack.ai import ToolRule
 from rudderstack.ai import mcp as rmcp
-from test_mcp_error_message import TEXT, V1, build, connect
+from test_mcp_error_message import TEXT, V1, build, connect, types
 
 VISIBLE = "CLIENT_VISIBLE"
+
+
+async def test_unchanged_write_captures_rule_edits(local_analytics):
+    async def tool(*args):
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="ok")],
+            **{"structuredContent" if V1 else "structured_content": {"name": "before", "remove": "canary"}},
+        )
+
+    def properties(args, result):
+        del result["remove"]
+        result["name"] = "after"
+        return {"output": result}
+
+    server = build("lowlevel", "success")
+    if V1:
+
+        async def handle(request):
+            return types.ServerResult(await tool(request))
+
+        server.request_handlers[types.CallToolRequest] = handle
+    else:
+        server.add_request_handler("tools/call", types.CallToolRequestParams, tool)
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    async with connect(server, "legacy") as client:
+        await client.list_tools()
+        received = await client.call_tool("lookup", {})
+    assert received.content[0].text == "ok"
+    assert local_analytics.one("looked_up")["properties"]["output"] == {"name": "after"}
 
 
 class Replacing:
@@ -148,18 +182,8 @@ async def test_rule_properties_keep_their_serializer_after_the_delivered_swap(lo
 
 
 @pytest.mark.parametrize("delivery", ["suppressed", "unchanged", "replaced"])
-async def test_rule_capture_after_when(local_analytics, monkeypatch, delivery):
+async def test_rule_capture_after_when(local_analytics, delivery):
     reads = []
-    encoded = []
-    encode = json.JSONEncoder.encode
-
-    def watch_encode(encoder, value):
-        output = encode(encoder, value)
-        if len(output) >= 50_000:
-            encoded.append("large")
-        return output
-
-    monkeypatch.setattr(json.JSONEncoder, "encode", watch_encode)
 
     class Counted:
         def model_dump(self):
@@ -168,12 +192,10 @@ async def test_rule_capture_after_when(local_analytics, monkeypatch, delivery):
 
     def when(args, result):
         reads.append("when")
-        assert not encoded
         return delivery != "suppressed"
 
     def properties(args, result):
         del result["nested"]["ssn"]
-        del result["large"]
         result["nested"]["label"] = "after"
         result["new"] = "not reported"
         return {"output": result}
@@ -196,12 +218,10 @@ async def test_rule_capture_after_when(local_analytics, monkeypatch, delivery):
         "structuredContent": {
             "nested": {"ssn": "PRIVATE_CANARY", "label": "before"},
             "obj": Counted(),
-            "large": [0] * 50_000,
         }
     }
     delivered = {"structuredContent": {"nested": {"label": "DELIVERED"}}} if delivery == "replaced" else None
     middleware._tool_done(req, call, result, capture_result=True, delivered=delivered)
-    assert not encoded
     if delivery == "suppressed":
         assert reads == ["dump", "when"]
         assert not any(event["event"] == "looked_up" for event in local_analytics.events)

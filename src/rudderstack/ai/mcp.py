@@ -43,6 +43,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict, cast
 
 from ._bounded import BoundedDict, limits
+from ._call_content import MAX_DEPTH
 from ._capture import CaptureContent, ResolvedCapture, capture_content_of, resolve_capture
 from ._classify import _field
 from ._core import (
@@ -51,6 +52,7 @@ from ._core import (
     Integration,
     ToolRule,
     _config,
+    _content_dropped,
     _drop_custom_content,
     _emit,
     _property_name,
@@ -2015,6 +2017,28 @@ def _rule_result(result: Mapping[str, Any]) -> Any:
 _SAME: Any = object()  # the delivered result is the handler's: nothing to swap
 
 
+def _same_wire(original: Any, wire: Any, depth: int = 0) -> bool:
+    """Compare the already-converted JSON trees without invoking app equality or serializers."""
+    if original is wire:
+        return True
+    if type(original) is not type(wire) or depth >= MAX_DEPTH:
+        return False
+    if type(wire) is dict:
+        return (
+            len(original) == len(wire)
+            and all(type(key) is str for key in original)
+            and all(
+                type(key) is str and key in original and _same_wire(original[key], value, depth + 1)
+                for key, value in wire.items()
+            )
+        )
+    if type(wire) is list:
+        return len(original) == len(wire) and all(
+            _same_wire(left, right, depth + 1) for left, right in zip(original, wire, strict=True)
+        )
+    return type(wire) in (str, bool, int, float) and original == wire
+
+
 def _method(request: Any) -> Any:
     """An outgoing request's method; mcp 1.x wraps it in a ``ServerRequest`` root model."""
     return getattr(getattr(request, "root", request), "method", None)
@@ -2856,18 +2880,28 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
+        from ._call_content import TooLarge, _Budget, _Pass, _ReportGuide, _uncut, byte_free, whole_budget
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
         capture = _Pass(aliases=v1)
         # Callbacks and rules keep the handler's result; what is captured is what the client received.
         shown = delivered if capture_result and delivered else None
+        guide = None
+        rewritten = shown is not None
         if capture_result:
+            capture.origins = {}
             resolved = capture.resolve(result if shown is None else shown)
             original = _mapping(_wire(result)) if v1 else _mapping(result)
+            if shown is not None and _same_wire(original, shown):
+                rewritten = False
+                capture.link_wire(original, resolved)
+            if not rewritten:
+                guide = _ReportGuide()
             copied = _Budget()
-            detached = _mapping(byte_free(resolved, copied))
+            detached = _mapping(
+                guide.copy(capture, resolved, copied) if guide else byte_free(resolved, copied)
+            )
             cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
             whole = _uncut(capture, result if shown is None else shown) if cut else resolved
             # Signals aren't captured content: once cut, main's view of just the fields they read.
@@ -2896,17 +2930,24 @@ class _Middleware:
             props["result_paginated"] = _paginated(view)
         stamp = self._stamp(completed)
         self._send("mcp_tool_called", req, props, timestamp=stamp)
+        result_value = _rule_result(original)
+        reported = detached.get("structuredContent")
+        if guide is not None and original.get("structuredContent") is None:
+            from ._call_content import capture_value
+
+            reported = capture_value(result_value, guide=guide)
         self._declared_event(
             req,
             call,
             "error" if is_error else "success",
-            _rule_result(original),
+            result_value,
             capture=capture,
-            reported=detached,
+            guide=guide,
+            reported=reported,
             capture_result=capture_result,
             # Only a rule's properties read this, so main's full copy is made only when a rule runs.
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
-            if shown is not None
+            if rewritten
             else _SAME,
             timestamp=stamp,
         )
@@ -3014,7 +3055,8 @@ class _Middleware:
         result: Any,
         *,
         capture: Any = None,
-        reported: Mapping[str, Any] | None = None,
+        guide: Any = None,
+        reported: Any = None,
         capture_result: bool = True,
         delivered: Any = None,
         timestamp: datetime | None = None,
@@ -3039,6 +3081,13 @@ class _Middleware:
                 report("user_callback", "event_rules.properties", exc)
         from ._call_content import _Pass, _RulePass, byte_free
 
+        dropped = _content_dropped(self.capture)
+
+        def eligible(key: str) -> bool:
+            return not dropped(key) and (
+                _property_name(key) not in _MCP_RESERVED or key in {"mcp_server", "result_size_bytes"}
+            )
+
         detached: Any = {}
         if capture_result:
             if delivered is not _SAME:
@@ -3047,9 +3096,9 @@ class _Middleware:
                 if result is not None:
                     shared.memo[id(result)] = (result, shared.resolve(delivered()))
             else:
-                shared = _RulePass(aliases=not self.handshake_seen)
-                if reported is not None:
-                    shared.keep_reported_keys(result, reported.get("structuredContent"))
+                shared = _RulePass(guide, aliases=not self.handshake_seen)
+                shared.keep_reported_keys(result, reported)
+            shared.eligible = eligible
             detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}
         props = {

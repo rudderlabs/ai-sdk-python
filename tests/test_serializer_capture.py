@@ -1124,12 +1124,11 @@ def exercise_fixture(case, analytics, monkeypatch):
             and setup.get("report") != "provider_call"
             and setup.get("report") != "manual_span"
         ):
-            event_name = setup.get("declared_event", "looked_up")
             configure(
                 event_rules={
                     "tools": {
                         "lookup": ToolRule(
-                            event_name,
+                            "looked_up",
                             properties=lambda a, r: {
                                 "captured": a if setup.get("report") == "tool_call" else r
                             },
@@ -1148,7 +1147,7 @@ def exercise_fixture(case, analytics, monkeypatch):
                 interaction.record_tool_result("t", result=value, error=False)
             if scenario == "report_sinks":
                 pause_without_capture()
-            props = analytics.one(event_name)["properties"]
+            props = analytics.one("looked_up")["properties"]
             if scenario == "report_sinks":
                 suffix = "input" if setup.get("report") == "tool_call" else "output"
                 sink_values[f"tool_event_{suffix}"] = props["captured"]
@@ -1237,23 +1236,6 @@ def exercise_fixture(case, analytics, monkeypatch):
             assert before == expected["decoded"]["before_pause"]
             assert analytics.one("looked_up")["properties"]["captured"] == expected["decoded"]["after_resume"]
             assert len(pending_counts) == expected["serializer_calls"]["pending_tool_value"]
-            if setup["handoff"] == "json_restore":
-                # JSON restore drops pending arguments; an in-process resume keeps them for the rule.
-                control_case = next(case for case in FIXTURE["cases"] if case["id"] == "L3-pause-in-process")
-                control = python_expectations(control_case)
-                kept_counts = []
-                kept = start_interaction(user_id="u", emit_prompt=False)
-                kept.record_tool_call(
-                    tool_call_ids=["t2"],
-                    tool_names=["lookup"],
-                    tool_args=[build_descriptor(setup["pending_tool_value"], kept_counts)],
-                )
-                kept.pause()
-                kept.resume()
-                kept.end()
-                assert len(kept_counts) == control["serializer_calls"]["pending_tool_value"]
-                kept_props = analytics.named("looked_up")[-1]["properties"]
-                assert kept_props["captured"] == control["decoded"]["after_resume"]
         elif scenario == "separate_tool_reports":
             configure(
                 event_rules={

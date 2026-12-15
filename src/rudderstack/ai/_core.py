@@ -1715,6 +1715,7 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report
+    argument_guide: Any = None
     projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
@@ -4459,16 +4460,16 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import _Pass, capture_value
+        from ._call_content import _Pass, _ReportGuide, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
         capture = _Pass()  # one report: each call's arguments are their own captured value
-        captured_args = (
-            [capture_value({"value": arg}, capture=capture) for arg in capture_args]
-            if _config.tool_rules
-            else []
-        )
+        guides = [_ReportGuide() for _ in capture_args] if _config.tool_rules else []
+        captured_args = [
+            capture_value({"value": arg}, capture=capture, guide=guide)
+            for arg, guide in zip(capture_args, guides, strict=False)
+        ]
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
@@ -4538,6 +4539,7 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
+                        seen.argument_guide = guides[i] if i < len(guides) else None
                         seen.projected_args = projected_arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
@@ -4559,6 +4561,7 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
+                    argument_guide=guides[i] if i < len(guides) else None,
                     projected_args=projected_arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
@@ -4641,6 +4644,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
+            group.argument_guide = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4764,6 +4768,7 @@ class Interaction:
         from ._call_content import (
             _Budget,
             _Pass,
+            _ReportGuide,
             _uncut,
             byte_free,
             capture_properties,
@@ -4773,7 +4778,8 @@ class Interaction:
 
         with self._sdk_scope():
             capture, copied = _Pass(), _Budget()
-            detached = capture_value(projection, capture=capture, budget=copied)
+            guide = _ReportGuide() if projection is call.result else None
+            detached = capture_value(projection, capture=capture, budget=copied, guide=guide)
             # The size isn't captured content, so it is main's copy's, made without the budget once cut.
             whole = (
                 byte_free(_uncut(capture, projection), whole_budget())
@@ -4781,13 +4787,15 @@ class Interaction:
                 else detached
             )
             _, size = capture_properties({}, whole, True)
-        call.captured_result = (detached, size, projection is not call.result)
+        call.captured_result = (detached, size, projection is not call.result, guide)
 
     @sdk_callback
     def _evaluate_tool_rule(
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
+        argument_guide, call.argument_guide = call.argument_guide, None
+        captured_result, call.captured_result = call.captured_result, _UNSET
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
@@ -4814,15 +4822,24 @@ class Interaction:
         capture_options: dict[str, Any] = {}
         if projection is not _UNSET:
             capture_options["projected_result"] = projection
-        if call.captured_result is not _UNSET:
-            capture_options["stored_result"] = call.captured_result
+        if captured_result is not _UNSET:
+            capture_options["stored_result"] = captured_result
+        dropped = _content_dropped(self.capture)
+
+        def eligible(key: str) -> bool:
+            return not dropped(key) and (
+                _property_name(key) not in _TOOL_EVENT_RESERVED or key in {"mcp_server", "result_size_bytes"}
+            )
+
         custom, result_size = capture_properties(
             custom,
             call.result,
             call.has_result,
             arguments=call.args,
             captured_arguments=call.captured_args,
+            argument_guide=argument_guide,
             projected_arguments=call.projected_args,
+            eligible=eligible,
             **capture_options,
         )
         outcome: dict[str, Any] = {
