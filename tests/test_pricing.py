@@ -237,7 +237,7 @@ def test_prefer_registered_prices_on_twins(
 
 
 @pytest.mark.parametrize("span_first", [True, False], ids=["span-first", "wrapper-first"])
-@pytest.mark.parametrize("scenario", ["cancelled", "zero-tokens", "dated-model"])
+@pytest.mark.parametrize("scenario", ["cancelled", "zero-tokens", "dated-model", "missing-model"])
 def test_prefer_registered_prices_rechecks_merged_twin(analytics, span_first, scenario):
     rudderstack.ai.configure(prefer_registered_prices=True, emit_llm_calls=True)
     dated_model = "test-model-2025-01-01"
@@ -254,6 +254,8 @@ def test_prefer_registered_prices_rechecks_merged_twin(analytics, span_first, sc
         wrapper.update(error_type="cancelled", usage_known=False, input_tokens=0)
     elif scenario == "zero-tokens":
         wrapper.update(input_tokens=0)
+    elif scenario == "missing-model":
+        wrapper.update(model=None)
     else:
         wrapper.update(model="test-model")
 
@@ -263,12 +265,12 @@ def test_prefer_registered_prices_rechecks_merged_twin(analytics, span_first, sc
         interaction._record(provider="openai", response_id="twin", started_ns=time.time_ns(), **first)
         assert len(analytics.named("ai_llm_response_received")) == (0 if emits_after_merge else 1)
         interaction._record(provider="openai", response_id="twin", started_ns=time.time_ns(), **second)
-    expected = (0.005, "registered") if scenario == "dated-model" and span_first else (0.5, "reported")
+    expected = (0.005, "registered") if scenario == "missing-model" else (0.5, "reported")
     response = analytics.one("ai_response_received")["properties"]
     assert response["llm_call_count"] == 1
     assert (response["total_cost_usd"], response["total_cost_source"]) == expected
     breakdown = response["usage_breakdown"][0]
-    assert breakdown["model"] == first["model"]
+    assert breakdown["model"] == (first["model"] or second["model"])
     assert (breakdown["cost_usd"], breakdown["cost_source"]) == expected
     assert breakdown["input_tokens"] == (0 if scenario == "zero-tokens" else 1000)
     call = analytics.one("ai_llm_response_received")["properties"]
@@ -322,6 +324,31 @@ def test_prefer_registered_prices_uses_retained_failed_twin_usage(analytics, spa
         assert record["input_tokens"] == tokens
         assert record["server_tool_call_count"] == tools
         assert record["server_tool_cost_usd"] == fee
+
+
+@pytest.mark.parametrize("span_first", [True, False], ids=["span-first", "wrapper-first"])
+def test_prefer_registered_prices_ignores_discarded_failed_twin_tier(analytics, span_first):
+    rudderstack.ai.configure(prefer_registered_prices=True)
+    register_price(
+        "test-model",
+        input_per_mtok=1.5,
+        output_per_mtok=0,
+        tier_multipliers={"fast": 2},
+        server_tool_per_call={"web_search": 0.25},
+    )
+    span = {"from_span": True, "usage_known": False, "cost_usd": 0.5, "service_tier": "fast"}
+    wrapper = {"input_tokens": 1_000_000, "cost_usd": 0.6, "server_tool_calls": {"web_search": 1}}
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        for report in (span, wrapper) if span_first else (wrapper, span):
+            interaction._record(
+                provider="openai", model="test-model", response_id="twin", error_type="api_error", **report
+            )
+
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["llm_call_count"] == 1
+    assert (response["total_cost_usd"], response["total_cost_source"]) == (1.75, "registered")
+    usage = response["usage_breakdown"][0]
+    assert (usage["cost_usd"], usage["service_tier"], usage["server_tool_cost_usd"]) == (1.75, "fast", 0.25)
 
 
 def test_restore_prefer_registered_prices_with_option_off(analytics, monkeypatch):

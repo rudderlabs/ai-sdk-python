@@ -1574,6 +1574,7 @@ class _Call:
     pricing_active: int | None = None
     pricing_attempts: int = 0
     pricing_twin: bool = False
+    pricing_tier_inherited: bool = False
     report_sequence: int = -1
     order: int = 0  # its stamp in the segment's order of model and tool calls
     credits: float | None = None
@@ -1591,6 +1592,10 @@ class _Call:
     span_id: str | None = None
     content: CallContent | None = None  # masked input and output, until the call event is sent
 
+    @property
+    def pricing_service_tier(self) -> str | None:
+        return None if self.pricing_tier_inherited else self.service_tier
+
     def credit_basis(self) -> CreditCall:
         return CreditCall(
             provider=self.provider,
@@ -1600,7 +1605,7 @@ class _Call:
             reasoning_tokens=self.reasoning_tokens,
             cached_input_tokens=self.cached_input_tokens,
             cache_write_tokens=self.cache_write_tokens,
-            service_tier=self.service_tier,
+            service_tier=self.pricing_service_tier,
             cost_usd=self.cost_usd,
             cost_source=self.cost_source,
             call_count=self.call_count,
@@ -1619,7 +1624,7 @@ class _Call:
             self.cached_input_tokens,
             self.cache_write_tokens,
             self.cache_write_1h_tokens,
-            service_tier=self.service_tier,
+            service_tier=self.pricing_service_tier,
             server_tool_calls=self.server_tool_calls,
             registered_only=registered_only,
         )
@@ -1647,8 +1652,6 @@ class _Call:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         adapter = self if later.from_span else later
         span = later if later.from_span else self
-        model_owner = self if self.model else later
-        pricing_model = model_owner.raw_model or model_owner.model
         self.pricing_revision += 1
         self.pricing_active = None
         self.pricing_twin = True
@@ -1662,7 +1665,10 @@ class _Call:
         takes_usage = later.usage_known and (
             (adapter is later and later.error_type is None) or not self.usage_known
         )
-        cost_owner = later if takes_usage else self
+        usage_owner, discarded = (later, self) if takes_usage else (self, later)
+        cost_owner = usage_owner
+        retained_tier = usage_owner.service_tier
+        usage_model = usage_owner.raw_model or usage_owner.model or discarded.raw_model or discarded.model
         if takes_usage:
             self._take_usage(later)
         if self.cost_usd is None and self.error_type is None and not self.usage_known:
@@ -1685,11 +1691,14 @@ class _Call:
         self.credits_explicit = self.credits is not None
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
+        if _config.prefer_registered_prices:
+            self.raw_model = usage_model
+            self.pricing_tier_inherited = retained_tier is None and self.service_tier is not None
         if self.error_type is not None or (
             self.reported_cost is not None
             and (_config.prefer_registered_prices or self.cost_source != "reported")
         ):
-            self._apply_reported_cost(pricing_model)
+            self._apply_reported_cost(self.raw_model or self.model)
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
