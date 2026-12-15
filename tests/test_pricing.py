@@ -351,6 +351,46 @@ def test_prefer_registered_prices_ignores_discarded_failed_twin_tier(analytics, 
     assert (usage["cost_usd"], usage["service_tier"], usage["server_tool_cost_usd"]) == (1.75, "fast", 0.25)
 
 
+@pytest.mark.parametrize("span_first", [True, False], ids=["span-first", "wrapper-first"])
+@pytest.mark.parametrize("restore", [False, True], ids=["in-process", "json-restore"])
+def test_prefer_registered_prices_keeps_twin_credits_consistent_after_pause(
+    analytics, monkeypatch, span_first, restore
+):
+    rudderstack.ai.configure(
+        prefer_registered_prices=True, credits=lambda call: 2 if call.service_tier == "fast" else 1
+    )
+    register_price("test-model", input_per_mtok=5, output_per_mtok=0, tier_multipliers={"fast": 2})
+    interaction = rudderstack.ai.start_interaction(user_id="u")
+    call = {"provider": "openai", "model": "test-model", "response_id": "twin"}
+    send = interaction._send
+
+    def during_pause(event, props, timestamp=None):
+        if event == "ai_response_received" and props["response_status"] == "paused":
+            span = {"from_span": True, "input_tokens": 1000}
+            wrapper = {"usage_known": False, "cost_usd": 0.5, "service_tier": "priority"}
+            for report in (span, wrapper) if span_first else (wrapper, span):
+                interaction._record(**call, **report)
+        return send(event, props, timestamp)
+
+    monkeypatch.setattr(interaction, "_send", during_pause)
+    snapshot = interaction.pause()
+    if restore:
+        interaction = rudderstack.ai.start_interaction(resume=json.loads(json.dumps(snapshot)))
+    interaction.resume()
+    assert not interaction.record_call(**call, agent_name="agent")
+    interaction.end()
+
+    response = analytics.named("ai_response_received")[-1]["properties"]
+    assert response["llm_call_count"] == 1
+    assert (response["total_cost_usd"], response["total_cost_source"], response["total_credits"]) == (
+        0.005,
+        "registered",
+        2,
+    )
+    usage = response["usage_breakdown"][0]
+    assert (usage["agent_name"], usage["service_tier"], usage["input_tokens"]) == ("agent", "fast", 1000)
+
+
 def test_restore_prefer_registered_prices_with_option_off(analytics, monkeypatch):
     rudderstack.ai.configure(prefer_registered_prices=True)
     register_price("test-model", input_per_mtok=5, output_per_mtok=20)
