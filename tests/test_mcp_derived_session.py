@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -123,6 +125,29 @@ def fake_clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(rmcp, "_monotonic", clock)
     return clock
+
+
+async def test_inactivity_session_uses_arrival_before_async_identify(local_analytics, monkeypatch):
+    clock = fake_clock(monkeypatch)
+    second_arrival = clock.now + 29 * 60
+
+    async def identify(auth):
+        if clock.now == second_arrival:
+            await asyncio.sleep(0)
+            clock.now += 2 * 60
+        return {"user_id": "u1"}
+
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identify)
+    async with Client(server, mode="2026-07-28", client_info=CLIENT_INFO) as client:
+        await client.call_tool("add", {"a": 1, "b": 2})
+        clock.now = second_arrival
+        await client.call_tool("add", {"a": 1, "b": 2})
+
+    first, second = calls(local_analytics)
+    assert clock.now == second_arrival + 2 * 60
+    assert first["mcp_session_id_source"] == second["mcp_session_id_source"] == "inactivity"
+    assert second["mcp_session_id"] == first["mcp_session_id"]
 
 
 def identity_from(identities):

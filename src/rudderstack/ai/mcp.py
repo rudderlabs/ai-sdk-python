@@ -2262,7 +2262,7 @@ class _Middleware:
             meta,
             getattr(connection, "session_id", None),
             _header(request, "mcp-session-id", raw=True),
-            int(_now() * 1000),
+            int(started * 1000),
         )
         return _Request(
             method=ctx.method,
