@@ -1,5 +1,6 @@
-"""Compare Anthropic's native OTel model spans with wrapper product events."""
+"""Exercise Anthropic's native OTel spans through the RudderStack processor."""
 
+import json
 from contextlib import nullcontext
 from typing import Any
 
@@ -57,3 +58,74 @@ def test_native_span_matches_wrapper(analytics: Recorder, server: MockServer, st
     )
     wrapper, native_call = [event["properties"] for event in analytics.named("ai_llm_response_received")]
     assert {key: native_call.get(key) for key in fields} == {key: wrapper.get(key) for key in fields}
+
+
+@pytest.mark.parametrize("capture_messages", [False, True])
+@pytest.mark.parametrize("capture_tools", [False, True])
+def test_native_tool_runner_result_capture(
+    analytics: Recorder, server: MockServer, capture_messages: bool, capture_tools: bool
+) -> None:
+    email = "customer@example.com"
+
+    @anthropic.beta_tool
+    def lookup_order() -> str:
+        """Look up the order contact."""
+        return f"Contact: {email}"
+
+    server.script(
+        "messages",
+        {"json": MESSAGE},
+        {
+            "json": {
+                **MESSAGE,
+                "id": "msg_done",
+                "content": [{"type": "text", "text": "Order found."}],
+                "stop_reason": "end_turn",
+            }
+        },
+    )
+    tracing = register_tracing(
+        set_global=False,
+        processor="simple",
+        capture_content={"spans": {"messages": capture_messages, "tool_calls": capture_tools}},
+    )
+    try:
+        options: dict[str, Any] = {
+            "open_telemetry": {
+                "tracer_provider": tracing.tracer_provider,
+                "traces": {"enabled": True, "content_mode": "content"},
+            },
+        }
+        with anthropic.Anthropic(api_key="test", base_url=server.url, max_retries=0, **options) as client:
+            final = client.beta.messages.tool_runner(
+                model="claude-sonnet-4-5",
+                max_tokens=100,
+                tools=[lookup_order],
+                messages=[{"role": "user", "content": "Find my order."}],
+            ).until_done()
+    finally:
+        tracing.shutdown()
+
+    assert final.id == "msg_done"
+    tool_spans = []
+    model_spans = []
+    for event in analytics.named("ai_otel_span"):
+        span = event["properties"]
+        operation = span.get("gen_ai", {}).get("operation_name")
+        otlp_span = span["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        attributes = {entry["key"]: entry["value"] for entry in otlp_span["attributes"]}
+        if operation == "execute_tool":
+            tool_spans.append(attributes)
+        elif operation == "chat":
+            model_spans.append(attributes)
+
+    assert len(model_spans) == 2
+    assert [("gen_ai.input.messages" in attrs) for attrs in model_spans] == [capture_messages] * 2
+    [tool_attributes] = tool_spans
+    result_key = "anthropic.tool_result.content"
+    if capture_tools:
+        assert json.loads(tool_attributes[result_key]["stringValue"]) == [
+            {"type": "text", "text": "Contact: [email]"}
+        ]
+    else:
+        assert result_key not in tool_attributes
