@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/rudderlabs/ai-sdk-python/blob/main/SECURITY.md
+    about: Report vulnerabilities privately as SECURITY.md describes, not in a public issue.
