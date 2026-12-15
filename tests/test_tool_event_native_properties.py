@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import weakref
 from collections import UserDict
@@ -304,6 +305,20 @@ def test_unmatched_tool_rule_retains_no_guide(analytics, late_name):
     assert args.outputs and all(ref() is None for ref in args.outputs)
     interaction.record_tool_result("t", result=result, _capture_result=result)
     assert not result.outputs
+
+
+@pytest.mark.parametrize("finish", ["end", "pause"])
+def test_unnamed_tool_call_releases_guides_on_segment_end(analytics, finish):
+    interaction = tool_rule(lambda args, result: {"input": args, "output": result})
+    args, result = TrackedDump(), TrackedDump()
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=[None], tool_args=[args])
+    interaction.record_tool_result("t", result=result, _capture_result=result)
+    assert args.outputs[0]() is not None and result.outputs[0]() is not None
+
+    assert getattr(interaction, finish)() is not None
+    gc.collect()
+
+    assert [ref() for ref in args.outputs + result.outputs] == [None, None]
 
 
 def test_fired_tool_rule_releases_guides(analytics):

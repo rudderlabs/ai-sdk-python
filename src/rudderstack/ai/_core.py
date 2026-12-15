@@ -5983,8 +5983,11 @@ class Interaction:
         with self._lock:
             self._filter_span_calls()
         masked = self._capture_response(response_text, drain_tools)
-        self._tool_events_closed = True
         with self._lock:
+            self._tool_events_closed = True
+            for call in self._tool_calls:
+                call.argument_guide = None
+                call.captured_result = _UNSET
             excluded = [c for c in self._tool_calls if self._structured_pending(c)]
             self._tool_calls = [c for c in self._tool_calls if not self._structured_pending(c)]
             excluded_ids = {id(c) for c in excluded}
