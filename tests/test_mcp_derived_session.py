@@ -194,7 +194,8 @@ async def test_input_answered_after_the_window_takes_the_next_position_in_the_ne
     assert "retry_count" not in answered and "retry_count" not in after  # an answer is no retry
 
 
-async def test_blank_identify_override_is_absent_for_the_session_key_as_for_the_event(local_analytics):
+@pytest.mark.parametrize("blank", ["", " \t "])
+async def test_blank_identify_override_is_absent_for_the_session_key_as_for_the_event(local_analytics, blank):
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
     from mcp.server.auth.provider import AccessToken
@@ -203,7 +204,7 @@ async def test_blank_identify_override_is_absent_for_the_session_key_as_for_the_
     wrap_mcp_server(
         server,
         analytics=local_analytics.client,
-        identify=lambda auth: {"user_id": "u", "oauth_client_id": " "},
+        identify=lambda auth: {"user_id": "u", "oauth_client_id": blank},
     )
     async with Client(server, mode="2026-07-28", client_info=CLIENT_INFO) as c:
         for client_id in ("app-a", "app-b"):
