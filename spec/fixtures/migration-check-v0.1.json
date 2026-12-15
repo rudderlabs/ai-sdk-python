@@ -2378,6 +2378,26 @@
       "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'create_audience', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 1 of 1 tool calls\nevents: {'mcp_tool_called': 1, 'mcp_elicitation_completed': 1}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'rudderstack-ai': 2}\ninteractions: 0\nFAIL: #1 mcp_elicitation_completed: content sent with capture off: ['requested_fields']\nRESULT: FAIL\n"
     },
     {
+      "name": "mcp_session_id matches its source",
+      "command": "check",
+      "captures": [
+        "mcp_session_id_sources"
+      ],
+      "args": [],
+      "exit_code": 0,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 5 of 5 tool calls\nevents: {'mcp_tool_called': 5}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'@rudderstack/ai': 5}\ninteractions: 0\nRESULT: PASS\n"
+    },
+    {
+      "name": "mcp_session_id with the wrong shape for its source",
+      "command": "check",
+      "captures": [
+        "mcp_session_id_sources_bad"
+      ],
+      "args": [],
+      "exit_code": 1,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp call: {'server_name': 'docs', 'client_name': 'claude-code', 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 7 of 7 tool calls\nevents: {'mcp_tool_called': 7}\nlegacy or other events (no wrapperLibrary): {}\nsdks: {'@rudderstack/ai': 7}\ninteractions: 0\nFAIL: #0 mcp_tool_called (spec): properties.mcp_session_id: matches none of anyOf\nFAIL: #1 mcp_tool_called (spec): properties.mcp_session_id: matches a schema it must not\nFAIL: #2 mcp_tool_called (spec): properties.mcp_session_id: matches none of anyOf\nFAIL: #3 mcp_tool_called (spec): properties.mcp_session_id: does not match '^sha256:[0-9a-f]{16}'\nFAIL: #4 mcp_tool_called (spec): properties.mcp_session_id: matches a schema it must not\nFAIL: #5 mcp_tool_called (spec): properties.mcp_session_id: does not match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'\nFAIL: #6 mcp_tool_called (spec): properties.mcp_session_id: longer than 36\nRESULT: FAIL\n"
+    },
+    {
       "name": "stale browser ID with --client-surface",
       "command": "check",
       "captures": [

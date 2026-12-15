@@ -605,7 +605,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         # its continuation) while open. Bounded with the closed IDs; it outlives the interaction, since
         # an active scope can still count the child elsewhere.
         self._finished: dict[UUID, _Finished] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._swept = 0.0
 
     def _remember_closed_locked(self, run_id: UUID, info: _RunInfo | None = None) -> None:
@@ -709,22 +709,33 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if now - self._swept < SWEEP_EVERY_S:
                 return
             self._swept = now
-            owned = {id(i.interaction) for i in self._runs.values() if i.owned}
+            # dict's own view copies without calling UUID.__hash__, where a finalizer could re-enter.
+            runs = list(dict.items(self._runs))
+            owned = {id(info.interaction) for _, info in runs if info.owned}
             last_seen: dict[int, tuple[Interaction, float]] = {}
-            for info in self._runs.values():
+            for _, info in runs:
                 key = id(info.interaction)
                 if key in owned:
                     seen = max(last_seen.get(key, (info.interaction, 0.0))[1], info.seen)
                     last_seen[key] = (info.interaction, seen)
             stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
-            # Runs of an interaction already ended (by the app, or the TTL) whose callbacks never came.
-            for run_id in [r for r, i in self._runs.items() if i.interaction.ended and i.open_call is None]:
-                self._remember_closed_locked(run_id, self._runs[run_id])
-                del self._runs[run_id]
-            for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
-                if self._runs[run_id].open_call is None:
-                    self._remember_closed_locked(run_id, self._runs[run_id])
-                    del self._runs[run_id]  # open model calls leave as cancelled calls when it ends
+            # Open model calls stay so ending their interactions can record them as cancelled.
+            ended_runs = []
+            stale_runs = []
+            for run_id, info in runs:
+                if info.open_call is not None:
+                    continue
+                if info.interaction.ended:
+                    ended_runs.append(run_id)
+                elif any(info.interaction is interaction for interaction in stale):
+                    stale_runs.append(run_id)
+            for run_id in ended_runs + stale_runs:
+                retired = self._runs.get(run_id)
+                # A model start sets open_call without the lock, so check it again here.
+                if retired is not None and retired.open_call is None:
+                    # Unlocked readers must find the run either here or in the finished cache.
+                    self._remember_closed_locked(run_id, retired)
+                    self._runs.pop(run_id, None)
         for interaction in stale:
             safe_call(interaction.end, status="cancelled")
 
