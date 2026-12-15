@@ -1717,7 +1717,7 @@ class _ToolCall:
     captured_args: Any = None  # detached output of the argument report
     argument_guide: Any = None
     projected_args: bool = False
-    captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
+    captured_result: Any = _UNSET  # detached result and size, or None to capture once the rule is known
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
     agent_name: str | None = None
@@ -4464,8 +4464,22 @@ class Interaction:
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
+        names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
+        if tool_call_ids is None:
+            ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
+        else:
+            ids = [None if i is None else str(i) for i in tool_call_ids]
+        rules = _config.tool_rules or {}
+        guides: list[_ReportGuide | None] = []
+        if rules:
+            with self._lock:
+                for i, tool_id in enumerate(ids[: len(capture_args)]):
+                    seen = self._tool_calls_by_id.get(tool_id) if tool_id else None
+                    name = (seen.raw_name or seen.name) if seen is not None else None
+                    name = name or (names[i] if i < len(names) else None)
+                    pending = seen is None or not (seen.fired or seen.capped or seen.rule_outcome is not None)
+                    guides.append(_ReportGuide() if name in rules and pending else None)
         capture = _Pass()  # one report: each call's arguments are their own captured value
-        guides = [_ReportGuide() for _ in capture_args] if _config.tool_rules else []
         captured_args = [
             capture_value({"value": arg}, capture=capture, guide=guide)
             for arg, guide in zip(capture_args, guides, strict=False)
@@ -4473,14 +4487,9 @@ class Interaction:
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
-            names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             servers = [_text_or_none(s) for s in mcp_servers] if mcp_servers is not None else []
             parents = [_text_or_none(p) for p in parent_tools] if parent_tools is not None else []
             parent_tool = _text_or_none(parent_tool)
-            if tool_call_ids is None:
-                ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
-            else:
-                ids = [None if i is None else str(i) for i in tool_call_ids]
             if not ids:
                 return
             for i, tool_call_id in enumerate(ids):
@@ -4539,7 +4548,11 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
-                        seen.argument_guide = guides[i] if i < len(guides) else None
+                        seen.argument_guide = (
+                            guides[i]
+                            if not seen.fired and seen.rule_outcome is None and i < len(guides)
+                            else None
+                        )
                         seen.projected_args = projected_arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
@@ -4584,6 +4597,7 @@ class Interaction:
                     if self._under_cap():
                         self._cap_reached(cap)
                     call.capped = True
+                    call.argument_guide = None
                 # Wrappers record a call's tools right after it, so those take that call's agent.
                 call.agent_key = call.agent_name or self._last_agent
                 if not call.agent_name:
@@ -4738,16 +4752,22 @@ class Interaction:
         rules = _config.tool_rules
         rule_name = call.raw_name or call.name
         rule = rules.get(rule_name) if rules and rule_name else None
-        if rule is None:
-            if rules and projection is not _UNSET and call.has_result:
-                self._retain_result_capture(call, projection)
-            return
         with self._lock:
             if call.fired or call.capped or self._tool_events_closed:
                 return
             # While paused, a settled tool's event waits for the run to go on, as in Node.js.
             deferred = self._paused_at is not None
-            call.fired = not deferred
+            call.fired = rule is not None and not deferred
+        if rule is None:
+            call.argument_guide = None
+            if rule_name or not rules:
+                call.captured_result = _UNSET
+            elif projection is not _UNSET and call.has_result:
+                if projection is call.result:
+                    call.captured_result = None
+                else:
+                    self._retain_result_capture(call, projection)
+            return
         if deferred:
             # The event is delivered later without this report: keep its detached result now.
             if projection is not _UNSET and call.has_result:
@@ -4758,6 +4778,9 @@ class Interaction:
         except Exception as exc:
             report("internal", "event_rules", exc)
             return
+        finally:
+            call.argument_guide = None
+            call.captured_result = _UNSET
         if props is not None:
             call.tool_event_emitted = True
             self.flush_prompt()  # the prompt came first
@@ -4795,6 +4818,8 @@ class Interaction:
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
         argument_guide, call.argument_guide = call.argument_guide, None
+        if call.captured_result is None:
+            self._retain_result_capture(call, call.result)
         captured_result, call.captured_result = call.captured_result, _UNSET
         custom: Mapping[str, Any] = {}
         if rule.when is not None:

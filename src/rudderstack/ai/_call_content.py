@@ -77,6 +77,7 @@ class _Budget:
         self.left = values - 1
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
+        self.shortened_lists: set[int] | None = None
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -164,6 +165,7 @@ class _Pass:
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
         self.origins: dict[int, tuple[Any, list[Any]]] | None = None
+        self.shortened_lists: set[int] = set()
         self.eligible: Callable[[str], bool] | None = None
 
     def clear(self) -> None:
@@ -173,6 +175,7 @@ class _Pass:
         self.dumped.clear()
         if self.origins is not None:
             self.origins.clear()
+        self.shortened_lists.clear()
 
     def resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
         if not self.nesting:
@@ -279,17 +282,12 @@ class _Pass:
                 guided = isinstance(reported, dict) or (depth == 0 and self.eligible is not None)
                 entries = ((key, _UNGUIDED) for key in value) if guided else value.items()
                 media = False
+                kind = _UNGUIDED
                 if isinstance(reported, dict) and _PAYLOAD_KEYS.intersection(reported):
-                    keys = value.keys() if type(value) is dict else set(value)
-                    media = bool(_MEDIA_KEYS.intersection(keys))
-                    if not media and "type" in keys:
-                        if isinstance(value, dict):
-                            kind = dict.get(value, "type")
-                            if isinstance(kind, str) and kind == "Buffer" and _is_bytes(value):
-                                return _DROP
-                            media = isinstance(kind, str) and kind in _MEDIA_TYPES
-                        else:
-                            media = "type" not in reported
+                    kind = value.get("type")
+                    if isinstance(kind, str) and kind == "Buffer" and _is_bytes(value, kind):
+                        return _DROP
+                    media = _has_media_marker(value, kind)
                 for k, v in entries:
                     if guided:
                         key_text = _key(k)
@@ -315,17 +313,22 @@ class _Pass:
                     item = self.resolve(value[k] if guided else v, depth + 1, hint)
                     if item is not _DROP:
                         resolved[key_text] = item
-                if key in self.cut and _is_media(value):
+                if key in self.cut and _is_media(value, kind):
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
+                limit = self._list_limit(reported)
                 for v in value:
-                    hint = self._list_item(v, reported) if isinstance(reported, list) else _UNGUIDED
+                    if limit is not None and len(resolved) >= limit:
+                        break
+                    hint = self._list_item(v) if isinstance(reported, list) else _UNGUIDED
                     if hint is _DROP:
                         continue
                     if not self.budget.take():
                         self.cut.update(self.path)
+                        if self.origins is not None:
+                            self.shortened_lists.add(id(resolved))
                         break
                     item = self.resolve(v, depth + 1, hint)
                     if item is not _DROP:
@@ -346,8 +349,11 @@ class _Pass:
         finally:
             self.path.remove(key)
 
-    def _list_item(self, value: Any, reported: list[Any]) -> Any:
+    def _list_item(self, value: Any) -> Any:
         return _UNGUIDED
+
+    def _list_limit(self, reported: Any) -> int | None:
+        return None
 
     def link_wire(self, original: Any, resolved: Any) -> None:
         if self.origins is None:
@@ -448,11 +454,12 @@ class _ReportGuide:
     def __init__(self) -> None:
         self.values: dict[int, tuple[Any, Any]] = {}
         self.placeholders: dict[int, str] = {}
-        self.stripped_lists: dict[int, set[int]] = {}
         self.shortened: set[int] = set()
 
     def copy(self, capture: _Pass, value: Any, budget: _Budget | None = None) -> Any:
         origins = capture.origins or {}
+        budget = budget or _Budget()
+        shortened = budget.shortened_lists = set()
 
         def link(source: Any, detached: Any) -> None:
             if isinstance(source, str) and detached is not _DROP and source is not detached:
@@ -460,11 +467,9 @@ class _ReportGuide:
             if (
                 isinstance(source, list)
                 and isinstance(detached, list)
-                and (len(detached) < len(source) or any(id(item) in self.placeholders for item in detached))
+                and (id(source) in capture.shortened_lists or id(source) in shortened)
             ):
-                self.stripped_lists[id(detached)] = {id(item) for item in detached}
-                if len(detached) < len(source):
-                    self.shortened.add(id(detached))
+                self.shortened.add(id(detached))
             for original in origins.get(id(source), (None, ()))[1]:
                 if detached is not _DROP or id(original) not in self.values:
                     self.values[id(original)] = (original, detached)
@@ -480,7 +485,6 @@ class _RulePass(_Pass):
         self.guides = [guide for guide in guides if guide is not None]
         self.reported: dict[int, tuple[Any, Any]] = {}
         self.fixed: dict[int, tuple[Any, Any]] = {}
-        self.list_hints: dict[int, Any] = {}
 
     def keep_reported_keys(self, value: Any, reported: Any) -> None:
         if value is not None:
@@ -496,25 +500,6 @@ class _RulePass(_Pass):
     def _placeholder(self, value: Any) -> bool:
         return isinstance(value, str) and any(id(value) in guide.placeholders for guide in self.guides)
 
-    def _same_restrictions(self, left: Any, right: Any) -> bool:
-        if isinstance(left, dict) and isinstance(right, dict):
-            return left.keys() == right.keys() and all(
-                self._same_restrictions(value, right[key]) for key, value in left.items()
-            )
-        if isinstance(left, list) and isinstance(right, list):
-            return (
-                len(left) == len(right)
-                and not any(
-                    id(left) in guide.shortened or id(right) in guide.shortened for guide in self.guides
-                )
-                and all(
-                    self._same_restrictions(first, second) for first, second in zip(left, right, strict=True)
-                )
-            )
-        if self._placeholder(left) or self._placeholder(right):
-            return self._placeholder(left) and self._placeholder(right) and left == right
-        return not isinstance(left, dict | list) and not isinstance(right, dict | list)
-
     def _resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
         if id(value) in self.fixed:
             return self.fixed[id(value)][1]
@@ -523,31 +508,17 @@ class _RulePass(_Pass):
         own = self._reported(value)
         if own is not _UNGUIDED:
             reported = own
+        elif isinstance(value, Mapping) and isinstance(reported, dict):
+            reported = _UNGUIDED
         if reported is _DROP or self._placeholder(reported):
             return reported
         return super()._resolve(value, depth, reported)
 
-    def _list_item(self, value: Any, reported: list[Any]) -> Any:
-        own = self._reported(value)
-        if own is not _UNGUIDED:
-            return own
-        if (
-            value is None or isinstance(value, str | bool | int | float | datetime | date | time | Decimal)
-        ) and all(
-            id(reported) not in guide.stripped_lists or id(value) in guide.stripped_lists[id(reported)]
-            for guide in self.guides
-        ):
-            return _UNGUIDED
-        key = id(reported)
-        if key not in self.list_hints:
-            self.list_hints[key] = (
-                reported[0]
-                if reported
-                and not any(key in guide.shortened for guide in self.guides)
-                and all(self._same_restrictions(reported[0], item) for item in reported)
-                else _DROP
-            )
-        return self.list_hints[key]
+    def _list_item(self, value: Any) -> Any:
+        return self._reported(value)
+
+    def _list_limit(self, reported: Any) -> int | None:
+        return len(reported) if any(id(reported) in guide.shortened for guide in self.guides) else None
 
 
 def capture_properties(
@@ -785,6 +756,8 @@ def _plain(
         out_list = []
         for item in value:
             if not budget.take():
+                if budget.shortened_lists is not None:
+                    budget.shortened_lists.add(id(value))
                 break
             if budget.is_bytes(item):
                 if omit is not None:
@@ -1016,15 +989,15 @@ def _is_byte(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
 
 
-def _has_media_marker(v: Mapping[Any, Any]) -> bool:
-    kind = v.get("type")
+def _has_media_marker(v: Mapping[Any, Any], kind: Any) -> bool:
     return any(k in v for k in _MEDIA_KEYS) or (isinstance(kind, str) and kind in _MEDIA_TYPES)
 
 
-def _is_media(v: Mapping[Any, Any]) -> bool:
+def _is_media(v: Mapping[Any, Any], kind: Any = _UNGUIDED) -> bool:
     """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
-    kind = v.get("type")
-    return _has_media_marker(v) or (isinstance(kind, str) and kind == "Buffer")
+    if kind is _UNGUIDED:
+        kind = v.get("type")
+    return _has_media_marker(v, kind) or (isinstance(kind, str) and kind == "Buffer")
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
@@ -1032,13 +1005,15 @@ def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
     return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
 
 
-def _is_bytes(v: Any) -> bool:
+def _is_bytes(v: Any, kind: Any = _UNGUIDED) -> bool:
     """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
     if isinstance(v, bytes | bytearray | memoryview):
         return True
     if not isinstance(v, dict) or not v:
         return False
-    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
+    if kind is _UNGUIDED:
+        kind = v.get("type")
+    if kind == "Buffer" and isinstance(v.get("data"), list):
         return all(_is_byte(n) for n in v["data"])
     return False
 
@@ -1062,7 +1037,7 @@ def byte_free(
         if isinstance(v, list):
             return [item for value in v if (item := visit(value, not _is_bytes(value))) is not _DROP]
         if isinstance(v, dict):
-            media = _has_media_marker(v)
+            media = _has_media_marker(v, v.get("type"))
             return {
                 k: item
                 for k, value in v.items()
@@ -1071,8 +1046,11 @@ def byte_free(
             }
         return v
 
-    plain = _plain(value, budget or _Budget(), sources=sources, omit=link)
-    return visit(plain, True) if plain is not _DROP else None
+    try:
+        plain = _plain(value, budget or _Budget(), sources=sources, omit=link)
+        return visit(plain, True) if plain is not _DROP else None
+    finally:
+        link = sources = None
 
 
 def strip_binary(value: Any) -> Any:

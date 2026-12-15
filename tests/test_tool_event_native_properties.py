@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import weakref
+from collections import UserDict
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -117,6 +119,98 @@ def test_rule_returns_arguments_after_deletion(analytics):
     assert analytics.one("lookup_done")["properties"]["input"] == {"nested": {"name": "Ada"}}
 
 
+def test_rule_preserves_report_list_budget(analytics):
+    interaction = tool_rule(lambda args, result: {"input": args})
+    args = {"burn": {"mime_type": "image/png", "data": [0] * 99_990}, "items": list(range(10))}
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("lookup_done")["properties"]["input"] == {
+        "burn": {"mime_type": "image/png"},
+        "items": [0, 1, 2, 3],
+    }
+
+
+def test_rule_uses_first_report_media_marker_read(analytics):
+    reads = []
+    before_when = []
+
+    class ChangingType(dict):
+        def get(self, key, default=None):
+            if key == "type":
+                reads.append(key)
+                return "image" if len(reads) == 1 else "ordinary"
+            return super().get(key, default)
+
+    def when(args, result):
+        before_when.append(len(reads))
+        return True
+
+    interaction = tool_rule(lambda args, result: {"input": args}, when=when)
+    args = ChangingType(data="CANARY", burn={"mime_type": "image/png", "data": [0] * 100_000})
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert (before_when, analytics.one("lookup_done")["properties"]["input"]) == (
+        [1],
+        {"burn": {"mime_type": "image/png"}},
+    )
+
+
+def test_rule_captures_unseen_serializer_list_items(analytics):
+    class Arguments:
+        def model_dump(self):
+            return {"items": [{"left": 1}, {"right": 2}]}
+
+    interaction = tool_rule(lambda args, result: {"input": args})
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[Arguments()])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("lookup_done")["properties"]["input"] == {"items": [{"left": 1}, {"right": 2}]}
+
+
+def test_rule_keeps_public_data_with_stripped_mapping_type(analytics):
+    interaction = tool_rule(lambda args, result: {"input": args})
+    args = UserDict({"type": b"x", "data": "public"})
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("lookup_done")["properties"]["input"] == {"data": "public"}
+
+
+class TrackedDump:
+    def __init__(self):
+        self.outputs = []
+
+    def model_dump(self):
+        output = UserDict({"name": "public"})
+        self.outputs.append(weakref.ref(output))
+        return output
+
+
+def test_unmatched_tool_rule_retains_no_guide(analytics):
+    interaction = tool_rule(lambda args, result: {"input": args})
+    args, result = TrackedDump(), TrackedDump()
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["other"], tool_args=[args])
+    assert args.outputs and all(ref() is None for ref in args.outputs)
+    interaction.record_tool_result("t", result=result, _capture_result=result)
+    assert not result.outputs
+
+
+def test_fired_tool_rule_releases_guides(analytics):
+    interaction = tool_rule(lambda args, result: {"input": args, "output": result})
+    args, result, replacement = TrackedDump(), TrackedDump(), TrackedDump()
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    assert args.outputs[0]() is not None
+    interaction.record_tool_result("t", result=result, _capture_result=result)
+    interaction.record_tool_call(
+        tool_call_ids=["t"], tool_names=["lookup"], tool_args=[replacement], _replace_args=True
+    )
+    assert analytics.one("lookup_done")["properties"]["output"] == {"name": "public"}
+    assert result.outputs and replacement.outputs
+    assert all(ref() is None for ref in args.outputs + result.outputs + replacement.outputs)
+
+
 def test_rule_preserves_report_omissions_after_list_reorder(analytics):
     class Label:
         def model_dump(self):
@@ -141,15 +235,14 @@ def test_rule_preserves_report_omissions_after_list_reorder(analytics):
     assert props["attachment"] == {"name": "photo"}
 
 
-def test_rule_guides_regenerated_serializer_lists(analytics):
+def test_rule_applies_content_policy_to_regenerated_serializer_lists(analytics):
     class Attachments:
         def model_dump(self):
             return {"items": [item.copy() for item in items]}
 
     def properties(args, result):
         for item in items:
-            del item["mime_type"]
-            item["new"] = "not reported"
+            item["new"] = "fresh"
         items.reverse()
         return {"input": args}
 
@@ -159,7 +252,7 @@ def test_rule_guides_regenerated_serializer_lists(analytics):
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert analytics.one("lookup_done")["properties"]["input"] == {
-        "items": [{"name": "right"}, {"name": "left"}]
+        "items": [{"mime_type": "image/png", "name": name, "new": "fresh"} for name in ("right", "left")]
     }
 
 
