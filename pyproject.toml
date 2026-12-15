@@ -1,6 +1,6 @@
 [project]
 name = "rudderstack-ai"
-version = "0.20.0"
+version = "0.21.0"
 description = "Automatic RudderStack AI events and MCP server events (spec v0.4) for OpenAI, the OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain and the Claude Agent SDK."
 readme = "README.md"
 license = "MIT"
