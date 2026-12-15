@@ -3,28 +3,35 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish, e.g. v0.2.0'
+        required: true
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: publish-pypi-${{ github.event.release.tag_name }}
+  group: publish-pypi-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name }}
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
   UV_VERSION: '0.12.24'
 
 jobs:
   build:
     name: Build and validate distributions
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
     outputs:
       version: ${{ steps.version.outputs.version }}
       already-published: ${{ steps.pypi.outputs.exists }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
@@ -91,6 +98,7 @@ jobs:
     needs: build
     if: needs.build.outputs.already-published != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/p/rudderstack-ai
@@ -98,7 +106,7 @@ jobs:
       id-token: write # PyPI Trusted Publishing (OIDC) and attestations; no stored token
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
@@ -114,17 +122,67 @@ jobs:
           attestations: true
           skip-existing: false
 
+  verify:
+    name: Verify the published release
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Download the published wheel and sdist
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          mkdir -p dist
+          cd dist
+          if ! timeout 10m bash -eo pipefail <<'BASH'; then
+            until urls=$(curl -fsS "https://pypi.org/pypi/rudderstack-ai/${VERSION}/json" |
+              jq -er '[.urls[] | select(.packagetype == "bdist_wheel" or .packagetype == "sdist")]
+                | select((map(.packagetype) | unique) == ["bdist_wheel", "sdist"])
+                | .[].url') &&
+              mapfile -t downloads <<< "$urls" &&
+              curl -fsS --fail-early --remote-name-all -- "${downloads[@]}"; do
+              sleep 20
+            done
+          BASH
+            echo "::error::PyPI did not serve the wheel and sdist for rudderstack-ai ${VERSION} within 10 minutes."
+            exit 1
+          fi
+
+      - name: Check distributions
+        run: ./scripts/check-dist.sh
+
   notify-slack:
     name: Notify Slack
     if: ${{ always() && needs.build.outputs.already-published != 'true' }}
     needs: [build, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: release
     permissions:
       contents: read
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
@@ -133,7 +191,7 @@ jobs:
         env:
           CHANNEL: ${{ secrets.SLACK_RELEASE_CHANNEL_ID }}
           RESULT: ${{ needs.publish.result == 'success' && 'New release' || 'Release failed' }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ env.RELEASE_TAG }}
           RELEASE_URL: ${{ github.event.release.html_url }}
         run: |
           jq -n \
@@ -141,16 +199,18 @@ jobs:
             --arg result "$RESULT" \
             --arg tag "$TAG" \
             --arg release_url "$RELEASE_URL" \
+            --arg repo_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             'def mrkdwn: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
             "\($result): Python AI SDK (rudderstack-ai)" as $title
+            | (if $release_url == "" then "\($repo_url)/releases/tag/\($tag | @uri)" else $release_url end) as $url
             | {
                 channel: $channel,
                 text: "\($title) \($tag)",
                 blocks: [
                   {type: "header", text: {type: "plain_text", text: $title}},
                   {type: "divider"},
-                  {type: "section", text: {type: "mrkdwn", text: "*Release: <\($release_url)|\($tag | mrkdwn)>*\n*PyPI: <https://pypi.org/project/rudderstack-ai/|rudderstack-ai on PyPI>*\n*Run: <\($run_url)|workflow run>*"}}
+                  {type: "section", text: {type: "mrkdwn", text: "*Release: <\($url)|\($tag | mrkdwn)>*\n*PyPI: <https://pypi.org/project/rudderstack-ai/|rudderstack-ai on PyPI>*\n*Run: <\($run_url)|workflow run>*"}}
                 ]
               }' > "$RUNNER_TEMP/slack-payload.json"
 
