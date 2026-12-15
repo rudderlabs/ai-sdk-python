@@ -258,6 +258,7 @@ class _Config:
     emit_task_started: bool = False
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
+    default_prices: bool = True
     redact: Callable[[str], str] | bool = True
     tool_rules: dict[str, ToolRule] | None = None
     classifier: Classifier | None = None
@@ -331,6 +332,7 @@ def configure(
     *,
     analytics: AnalyticsClient | None = _UNSET,
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
+    default_prices: bool | None = _UNSET,
     credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool | CaptureContent = _UNSET,
@@ -362,6 +364,8 @@ def configure(
             kind ``credits_unstable``, where ``credits``.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registry and used before defaults.
+        default_prices: Use bundled list prices when no registered price matches. On by default;
+            ``None`` restores the default.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
             are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
@@ -460,6 +464,8 @@ def configure(
         _config.credits = credits
     if prices:
         register_prices(prices)
+    if default_prices is not _UNSET:
+        _config.default_prices = True if default_prices is None else default_prices
     if deployments is not None:
         set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:

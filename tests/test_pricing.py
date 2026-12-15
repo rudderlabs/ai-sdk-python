@@ -23,7 +23,7 @@ def setup_function():
 
 def teardown_function():
     clear_prices()
-    rudderstack.ai.configure(azure_deployment_models=None, capture_content=False)
+    rudderstack.ai.configure(azure_deployment_models=None, capture_content=False, default_prices=True)
 
 
 def default_entry(model="test-model", provider="openai", **overrides):
@@ -33,6 +33,17 @@ def default_entry(model="test-model", provider="openai", **overrides):
 def test_bundled_price_table_matches_the_spec():
     spec = Path(__file__).resolve().parents[1] / "spec" / "model-prices-v1.json"
     assert files(rudderstack.ai).joinpath(spec.name).read_bytes() == spec.read_bytes()
+
+
+def test_uses_default_prices_only_when_enabled():
+    _set_default_prices([default_entry()])
+    rudderstack.ai.configure(default_prices=False)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) is None
+    register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) == 3
+    clear_prices()
+    rudderstack.ai.configure(default_prices=None)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) == 2
 
 
 def test_default_table_is_lazy_cached_and_can_be_disabled(monkeypatch, tmp_path):

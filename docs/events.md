@@ -444,6 +444,8 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 
 The package ships default list prices from [genai-prices](https://github.com/pydantic/genai-prices) (MIT; see `THIRD-PARTY-NOTICES`). The table refreshes about monthly and ships in regular releases, so models released since your version have no default. Use `register_price()` at runtime to override a list price, for example for a negotiated rate.
 
+Default prices are on unless you set `configure(default_prices=False)`. With them off, only reported costs and registered prices are used; `estimate_cost()` returns `None` if no registered price matches.
+
 Cost is resolved in this order:
 
 1. **Framework- or gateway-reported**: the Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the previous turn's usage on a multi-turn session); OpenRouter's and a LiteLLM proxy's `usage.cost`, the LiteLLM proxy's `x-litellm-response-cost` header, and the LiteLLM SDK's `response_cost`. A reported cost counts only as a finite number `>= 0` or a decimal string of one, and then wins over your prices.
@@ -563,7 +565,7 @@ The credits hook must be side-effect free and idempotent: it can run more than o
 
 | Name | Signature |
 | --- | --- |
-| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0, *, service_tier=None, server_tool_calls=None) -> float \| None`: estimates one call using registered prices, then defaults; `None` when neither matches |
+| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0, *, service_tier=None, server_tool_calls=None) -> float \| None`: estimates one call using registered prices, then defaults if enabled; `None` when no price matches |
 
 | Name | Signature |
 | --- | --- |

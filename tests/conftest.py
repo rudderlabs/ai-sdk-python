@@ -115,6 +115,7 @@ def reset() -> None:
         emit_task_started=False,
         tool_breakdown=False,
         identity_from_cookies=True,
+        default_prices=True,
         redact=None,
         event_rules=None,
         classifier=None,

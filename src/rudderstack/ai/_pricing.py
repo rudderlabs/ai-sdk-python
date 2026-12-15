@@ -399,6 +399,8 @@ def _best_price(
 
 
 def _lookup_price(provider: str | None, model: str | None) -> tuple[Price, PriceSource] | None:
+    from ._core import _config
+
     if not model:
         return None
     model = model.lower()
@@ -408,13 +410,15 @@ def _lookup_price(provider: str | None, model: str | None) -> tuple[Price, Price
         registered = _best_price(_PRICES, provider, models)
         if registered is not None:
             return registered, "registered"
+        if not _config.default_prices:
+            return None
         bucket = _default_prices().get(_service(provider))
         default = _best_price(bucket, provider, models, default=True) if bucket else None
         return (default, "default") if default is not None else None
 
 
 def lookup_price(provider: str | None, model: str | None) -> Price | None:
-    """Find the matching registered price, else the matching default list price."""
+    """Find the matching registered price, else the matching default list price if enabled."""
     found = _lookup_price(provider, model)
     return found[0] if found is not None else None
 
@@ -431,7 +435,7 @@ def estimate_cost(
     service_tier: str | None = None,
     server_tool_calls: Mapping[str, int] | None = None,
 ) -> float | None:
-    """Cost in USD from a registered or default price, or ``None`` when unpriced.
+    """Cost in USD from a registered price or, if enabled, a default price; ``None`` when unpriced.
 
     ``input_tokens`` includes cached and cache-write tokens; ``cache_write_1h_tokens`` are the one-hour
     part of ``cache_write_tokens``. Applies the price's long-context rates, the ``service_tier``'s
