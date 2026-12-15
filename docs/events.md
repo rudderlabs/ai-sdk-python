@@ -548,7 +548,7 @@ Provider rate limits remain `error_type="rate_limit"`.
 
 ## Credits
 
-Credits retries use the newest retained call usage and metadata when a hook re-enters and matches a twin. Published credits match that usage and metadata.
+When a wrapper and tracing span match the same call, the SDK discards their calculated credits and prices the merged call. An in-flight result for an older basis is ignored. Explicit credits from either report, including zero, take precedence over the hook.
 See [callback safety](api.md#callback-safety).
 
 `configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
@@ -557,7 +557,7 @@ nonnegative amount or `None`. It runs after USD pricing for successful calls wit
 `record_call(credits=...)` overrides the hook. Totals and usage entries omit credits if any
 successful call has no credit price; cancelled calls contribute no credits.
 
-The credits hook must be side-effect free and idempotent: it can run more than once for one call if usage or pricing metadata changes while it runs, through re-entrant enrichment inside the hook or concurrent enrichment from another thread/goroutine. After 3 attempts, continued changes omit the call's credits and report `credits_unstable` through the error hook (with `where: credits`), distinct from a throwing hook's `user_callback`.
+The credits hook must be side-effect free and idempotent: it can run more than once for one call if usage or pricing metadata changes. Each unsettled pricing episode gets 3 attempts. A twin that arrives while pricing is in flight shares those attempts; a twin that arrives after pricing settles starts with a fresh budget. If the latest basis cannot be priced within that budget, the SDK omits the call's calculated credits and reports `credits_unstable` through the error hook (with `where: credits`), distinct from a throwing hook's `user_callback`, which stops the pricing episode immediately.
 
 | Name | Signature |
 | --- | --- |

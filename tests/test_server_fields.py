@@ -92,7 +92,7 @@ def test_round3_same_response_wrapper_enriches_span_without_counting(analytics):
     assert interaction._calls[0].fallback_used is True
 
 
-def test_round3_duplicate_enrichment_clears_stale_credits(analytics):
+def test_wrapper_usage_preserves_explicit_span_credits(analytics):
     with ai_interaction(user_id="u") as interaction:
         interaction.record_span_call(
             provider="openai",
@@ -105,8 +105,7 @@ def test_round3_duplicate_enrichment_clears_stale_credits(analytics):
         )
         interaction.record_call(provider="openai", model="m", response_id="r", input_tokens=5)
     props = analytics.one("ai_response_received")["properties"]
-    assert "total_credits" not in props
-    assert "credits" not in props["usage_breakdown"][0]
+    assert props["total_credits"] == props["usage_breakdown"][0]["credits"] == 9
 
 
 @pytest.mark.parametrize("span_first", [True, False])
@@ -464,7 +463,7 @@ def test_shared_context_signals(fixture):
 
 def test_credit_hook_reentrant_response_keeps_agent_and_counts_once(analytics):
     def price(call):
-        interaction.record_call(provider="openai", model="m", response_id="same", credits=0)
+        assert interaction.record_call(provider="openai", model="m", response_id="same", credits=0)
         return 2
 
     configure(analytics=analytics, credits=price)
@@ -522,11 +521,12 @@ def test_credit_hook_reentrant_twin_counts_once_with_authoritative_usage(analyti
     response = analytics.one("ai_response_received")["properties"]
     assert response["llm_call_count"] == 1
     assert response["total_input_tokens"] == response["total_tokens"] == 10
-    assert response["total_credits"] == 2
+    expected_credits = 2 if from_span else 0.2
+    assert response["total_credits"] == expected_credits
     group = response["usage_breakdown"][0]
     assert group["call_count"] == 1
     assert group["input_tokens"] == 10
-    assert group["credits"] == 2
+    assert group["credits"] == expected_credits
 
 
 @pytest.mark.parametrize("amounts", [[1e308], [1e308, 1e308]])

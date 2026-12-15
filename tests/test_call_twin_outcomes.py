@@ -88,7 +88,8 @@ def test_failed_twin_pricing_provenance_survives_json(analytics, monkeypatch, er
 
 
 @pytest.mark.parametrize("span_first", [False, True])
-def test_failed_twins_keep_cost_and_credits_from_the_same_report(analytics, span_first):
+@pytest.mark.parametrize("wrapper_cost", [0.10, None])
+def test_failed_twins_prefer_wrapper_cost_and_credits_independently(analytics, span_first, wrapper_cost):
     configure(emit_llm_calls=True)
     interaction = start_interaction(user_id="u")
     common = {
@@ -99,17 +100,17 @@ def test_failed_twins_keep_cost_and_credits_from_the_same_report(analytics, span
         "started_ns": 100_000_000,
         "ended_ns": 110_000_000,
     }
-    reports = [(interaction.record_call, 2, 20), (interaction.record_span_call, 9, 90)]
+    reports = [(interaction.record_call, wrapper_cost, 0), (interaction.record_span_call, 0.50, 7)]
     for record, cost, credits in reversed(reports) if span_first else reports:
         record(**common, cost_usd=cost, credits=credits)
     interaction.end()
 
     response = analytics.one("ai_response_received")["properties"]
     call = analytics.one("ai_llm_response_received")["properties"]
-    cost, credits = (2, 20) if span_first else (9, 90)
+    group = response["usage_breakdown"][0]
     assert response["llm_call_count"] == 1
-    assert response["total_cost_usd"] == call["cost_usd"] == cost
-    assert response["total_credits"] == call["credits"] == credits
+    assert response["total_cost_usd"] == group["cost_usd"] == call["cost_usd"] == (wrapper_cost or 0.50)
+    assert response["total_credits"] == group["credits"] == call["credits"] == 0
 
 
 @pytest.mark.parametrize("span_first", [False, True])

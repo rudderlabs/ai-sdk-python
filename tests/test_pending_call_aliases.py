@@ -32,7 +32,7 @@ def test_unused_outcome_alias(alias, canonical, mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_inner_authoritative_twin(mode):
+def test_reentrant_wrapper_cannot_replace_merged_twin(mode):
     recorder = Recorder()
     armed = nested = False
     priced = []
@@ -43,7 +43,7 @@ def test_inner_authoritative_twin(mode):
         priced.append((basis.input_tokens, basis.byok, basis.fallback_used))
         if armed and not nested:
             nested = True
-            interaction.record_call(**call, input_tokens=1000)
+            assert not interaction.record_call(**call, input_tokens=1000)
             interaction.record_span_call(**call, input_tokens=10, byok=True, fallback_used=True)
         return basis.input_tokens * (2 if basis.byok else 1)
 
@@ -58,14 +58,14 @@ def test_inner_authoritative_twin(mode):
     snapshot = interaction.pause()
     assert not snapshot.get("pending_calls")
     response = recorder.named("ai_response_received")[-1]
-    assert response["total_input_tokens"] == 1000
-    assert response["total_credits"] == 2000
+    assert response["total_input_tokens"] == 100
+    assert response["total_credits"] == 200
     published = recorder.named("ai_llm_response_received")[-1]
     assert published["byok"] is True
     assert published["fallback_used"] is True
-    assert published["input_tokens"] == 1000
-    assert published["credits"] == 2000
-    assert priced[-1] == (1000, True, True)
+    assert published["input_tokens"] == 100
+    assert published["credits"] == 200
+    assert priced[-1] == (100, True, True)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -166,7 +166,7 @@ def test_capture_before_third_pricing_attempt(flag, source):
         on_error=lambda _error, info: errors.append(info["kind"]),
     )
     interaction = start_interaction(user_id="u", emit_prompt=False)
-    interaction.record_span_call(**call, input_tokens=10, **{flag: False})
+    interaction.record_span_call(**call, input_tokens=10, usage_known=False, **{flag: False})
     armed = True
     interaction.record_call(
         **call,
