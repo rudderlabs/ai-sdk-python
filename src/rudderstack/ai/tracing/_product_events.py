@@ -254,7 +254,9 @@ def call_fields(span: ReadableSpan) -> dict[str, Any]:
         ),
         "response_id": as_string(a.get("gen_ai.response.id")),
         "finish_reason": (g.get("finish_reasons") or [None])[0]
-        or _first_string(a, "llm.finish_reason", "gen_ai.completion.0.finish_reason"),
+        or _first_string(
+            a, "llm.finish_reason", "gen_ai.completion.0.finish_reason", "anthropic.message.stop_reason"
+        ),
         "error_type": span_error_type(span) if span.status.status_code == StatusCode.ERROR else None,
         "agent_name": _first_string(a, "gen_ai.agent.name", "agent.name"),
         "usage_known": input_tokens is not None or output_tokens is not None,

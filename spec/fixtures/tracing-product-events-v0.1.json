@@ -19460,6 +19460,336 @@
           }
         }
       ]
+    },
+    {
+      "name": "anthropic_sdk_span_max_tokens",
+      "description": "Anthropic SDK stop_reason max_tokens reports an incomplete response without finish_reasons.",
+      "config": {
+        "emitLlmCalls": true
+      },
+      "interaction": {
+        "interactionId": "int_fixture_1",
+        "conversationId": "conv_fixture_1",
+        "userId": "user_1",
+        "feature": "support_bot",
+        "promptText": "Where is my order 1234?"
+      },
+      "steps": [
+        {
+          "op": "span",
+          "span": {
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "00000000000000c8",
+            "parentSpanId": "00000000000000aa",
+            "name": "anthropic.messages.create",
+            "kind": "client",
+            "startTimeUnixNano": "1760000000100000000",
+            "endTimeUnixNano": "1760000000900000000",
+            "attributes": {
+              "rudderstack.interaction_id": "int_fixture_1",
+              "gen_ai.operation.name": "chat",
+              "gen_ai.provider.name": "anthropic",
+              "gen_ai.request.model": "claude-sonnet-5",
+              "gen_ai.response.model": "claude-sonnet-5-20261101",
+              "gen_ai.response.id": "msg-sdk-7558",
+              "gen_ai.usage.input_tokens": 1200,
+              "gen_ai.usage.output_tokens": 80,
+              "gen_ai.usage.cache_read.input_tokens": 100,
+              "gen_ai.usage.cache_write.input_tokens": 300,
+              "http.response.status_code": 200,
+              "anthropic.message.stop_reason": "max_tokens"
+            },
+            "status": {
+              "code": "ok"
+            },
+            "resource": {
+              "service.name": "chat-api"
+            },
+            "scope": {
+              "name": "com.anthropic.sdk.typescript"
+            }
+          }
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot",
+            "provider": "anthropic",
+            "model": "claude-sonnet-5",
+            "input_tokens": 1200,
+            "output_tokens": 80,
+            "total_tokens": 1280,
+            "cached_input_tokens": 100,
+            "cache_write_tokens": 300,
+            "latency_ms": "<number>",
+            "response_id": "msg-sdk-7558",
+            "finish_reason": "max_tokens"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot",
+            "response_status": "incomplete",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1200,
+            "total_output_tokens": 80,
+            "total_tokens": 1280,
+            "total_cached_input_tokens": 100,
+            "total_cache_write_tokens": 300,
+            "finish_reason": "max_tokens",
+            "error_type": "length",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-5",
+                "call_count": 1,
+                "input_tokens": 1200,
+                "output_tokens": 80,
+                "total_tokens": 1280,
+                "cached_input_tokens": 100,
+                "cache_write_tokens": 300,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic_sdk_span_beside_instrumentation_succeeded",
+      "description": "OpenLLMetry and Anthropic SDK sibling spans with the same response ID count as one successful request.",
+      "config": {
+        "advanceClock": true,
+        "emitLlmCalls": true
+      },
+      "interaction": {
+        "interactionId": "int_fixture_1",
+        "conversationId": "conv_fixture_1",
+        "userId": "user_1",
+        "feature": "support_bot",
+        "promptText": "Where is my order 1234?"
+      },
+      "steps": [
+        {
+          "op": "span",
+          "span": {
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "00000000000000c9",
+            "parentSpanId": "0000000000007558",
+            "name": "anthropic.messages.create",
+            "kind": "client",
+            "startTimeUnixNano": "1760000000200000000",
+            "endTimeUnixNano": "1760000000800000000",
+            "attributes": {
+              "rudderstack.interaction_id": "int_fixture_1",
+              "gen_ai.operation.name": "chat",
+              "gen_ai.provider.name": "anthropic",
+              "gen_ai.request.model": "claude-sonnet-5",
+              "gen_ai.response.model": "claude-sonnet-5-20261101",
+              "gen_ai.response.id": "msg-sdk-7558",
+              "gen_ai.usage.input_tokens": 1200,
+              "gen_ai.usage.output_tokens": 80,
+              "gen_ai.usage.cache_read.input_tokens": 100,
+              "gen_ai.usage.cache_write.input_tokens": 300,
+              "http.response.status_code": 200,
+              "anthropic.message.stop_reason": "end_turn"
+            },
+            "status": {
+              "code": "ok"
+            },
+            "resource": {
+              "service.name": "chat-api"
+            },
+            "scope": {
+              "name": "com.anthropic.sdk.typescript"
+            }
+          }
+        },
+        {
+          "op": "span",
+          "span": {
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "00000000000000ca",
+            "parentSpanId": "0000000000007558",
+            "name": "anthropic.chat",
+            "kind": "client",
+            "startTimeUnixNano": "1760000000100000000",
+            "endTimeUnixNano": "1760000000900000000",
+            "attributes": {
+              "rudderstack.interaction_id": "int_fixture_1",
+              "llm.request.type": "chat",
+              "gen_ai.system": "anthropic",
+              "gen_ai.request.model": "claude-sonnet-5",
+              "gen_ai.response.id": "msg-sdk-7558",
+              "llm.token_count.prompt": 1200,
+              "llm.token_count.completion": 80
+            },
+            "status": {
+              "code": "ok"
+            },
+            "resource": {
+              "service.name": "chat-api"
+            },
+            "scope": {
+              "name": "@traceloop/instrumentation-anthropic"
+            }
+          }
+        },
+        {
+          "op": "span",
+          "span": {
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "0000000000007558",
+            "name": "app.request",
+            "kind": "internal",
+            "startTimeUnixNano": "1760000000000000000",
+            "endTimeUnixNano": "1760000001000000000",
+            "attributes": {
+              "rudderstack.interaction_id": "int_fixture_1"
+            },
+            "status": {
+              "code": "ok"
+            },
+            "resource": {
+              "service.name": "chat-api"
+            },
+            "scope": {
+              "name": "fixture-instrumentation",
+              "version": "1.0.0"
+            }
+          }
+        },
+        {
+          "op": "end"
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot",
+            "provider": "anthropic",
+            "model": "claude-sonnet-5",
+            "input_tokens": 1200,
+            "output_tokens": 80,
+            "total_tokens": 1280,
+            "cached_input_tokens": 100,
+            "cache_write_tokens": 300,
+            "latency_ms": "<number>",
+            "response_id": "msg-sdk-7558",
+            "finish_reason": "end_turn"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_fixture_1",
+            "interaction_id": "int_fixture_1",
+            "feature": "support_bot",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1200,
+            "total_output_tokens": 80,
+            "total_tokens": 1280,
+            "total_cached_input_tokens": 100,
+            "total_cache_write_tokens": 300,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-5",
+                "call_count": 1,
+                "input_tokens": 1200,
+                "output_tokens": 80,
+                "total_tokens": 1280,
+                "cached_input_tokens": 100,
+                "cache_write_tokens": 300,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "tracing"
+            }
+          }
+        }
+      ]
     }
   ]
 }
