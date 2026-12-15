@@ -13,8 +13,9 @@ import json
 import logging
 import re
 import types
+from collections import UserDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -51,7 +52,6 @@ def _bytes(value: Any) -> int:
 
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
-_UNGUIDED: Any = object()
 MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
@@ -77,7 +77,6 @@ class _Budget:
         self.left = values - 1
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
-        self.shortened_lists: set[int] | None = None
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -87,7 +86,7 @@ class _Budget:
         if self.buffers is None:
             self.buffers = {}
         if id(data) not in self.buffers:
-            self.buffers[id(data)] = _is_buffer_data(data)
+            self.buffers[id(data)] = all(_is_byte(n) for n in data)
         return self.buffers[id(data)]
 
     def take(self, values: int = 1) -> bool:
@@ -148,12 +147,17 @@ _running: contextvars.ContextVar[tuple[_RunningSerializer, ...]] = contextvars.C
 )
 
 
+class _RecipeMap(dict[str, Any]):
+    """An SDK map whose keys came from a serializer or projection, not object storage."""
+
+    __slots__ = ()
+
+
 class _Pass:
     """Identity memo owned by one report, including a provider call's handoff and completion."""
 
-    origins: dict[int, tuple[Any, list[Any]]] | None = None
-    shortened_lists: set[int] | None = None
-    eligible: Callable[[str], bool] | None = None
+    rule_views: dict[int, _RuleView] | None = None
+    mark_recipes = False
 
     def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
         self.aliases = aliases
@@ -174,14 +178,8 @@ class _Pass:
         self.memo.clear()
         self.serialized.clear()
         self.dumped.clear()
-        if self.origins is not None:
-            self.origins.clear()
-        if self.shortened_lists is not None:
-            self.shortened_lists.clear()
 
-    def resolve(
-        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
-    ) -> Any:
+    def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
@@ -189,19 +187,7 @@ class _Pass:
             self.media_cut = False
         self.nesting += 1
         try:
-            resolved = self._resolve(value, depth, reported, serializer_state=serializer_state)
-            if (
-                self.origins is not None
-                and resolved is not _DROP
-                and (
-                    resolved is not value
-                    or isinstance(resolved, (dict, list, datetime, date, time, *_BYTES))
-                    or (isinstance(resolved, str) and _DATA_URI.match(resolved))
-                )
-            ):
-                origin = None if resolved is _NULL else resolved
-                self.origins.setdefault(id(origin), (origin, []))[1].append(value)
-            return resolved
+            return self._resolve(value, depth)
         except BaseException as exc:
             from ._errors import report
 
@@ -212,11 +198,14 @@ class _Pass:
         finally:
             self.nesting -= 1
 
-    def _resolve(
-        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
-    ) -> Any:
+    def _resolve(self, value: Any, depth: int = 0) -> Any:
         if value is _NULL:
             return _NULL
+        if self.rule_views is not None:
+            if (view := self.rule_views.get(id(value))) is not None:
+                return view
+            if type(value) is _RuleView:
+                return value
         if id(value) in self.memo:
             return self.memo[id(value)][1]
         if isinstance(value, Projection):
@@ -234,7 +223,8 @@ class _Pass:
                 if value.fallback is not _DROP and id(value.value) not in self.serialized
                 else value.project(resolved)
             )
-            return self.resolve(projected, depth)
+            resolved = self.resolve(projected, depth)
+            return _RecipeMap(resolved) if self.mark_recipes and type(resolved) is dict else resolved
         if value is None or isinstance(value, str | bool | int | float | bytes | bytearray | memoryview):
             return value
         if isinstance(value, datetime | date | time | Decimal):
@@ -273,11 +263,21 @@ class _Pass:
                         state = dump(**options)
                     else:
                         state = value.dict(**options)
-                    resolved = self.resolve(state, depth, reported, serializer_state=True)
+                    rule_views = self.rule_views
+                    if rule_views is None:
+                        resolved = self.resolve(state, depth)
+                    else:
+                        self.rule_views = None
+                        try:
+                            resolved = self.resolve(state, depth)
+                        finally:
+                            self.rule_views = rule_views
                     if key in self.cut:
                         self.dumped[key] = (value, state)
                     if resolved is _DROP or resolved is None:
                         resolved = _NULL
+                    elif self.mark_recipes and type(resolved) is dict:
+                        resolved = _RecipeMap(resolved)
                 except BaseException:
                     resolved = _NULL
                 finally:
@@ -285,28 +285,7 @@ class _Pass:
                     _running.reset(token)
             elif isinstance(value, Mapping):
                 resolved = {}
-                guided = isinstance(reported, dict) or (depth == 0 and self.eligible is not None)
-                entries = ((key, _UNGUIDED) for key in value) if guided else value.items()
-                media = False
-                kind = _UNGUIDED
-                if isinstance(reported, dict) and _PAYLOAD_KEYS.intersection(reported):
-                    kind = value.get("type")
-                    if isinstance(kind, str) and kind == "Buffer" and _is_buffer_data(value.get("data")):
-                        return _DROP
-                    media = _has_media_marker(value, kind)
-                for k, v in entries:
-                    if guided:
-                        key_text = _key(k)
-                        if isinstance(reported, dict) and (
-                            key_text not in reported or (media and key_text in _PAYLOAD_KEYS)
-                        ):
-                            continue
-                        if (
-                            depth == 0
-                            and self.eligible is not None
-                            and (key_text is None or not self.eligible(key_text))
-                        ):
-                            continue
+                for k, v in value.items():
                     if not self.budget.take():
                         self.cut.update(self.path)
                         break
@@ -315,53 +294,36 @@ class _Pass:
                     key_text = _key(k) if self.portable else str(k)
                     if key_text is None:
                         continue
-                    hint = reported[key_text] if isinstance(reported, dict) else _UNGUIDED
-                    item = self.resolve(value[k] if guided else v, depth + 1, hint)
+                    item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
-                if key in self.cut and _is_media(value, kind):
+                if key in self.cut and _is_media(value):
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
-                limit = self._list_limit(reported)
                 for v in value:
-                    if limit is not None and len(resolved) >= limit:
-                        break
-                    hint = self._list_item(v) if isinstance(reported, list) else _UNGUIDED
-                    if hint is _DROP:
-                        continue
                     if not self.budget.take():
                         self.cut.update(self.path)
-                        if self.origins is not None:
-                            if self.shortened_lists is None:
-                                self.shortened_lists = set()
-                            self.shortened_lists.add(id(resolved))
                         break
-                    item = self.resolve(v, depth + 1, hint)
+                    item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved.append(item)
                     elif (
                         self.portable
-                        and not (_is_bytes(v) if hint is not _UNGUIDED else isinstance(v, _BYTES))
+                        and not isinstance(v, _BYTES)
                         and id(v) not in self.path
                         and depth + 1 < MAX_DEPTH
                     ):
                         resolved.append(None)
             else:
                 state = _object_state(value)
-                resolved = self.resolve(state, depth, reported) if state is not _DROP else _DROP
+                resolved = self.resolve(state, depth) if state is not _DROP else _DROP
             if key not in self.cut:
                 self.memo[key] = (value, resolved)
             return resolved
         finally:
             self.path.remove(key)
-
-    def _list_item(self, value: Any) -> Any:
-        return _UNGUIDED
-
-    def _list_limit(self, reported: Any) -> int | None:
-        return None
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
@@ -405,18 +367,15 @@ def capture_value(
     *,
     capture: _Pass | None = None,
     budget: _Budget | None = None,
-    guide: _ReportGuide | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     capture = capture or _Pass()
-    if guide is not None and capture.origins is None:
-        capture.origins = {}
     resolved = capture.resolve(value)
     if resolved is _DROP:
         return None
     if project is not None:
         resolved = project(resolved)
-    return guide.copy(capture, resolved, budget) if guide is not None else byte_free(resolved, budget)
+    return byte_free(resolved, budget, preserve_recipes=capture.mark_recipes)
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -442,85 +401,6 @@ def projected_fields(value: Any, project: Callable[[Any], Mapping[str, Any]]) ->
     return {key: field(key) for key in ("output_text", "output_tool_calls")}
 
 
-class _ReportGuide:
-    """Link detached report copies to the sources the report already walked."""
-
-    def __init__(self) -> None:
-        self.values: dict[int, tuple[Any, Any]] = {}
-        self.placeholders: dict[int, str] = {}
-        self.shortened: set[int] = set()
-
-    def copy(self, capture: _Pass, value: Any, budget: _Budget | None = None) -> Any:
-        origins = capture.origins or {}
-        resolved_shortened = capture.shortened_lists
-        budget = budget or _Budget()
-        shortened = budget.shortened_lists = set()
-
-        def link(source: Any, detached: Any) -> None:
-            if isinstance(source, str) and detached is not _DROP and source is not detached:
-                self.placeholders[id(detached)] = detached
-            if (
-                isinstance(source, list)
-                and isinstance(detached, list)
-                and (
-                    id(source) in shortened
-                    or (resolved_shortened is not None and id(source) in resolved_shortened)
-                )
-            ):
-                self.shortened.add(id(detached))
-            for original in origins.get(id(source), (None, ()))[1]:
-                if detached is not _DROP or id(original) not in self.values:
-                    self.values[id(original)] = (original, detached)
-
-        return byte_free(value, budget, link=link)
-
-
-class _RulePass(_Pass):
-    """Capture callback output without reusing serializer state from a report."""
-
-    def __init__(self, *guides: _ReportGuide | None, aliases: bool = False) -> None:
-        super().__init__(aliases=aliases)
-        self.guides = [guide for guide in guides if guide is not None]
-        self.reported: dict[int, tuple[Any, Any]] = {}
-        self.fixed: dict[int, tuple[Any, Any]] = {}
-
-    def keep_reported_keys(self, value: Any, reported: Any) -> None:
-        if value is not None:
-            self.reported[id(value)] = (value, reported)
-
-    def _reported(self, value: Any) -> Any:
-        for sources in (*(guide.values for guide in self.guides), self.reported):
-            entry = sources.get(id(value))
-            if entry is not None and entry[0] is value:
-                return entry[1]
-        return _UNGUIDED
-
-    def _placeholder(self, value: Any) -> bool:
-        return isinstance(value, str) and any(id(value) in guide.placeholders for guide in self.guides)
-
-    def _resolve(
-        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
-    ) -> Any:
-        if id(value) in self.fixed:
-            return self.fixed[id(value)][1]
-        if self._placeholder(reported):
-            return reported
-        own = self._reported(value)
-        if own is not _UNGUIDED:
-            reported = own
-        elif not serializer_state and isinstance(value, Mapping) and isinstance(reported, dict):
-            reported = _UNGUIDED
-        if reported is _DROP or self._placeholder(reported):
-            return reported
-        return super()._resolve(value, depth, reported)
-
-    def _list_item(self, value: Any) -> Any:
-        return self._reported(value)
-
-    def _list_limit(self, reported: Any) -> int | None:
-        return len(reported) if any(id(reported) in guide.shortened for guide in self.guides) else None
-
-
 def capture_properties(
     properties: Any,
     result: Any,
@@ -528,51 +408,63 @@ def capture_properties(
     *,
     arguments: Any = _DROP,
     captured_arguments: Any = None,
-    argument_guide: _ReportGuide | None = None,
-    projected_arguments: bool = False,
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
-    eligible: Callable[[str], bool] | None = None,
+    read_properties: Callable[[_RuleEdits], Mapping[str, Any]] | None = None,
 ) -> tuple[Any, int | None]:
-    """Detach a rule's output separately from the report used to measure its result."""
+    """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
+    if read_properties is not None:
+        capture.mark_recipes = True
     if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
         capture.memo[id(arguments)] = (arguments, captured_arguments)
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, stored_result[0])
-    fresh_result = (
-        has_result
-        and result is not None
-        and stored_result is _DROP
-        and source is result
-        and not (type(properties) is dict and not properties)
-    )
-    if fresh_result:
-        capture.origins = {}
     resolved = capture.resolve(source) if has_result else None
     cut = has_result and bool(capture.cut)
-    result_guide = stored_result[3] if stored_result is not _DROP else None
-    result_copy = resolved
-    if fresh_result:
-        result_guide = _ReportGuide()
-        result_copy = result_guide.copy(capture, resolved)
-    rule_capture = _RulePass(argument_guide if arguments is not result else None, result_guide)
-    rule_capture.eligible = eligible
-    if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
-        if projected_arguments or (captured_arguments is None and argument_guide is not None):
-            rule_capture.fixed[id(arguments)] = (arguments, captured_arguments)
-        elif argument_guide is not None:
-            rule_capture.keep_reported_keys(arguments, captured_arguments)
-    if has_result and result is not None:
-        if (stored_result is not _DROP and stored_result[2]) or (
-            projected_result is not _DROP and projected_result is not result
-        ):
-            rule_capture.fixed[id(result)] = (result, resolved)
-        elif stored_result is not _DROP:
-            rule_capture.keep_reported_keys(result, stored_result[0])
-        else:
-            rule_capture.keep_reported_keys(result, result_copy)
+    if projected_result is not _DROP and result is not None:
+        capture.memo[id(result)] = (result, resolved)
+    edits = None
+    if read_properties is not None:
+        result_is_direct = (
+            stored_result[2]
+            if stored_result is not _DROP
+            else (
+                projected_result is _DROP
+                or projected_result is result
+                or (
+                    isinstance(projected_result, Projection)
+                    and projected_result.fallback is result
+                    and id(projected_result.value) not in capture.serialized
+                )
+            )
+        )
+        edits = _RuleEdits(
+            arguments if type(captured_arguments) is dict else None,
+            result if has_result and result_is_direct and type(resolved) is dict else None,
+        )
+        properties = read_properties(edits)
+        if not has_result or arguments is not result:
+            edits.bind(arguments, captured_arguments)
+        if has_result and result_is_direct:
+            edits.bind(result, resolved)
+        if has_result and result is not None:
+            capture.memo[id(result)] = (result, resolved)
+    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
+    if type(properties) is dict and arguments is result and has_result:
+        input_copy = edits.view(arguments, captured_arguments) if edits is not None else captured_arguments
+        if input_copy is None:
+            input_copy = captured_arguments
+        properties = {
+            k: input_copy if v is arguments and k in {"input", "arguments", "tool_input"} else v
+            for k, v in properties.items()
+        }
+    if edits is not None:
+        capture.rule_views = edits.views
+    custom = capture.resolve(properties)
+    if edits is not None:
+        capture.rule_views = None
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
@@ -593,7 +485,6 @@ def capture_properties(
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
         size = stored_result[1]
-    custom = rule_capture.resolve(properties)
     detached = byte_free(custom)
     return detached if isinstance(detached, Mapping) else {}, size
 
@@ -711,33 +602,26 @@ def _plain(
     budget: _Budget,
     path: frozenset[int] = frozenset(),
     depth: int = 0,
-    sources: dict[int, tuple[Any, Any]] | None = None,
-    omit: Callable[[Any, Any], None] | None = None,
+    view: _RuleView | None = None,
 ) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
         return None
     if value is None or isinstance(value, str | bool | int | float):
         return value
+    if type(value) is _RuleView:
+        view, value = value, value.copy
     if isinstance(value, datetime | date | time):
         if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
-            stamp = value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
-        else:
-            stamp = value.isoformat()
-        if sources is not None:
-            sources[id(stamp)] = (stamp, value)
-        return stamp
+            return value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
+        return value.isoformat()
     if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
-        if omit is not None and isinstance(value, _BYTES):
-            omit(value, _DROP)
         return _DROP
     inner = path | {id(value)}
     if isinstance(value, Mapping):
         if budget.is_bytes(value):
-            if omit is not None:
-                omit(value, _DROP)
             return _DROP
-        out: dict[str, Any] = {}
+        out: dict[str, Any] = _RecipeMap() if type(value) is _RecipeMap else {}
         for k, v in value.items():
             if not budget.take():
                 if _is_media(value):
@@ -746,35 +630,25 @@ def _plain(
             key = _key(k)
             if key is None:
                 continue
-            plain = _plain(v, budget, inner, depth + 1, sources, omit)
+            plain = _plain(v, budget, inner, depth + 1, view.children.get(key) if view is not None else None)
             if plain is not _DROP:
                 out[key] = plain
-        if sources is not None:
-            sources[id(out)] = (out, value)
-        return out
+        return _RulePlain(out, view.node) if view is not None else out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
         for item in value:
             if not budget.take():
-                if budget.shortened_lists is not None:
-                    budget.shortened_lists.add(id(value))
                 break
-            if budget.is_bytes(item):
-                if omit is not None:
-                    omit(item, _DROP)
+            if budget.is_bytes(item) or id(item) in inner:
                 continue
-            if id(item) in inner:
-                continue
-            plain = _plain(item, budget, inner, depth + 1, sources, omit)
+            plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
-        if sources is not None:
-            sources[id(out_list)] = (out_list, value)
         return out_list
     state = _object_state(value)
-    return _plain(state, budget, inner, depth, sources, omit) if state is not _DROP else _DROP
+    return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
 def _plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
@@ -989,72 +863,284 @@ def _is_byte(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
 
 
-def _has_media_marker(v: Mapping[Any, Any], kind: Any) -> bool:
-    return any(k in v for k in _MEDIA_KEYS) or (isinstance(kind, str) and kind in _MEDIA_TYPES)
-
-
-def _is_media(v: Mapping[Any, Any], kind: Any = _UNGUIDED) -> bool:
+def _is_media(v: Mapping[Any, Any]) -> bool:
     """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
-    if kind is _UNGUIDED:
-        kind = v.get("type")
-    return _has_media_marker(v, kind) or (isinstance(kind, str) and kind == "Buffer")
+    kind = v.get("type")
+    return any(k in v for k in _MEDIA_KEYS) or (
+        isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
+    )
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
     """A media mapping the budget cut: its marker may be among what was left out, so its payload goes too."""
-    return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
-
-
-def _is_buffer_data(data: Any) -> bool:
-    return isinstance(data, list) and all(_is_byte(n) for n in data)
+    out = {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
+    return _RecipeMap(out) if type(v) is _RecipeMap else out
 
 
 def _is_bytes(v: Any) -> bool:
     """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
     if isinstance(v, bytes | bytearray | memoryview):
         return True
-    return isinstance(v, dict) and v.get("type") == "Buffer" and _is_buffer_data(v.get("data"))
+    if not isinstance(v, dict) or not v:
+        return False
+    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
+        return all(_is_byte(n) for n in v["data"])
+    return False
 
 
-def byte_free(
-    value: Any, budget: _Budget | None = None, *, link: Callable[[Any, Any], None] | None = None
-) -> Any:
-    """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
-    if link is None:
-        return _strip_payloads(_plain_or_none(value, budget))
-    sources: dict[int, tuple[Any, Any]] = {}
-
-    def visit(source: Any, detached: Any) -> None:
-        link(sources.get(id(source), (None, source))[1], detached)
-
-    plain = _plain(value, budget or _Budget(), sources=sources, omit=link)
-    return _strip_payloads(plain, visit) if plain is not _DROP else None
+def _exact_scalar(value: Any) -> bool:
+    kind = type(value)
+    return kind is str or kind is int or kind is float or kind is bool or value is None
 
 
-def _strip_payloads(value: Any, visit: Callable[[Any, Any], None] | None = None) -> Any:
-    detached: Any = value
+def _class_member(cls: type, name: str) -> Any:
+    for base in type.__dict__["__mro__"].__get__(cls):
+        namespace = type.__dict__["__dict__"].__get__(base)
+        if name in namespace:
+            return namespace[name]
+    return None
+
+
+def _stored_items(
+    value: Any, budget: _Budget | None, keys: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Only read storage that capture treats as an object's own keys, never dynamic attributes."""
+    kind = type(value)
+    if kind is dict:
+        storage = value
+    else:
+        if type(kind) is not type and kind is not UserDict:
+            return None
+        dict_backed = issubclass(kind, dict)
+        if (
+            _class_member(kind, "__getattribute__")
+            is not (dict.__getattribute__ if dict_backed else object.__getattribute__)
+            or _class_member(kind, "__getattr__") is not None
+            or _class_member(kind, "model_dump") is not None
+            or _class_member(kind, "__fields__") is not None
+        ):
+            return None
+        descriptor = _class_member(kind, "__dict__")
+        if type(descriptor) is types.GetSetDescriptorType or type(descriptor) is types.MemberDescriptorType:
+            storage = object.__getattribute__(value, "__dict__")
+            if type(storage) is not dict or any(
+                type(key) is not str or key in {"model_dump", "items"} for key in storage
+            ):
+                return None
+        elif descriptor is None and dict_backed:
+            storage = None
+        else:
+            return None
+        if dict_backed:
+            if _class_member(kind, "items") is not dict.items:
+                return None
+            storage = value
+        elif kind is UserDict:
+            storage = storage.get("data")
+            if type(storage) is not dict:
+                return None
+        elif (
+            _class_member(kind, "__slots__") is not None
+            or _class_member(kind, "__dataclass_fields__") is not None
+            or callable(value)
+            or issubclass(kind, (Mapping, Sequence, set, frozenset, *_BYTES, *_OPAQUE))
+        ):
+            return None
+    entries: dict[str, Any] = {}
+    for key, item in dict.items(storage):
+        if budget is not None and not budget.take():
+            break
+        if not _exact_scalar(key) or key is None:
+            if keys is None:
+                return None
+            continue
+        text = _key(key)
+        if text is None or (keys is not None and text not in keys):
+            continue
+        if text in entries:
+            return None
+        entries[text] = item
+    return entries
+
+
+@dataclass
+class _RuleMap:
+    source: Any
+    before: dict[str, Any]
+    children: dict[str, int]
+    removed: set[str] = field(default_factory=set)
+    replaced: dict[str, Any] = field(default_factory=dict)
+
+    def apply(self, value: dict[str, Any]) -> Any:
+        for key in self.removed:
+            value.pop(key, None)
+        changed = False
+        for key, item in self.replaced.items():
+            if key not in value:
+                continue
+            previous = value[key]
+            if type(previous) is str and (
+                previous == "**********"
+                or (previous.startswith("data:") and _DATA_URI.fullmatch(previous + ","))
+            ):
+                continue
+            if type(item) is str:
+                uri = _DATA_URI.match(item)
+                item = (f"data:{uri[1] or ''}" if uri else item)[:MAX_CHARS]
+            value[key] = item
+            changed = True
+        if not changed:
+            return value
+        kind = value.get("type", self.replaced.get("type"))
+        data = value.get("data")
+        if (
+            type(kind) is str
+            and kind == "Buffer"
+            and type(data) is list
+            and all(type(item) is int and _is_byte(item) for item in data)
+        ):
+            return _DROP
+        if value and all(
+            type(key) is str and key.isascii() and key.isdigit() and type(item) is int and _is_byte(item)
+            for key, item in value.items()
+        ):
+            return _DROP
+        if any(key in value or key in self.replaced for key in _MEDIA_KEYS) or (
+            type(kind) is str and kind in _MEDIA_TYPES
+        ):
+            return _without_payload(value)
+        return value
+
+
+@dataclass
+class _RuleView:
+    copy: dict[str, Any]
+    node: _RuleMap
+    children: dict[str, _RuleView]
+
+
+class _RulePlain(dict[str, Any]):
+    def __init__(self, value: dict[str, Any], edits: _RuleMap) -> None:
+        super().__init__(value)
+        self.edits = edits
+
+
+class _RuleEdits:
+    """Callback-local changes, keyed separately from the report's already resolved maps."""
+
+    def __init__(self, *sources: Any) -> None:
+        self.nodes: dict[int, _RuleMap] = {}
+        self.views: dict[int, _RuleView] = {}
+        for source in sources:
+            self._snapshot(source, _Budget(), 0)
+
+    def _snapshot(self, source: Any, budget: _Budget, depth: int) -> None:
+        if _exact_scalar(source) or depth >= MAX_DEPTH or id(source) in self.nodes or not budget.take():
+            return
+        entries = _stored_items(source, budget)
+        if entries is None:
+            return
+        node = self.nodes[id(source)] = _RuleMap(source, {}, {})
+        for key, item in entries.items():
+            plain = _exact_scalar(item)
+            node.before[key] = item if plain else _DROP
+            if not plain:
+                self._snapshot(item, budget, depth + 1)
+                if id(item) in self.nodes:
+                    node.children[key] = id(item)
+
+    def finish(self) -> None:
+        for node in self.nodes.values():
+            current = _stored_items(node.source, None, node.before)
+            if current is None:
+                node.children.clear()
+                continue
+            node.removed = node.before.keys() - current.keys()
+            for key, before in node.before.items():
+                if key not in current:
+                    continue
+                item = current[key]
+                if (
+                    _exact_scalar(item)
+                    and before is not item
+                    and (type(before) is not type(item) or before != item)
+                ):
+                    node.replaced[key] = item
+
+    def view(
+        self, source: Any, resolved: Any, *, aliases: dict[int, tuple[Any, Any]] | None = None
+    ) -> _RuleView | None:
+        paired: dict[tuple[int, int], _RuleView | None] = {}
+        aliased: set[int] = set()
+        budget = _Budget()
+
+        def pair(key: int, copy: Any) -> _RuleView | None:
+            node = self.nodes.get(key)
+            if node is None or not budget.take():
+                return None
+            identity = key, id(copy)
+            if identity in paired:
+                return paired[identity]
+            paired[identity] = None
+            add_alias = aliases is not None and key not in aliased
+            if add_alias and aliases is not None:
+                aliases[key] = (node.source, copy)
+                aliased.add(key)
+            if type(copy) is not dict or not all(type(name) is str for name in copy):
+                if aliases is not None:
+                    for child in node.children.values():
+                        pair(child, _DROP)
+                return None
+            children = {}
+            for name, child in node.children.items():
+                if (name in copy or aliases is not None) and (
+                    view := pair(child, copy.get(name, _DROP))
+                ) is not None:
+                    children[name] = view
+            if node.removed or node.replaced or children:
+                paired[identity] = view = _RuleView(copy, node, children)
+                if add_alias:
+                    self.views[key] = view
+                return view
+            return None
+
+        return pair(id(source), resolved)
+
+    def bind(self, source: Any, resolved: Any, *, aliases: dict[int, tuple[Any, Any]] | None = None) -> None:
+        if (view := self.view(source, resolved, aliases=aliases)) is not None:
+            self.views[id(source)] = view
+
+
+def _strip_payloads(value: Any, preserve_recipes: bool) -> Any:
     if isinstance(value, str):
         uri = _DATA_URI.match(value)
-        if uri:
-            detached = f"data:{uri[1] or ''}"
-    elif isinstance(value, list):
-        detached = []
-        for item in value:
-            if not _is_bytes(item):
-                detached.append(_strip_payloads(item, visit))
-            elif visit is not None:
-                visit(item, _DROP)
-    elif isinstance(value, dict):
-        detached = {}
-        media = _has_media_marker(value, value.get("type"))
-        for key, item in value.items():
-            if not _is_bytes(item) and not (media and key in _PAYLOAD_KEYS):
-                detached[key] = _strip_payloads(item, visit)
-            elif visit is not None:
-                visit(item, _DROP)
-    if visit is not None:
-        visit(value, detached)
-    return detached
+        return f"data:{uri[1] or ''}" if uri else value
+    if isinstance(value, list):
+        return [
+            child
+            for item in value
+            if not _is_bytes(item) and (child := _strip_payloads(item, preserve_recipes)) is not _DROP
+        ]
+    if isinstance(value, dict):
+        media = any(k in _MEDIA_KEYS for k in value) or (
+            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
+        )
+        out = {
+            key: child
+            for key, item in value.items()
+            if not _is_bytes(item)
+            and not (media and key in _PAYLOAD_KEYS)
+            and (child := _strip_payloads(item, preserve_recipes)) is not _DROP
+        }
+        if type(value) is _RulePlain:
+            return value.edits.apply(out)
+        return _RecipeMap(out) if preserve_recipes and type(value) is _RecipeMap else out
+    return value
+
+
+def byte_free(value: Any, budget: _Budget | None = None, *, preserve_recipes: bool = False) -> Any:
+    """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
+    return _strip_payloads(_plain_or_none(value, budget), preserve_recipes)
 
 
 def strip_binary(value: Any) -> Any:

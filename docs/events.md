@@ -406,7 +406,9 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 `args` is the call's arguments as the integration saw them (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
 
-The SDK captures `properties()` output in a fresh pass, so serializers and getters can run again. Returning the arguments or result root reflects edits like deletions, but keys added after the report are not sent when that root has a captured mapping. This also applies to nested keys in that mapping. Known limits: provider-envelope argument views and result projections still send the report's view, even if the rule edits the object it received. MCP has a separate [delivered-result limit](mcp.md#declared-tool-events).
+When `properties()` returns a value with an existing report copy, the SDK starts from that copy. For mappings whose keys correspond to the original, including nested mappings reached by key, the SDK removes keys deleted by `properties()`. It also sends a replacement the callback makes with a built-in string, number, boolean, or `None`, applying the SDK's content policy. Edits made before `properties()` are not replayed. Added keys, other replacements, list items, and fields inside serializer output or provider projections keep the report-time copy.
+
+These safeguards do not make custom properties safe to log. If a rule copies a stripped payload into another nested string field, it can send that string, just as returning the payload as a top-level string property can.
 
 | Property | Value |
 | --- | --- |

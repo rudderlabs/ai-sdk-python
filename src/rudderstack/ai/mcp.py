@@ -51,7 +51,6 @@ from ._core import (
     Integration,
     ToolRule,
     _config,
-    _content_dropped,
     _drop_custom_content,
     _emit,
     _property_name,
@@ -2857,24 +2856,18 @@ class _Middleware:
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
     ) -> None:
-        from ._call_content import TooLarge, _Budget, _Pass, _ReportGuide, _uncut, byte_free, whole_budget
+        from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
 
         completed = _now() if completed is None else completed
         v1 = not self.handshake_seen
         capture = _Pass(aliases=v1)
         # Callbacks and rules keep the handler's result; what is captured is what the client received.
         shown = delivered if capture_result and delivered else None
-        guide = None
         if capture_result:
-            if shown is None and self._declared_rule(call) is not None:
-                capture.origins = {}
-                guide = _ReportGuide()
             resolved = capture.resolve(result if shown is None else shown)
             original = _mapping(_wire(result)) if v1 else _mapping(result)
             copied = _Budget()
-            detached = _mapping(
-                guide.copy(capture, resolved, copied) if guide else byte_free(resolved, copied)
-            )
+            detached = _mapping(byte_free(resolved, copied))
             cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
             whole = _uncut(capture, result if shown is None else shown) if cut else resolved
             # Signals aren't captured content: once cut, main's view of just the fields they read.
@@ -2903,20 +2896,12 @@ class _Middleware:
             props["result_paginated"] = _paginated(view)
         stamp = self._stamp(completed)
         self._send("mcp_tool_called", req, props, timestamp=stamp)
-        result_value = _rule_result(original)
-        reported = detached.get("structuredContent")
-        if guide is not None and original.get("structuredContent") is None:
-            from ._call_content import capture_value
-
-            reported = capture_value(result_value, guide=guide)
         self._declared_event(
             req,
             call,
             "error" if is_error else "success",
-            result_value,
+            _rule_result(original),
             capture=capture,
-            guide=guide,
-            reported=reported,
             capture_result=capture_result,
             # Only a rule's properties read this, so main's full copy is made only when a rule runs.
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
@@ -3020,10 +3005,6 @@ class _Middleware:
             return None
         return _cut_unexposed(masked, max_chars)
 
-    def _declared_rule(self, call: _ToolCall) -> ToolRule | None:
-        rules = self.rules if not self.use_global_rules else _config.tool_rules
-        return rules.get(call.name) if rules and call.schema is not None else None
-
     def _declared_event(
         self,
         req: _Request,
@@ -3032,14 +3013,13 @@ class _Middleware:
         result: Any,
         *,
         capture: Any = None,
-        guide: Any = None,
-        reported: Any = None,
         capture_result: bool = True,
         delivered: Any = None,
         timestamp: datetime | None = None,
     ) -> None:
-        rule = self._declared_rule(call)
-        if rule is None:
+        rules = self.rules if not self.use_global_rules else _config.tool_rules
+        rule = (rules or {}).get(call.name)
+        if rule is None or call.schema is None:  # only a registered tool fires a declared event
             return
         if rule.when is not None:
             try:
@@ -3048,34 +3028,40 @@ class _Middleware:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 return
+        from ._call_content import _Pass, _RuleEdits, byte_free
+
         custom: Mapping[str, Any] = {}
+        edits = None
         if rule.properties is not None:
             try:
-                returned = rule.properties(dict(call.args), result)
+                args = dict(call.args)
+                if capture_result and result is not None:
+                    edits = _RuleEdits(result)
+                returned = rule.properties(args, result)
+                if edits is not None:
+                    edits.finish()
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        from ._call_content import _Pass, _RulePass, byte_free
 
         detached: Any = {}
         if capture_result:
-            if delivered is not _SAME:
-                shared = capture or _Pass()
+            shared = capture or _Pass()
+            if delivered is not _SAME and result is not None:
                 # What the rule saw as the handler's result is captured as the client received it.
-                if result is not None:
-                    shared.memo[id(result)] = (result, shared.resolve(delivered()))
-            else:
-                dropped = _content_dropped(self.capture)
-
-                def eligible(key: str) -> bool:
-                    return not dropped(key) and (
-                        _property_name(key) not in _MCP_RESERVED or key in {"mcp_server", "result_size_bytes"}
-                    )
-
-                shared = _RulePass(guide, aliases=not self.handshake_seen)
-                shared.keep_reported_keys(result, reported)
-                shared.eligible = eligible
-            detached = byte_free(shared.resolve(custom))
+                resolved = shared.resolve(delivered())
+                shared.memo[id(result)] = (result, resolved)
+                if edits is not None:
+                    edits.bind(result, resolved, aliases=shared.memo)
+            elif edits is not None and id(result) in shared.memo:
+                edits.bind(result, shared.memo[id(result)][1])
+            if edits is not None:
+                shared.rule_views = edits.views
+            try:
+                detached = byte_free(shared.resolve(custom))
+            finally:
+                if edits is not None:
+                    shared.rule_views = None
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v

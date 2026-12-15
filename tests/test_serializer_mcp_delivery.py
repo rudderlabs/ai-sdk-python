@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
+from mcp.client.streamable_http import streamable_http_client
 
+from mcp_transport_support import input_stream, json_output
 from rudderstack.ai import ToolRule
 from rudderstack.ai import mcp as rmcp
 from test_mcp_error_message import TEXT, V1, build, connect, types
@@ -15,39 +17,146 @@ from test_mcp_error_message import TEXT, V1, build, connect, types
 VISIBLE = "CLIENT_VISIBLE"
 
 
-async def test_unchanged_observed_write_keeps_delivered_rule_result(local_analytics):
-    """SDK-7692: a rule deletion does not change the copy captured from the response."""
+@contextlib.asynccontextmanager
+async def connect_http(server):
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+    if V1:
+        server.settings.json_response = True
+        app = server.streamable_http_app()
+    else:
+        app = server.streamable_http_app(json_response=True)
+    with serve_http(app) as url:
+        transport = streamable_http_client(f"{url}/mcp")
+        if V1:
+            from mcp.client.session import ClientSession
 
-    async def tool(*args):
+            async with transport as (read, write, _), ClientSession(read, write) as client:
+                await client.initialize()
+                yield client
+        else:
+            from mcp import Client
+
+            async with Client(transport, mode="legacy") as client:
+                yield client
+
+
+async def call_stdio(server, rule_ran):
+    from mcp.server.stdio import stdio_server
+
+    lowlevel = server._mcp_server if V1 else server._lowlevel_server
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    async def send(method, **fields):
+        await input_send.send(json.dumps({"jsonrpc": "2.0", "method": method, **fields}) + "\n")
+
+    async with (
+        anyio.create_task_group() as group,
+        stdio_server(stdin=input_stream(input_read)(), stdout=json_output(output_send)()) as streams,
+    ):
+        group.start_soon(lowlevel.run, *streams, lowlevel.create_initialization_options())
+        with anyio.fail_after(5):
+            await send(
+                "initialize",
+                id=0,
+                params={
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            )
+            assert (await output_read.receive())["id"] == 0
+            await send("notifications/initialized")
+            await send("tools/list", id=1)
+            assert (await output_read.receive())["id"] == 1
+            await send("tools/call", id=2, params={"name": "lookup", "arguments": {}})
+            response = await output_read.receive()
+            assert response["id"] == 2
+            await rule_ran.wait()
+        group.cancel_scope.cancel()
+    return response["result"]["structuredContent"]
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+@pytest.mark.parametrize("edit", ["delete", "mask", "null"])
+async def test_observed_write_applies_rule_edits(local_analytics, transport, edit):
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("observed-rule")
+    original = {"ssn": "ROOT_CANARY", "nested": {"ssn": "NESTED_CANARY", "name": "Ada"}}
+    rule_ran = anyio.Event()
+
+    @server.tool()
+    async def lookup() -> types.CallToolResult:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="ok")],
-            **{"structuredContent" if V1 else "structured_content": {"name": "before", "remove": "canary"}},
+            **{"structuredContent" if V1 else "structured_content": original},
         )
 
     def properties(args, result):
-        del result["remove"]
-        return {"output": result}
+        for node in (result, result["nested"]):
+            if edit == "delete":
+                del node["ssn"]
+            else:
+                node["ssn"] = "***" if edit == "mask" else None
+            node["added"] = "NEVER_SENT"
+        rule_ran.set()
+        return {"output": result, "nested": result["nested"]}
 
-    server = build("lowlevel", "success")
-    if V1:
-
-        async def handle(request):
-            return types.ServerResult(await tool(request))
-
-        server.request_handlers[types.CallToolRequest] = handle
-    else:
-        server.add_request_handler("tools/call", types.CallToolRequestParams, tool)
     rmcp.wrap_mcp_server(
         server,
         analytics=local_analytics.client,
         capture_content=True,
         event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
     )
-    async with connect(server, "legacy") as client:
-        await client.list_tools()
-        received = await client.call_tool("lookup", {})
-    assert received.content[0].text == "ok"
-    assert local_analytics.one("looked_up")["properties"]["output"] == {"name": "before", "remove": "canary"}
+    if transport == "stdio":
+        received = await call_stdio(server, rule_ran)
+    else:
+        async with connect_http(server) as client:
+            await client.list_tools()
+            response = await client.call_tool("lookup", {})
+            received = response.structuredContent if V1 else response.structured_content
+            with anyio.fail_after(5):
+                await rule_ran.wait()
+    assert received == {"ssn": "ROOT_CANARY", "nested": {"ssn": "NESTED_CANARY", "name": "Ada"}}
+    props = local_analytics.one("looked_up")["properties"]
+    expected = {"nested": {"name": "Ada"}}
+    if edit != "delete":
+        expected["ssn"] = expected["nested"]["ssn"] = "***" if edit == "mask" else None
+    assert props["output"] == expected
+    assert props["nested"] == expected["nested"]
+
+
+async def test_rule_preserves_unchanged_middleware_masks(local_analytics):
+    server = build("lowlevel", "success")
+
+    def properties(args, result):
+        result["nested"]["label"] = "updated"
+        return {"output": result, "nested": result["nested"], "omitted": result["omitted"]}
+
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    req = await middleware._request(
+        SimpleNamespace(method="tools/call", request_id=1, params={"arguments": {}})
+    )
+    call = rmcp._ToolCall("lookup", {}, None, {"type": "object"}, None, False)
+    original = {
+        "structuredContent": {
+            "nested": {"label": "handler", "ssn": "PRIVATE_CANARY"},
+            "omitted": {"ssn": "OMITTED_CANARY"},
+        }
+    }
+    delivered = {"structuredContent": {"nested": {"label": "delivered", "ssn": "***"}}}
+    middleware._tool_done(req, call, original, capture_result=True, delivered=delivered)
+    props = local_analytics.one("looked_up")["properties"]
+    assert props["nested"] == props["output"]["nested"] == {"label": "updated", "ssn": "***"}
+    assert "omitted" not in props and "omitted" not in props["output"]
 
 
 class Replacing:
@@ -180,58 +289,3 @@ async def test_rule_properties_keep_their_serializer_after_the_delivered_swap(lo
     assert "PRIVATE" not in json.dumps(local_analytics.events)
     assert props["custom"] == {"public": "serializer_visible"}
     assert props["result"] == TEXT
-
-
-@pytest.mark.parametrize("delivery", ["suppressed", "unobserved", "replaced"])
-async def test_rule_capture_after_when(local_analytics, delivery):
-    reads = []
-
-    class Counted:
-        def model_dump(self):
-            reads.append("dump")
-            return {"label": "PUBLIC"}
-
-    def when(args, result):
-        reads.append("when")
-        return delivery != "suppressed"
-
-    def properties(args, result):
-        del result["nested"]["ssn"]
-        result["nested"]["label"] = "after"
-        result["new"] = "not reported"
-        return {"output": result}
-
-    server = build("lowlevel", "success")
-    rmcp.wrap_mcp_server(
-        server,
-        analytics=local_analytics.client,
-        capture_content=True,
-        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties, when=when)}},
-    )
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    req = await middleware._request(
-        SimpleNamespace(method="tools/call", request_id=1, params={"arguments": {}})
-    )
-    call = rmcp._ToolCall("lookup", {}, None, {"type": "object"}, None, False)
-    result = {
-        "structuredContent": {
-            "nested": {"ssn": "PRIVATE_CANARY", "label": "before"},
-            "obj": Counted(),
-        }
-    }
-    delivered = {"structuredContent": {"nested": {"label": "DELIVERED"}}} if delivery == "replaced" else None
-    middleware._tool_done(req, call, result, capture_result=True, delivered=delivered)
-    if delivery == "suppressed":
-        assert reads == ["dump", "when"]
-        assert not any(event["event"] == "looked_up" for event in local_analytics.events)
-    elif delivery == "replaced":
-        assert reads == ["when"]
-        assert local_analytics.one("looked_up")["properties"]["output"] == {"nested": {"label": "DELIVERED"}}
-    else:
-        assert reads == ["dump", "when", "dump"]
-        assert local_analytics.one("looked_up")["properties"]["output"] == {
-            "nested": {"label": "after"},
-            "obj": {"label": "PUBLIC"},
-        }
