@@ -446,7 +446,7 @@ The package ships default list prices from [genai-prices](https://github.com/pyd
 
 Default prices are on unless you set `configure(default_prices=False)`. With them off, only reported costs and registered prices are used; `estimate_cost()` returns `None` if no registered price matches.
 
-Reported costs can be wrong for you, for example when a provider bills above the list price a framework reports. Set `configure(prefer_registered_prices=True)` and a matching registered price replaces a reported cost, on successful and failed calls, when the call's token usage is known and input plus output tokens is greater than zero (`cost_source: "registered"`). Default prices never replace a reported cost. Off by default.
+Reported costs can be wrong for you, for example when a provider bills above the list price a framework reports. Set `configure(prefer_registered_prices=True)` and a matching registered price replaces a reported cost when the call is not cancelled, token usage is known, and input plus output tokens is greater than zero (`cost_source: "registered"`). A merged call makes this decision using its retained usage and model, falling back to the reported cost if it does not qualify; a call event already sent keeps its original cost. Default prices never replace a reported cost. Off by default.
 
 Cost is resolved in this order:
 
