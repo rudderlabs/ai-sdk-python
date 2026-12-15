@@ -81,8 +81,8 @@ def test_group_sample_detects_broken_behavior(analytics, monkeypatch, group, cas
     if group in {"P", "S", "N"}:
         original = content._Pass._resolve
 
-        def broken(self, value, depth=0):
-            result = original(self, value, depth)
+        def broken(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
             if isinstance(result, str):
                 return "BROKEN_CAPTURE"
             return result
@@ -117,9 +117,9 @@ def test_group_sample_detects_broken_behavior(analytics, monkeypatch, group, cas
         retained = []
         original = content._Pass.resolve
 
-        def broken(self, value, depth=0):
+        def broken(self, value, *args, **kwargs):
             retained.append(value)
-            return original(self, value, depth)
+            return original(self, value, *args, **kwargs)
 
         monkeypatch.setattr(content._Pass, "resolve", broken)
     else:

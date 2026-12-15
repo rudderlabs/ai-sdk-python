@@ -2866,7 +2866,7 @@ class _Middleware:
         shown = delivered if capture_result and delivered else None
         guide = None
         if capture_result:
-            if shown is None:
+            if shown is None and self._declared_rule(call) is not None:
                 capture.origins = {}
                 guide = _ReportGuide()
             resolved = capture.resolve(result if shown is None else shown)
@@ -3020,6 +3020,10 @@ class _Middleware:
             return None
         return _cut_unexposed(masked, max_chars)
 
+    def _declared_rule(self, call: _ToolCall) -> ToolRule | None:
+        rules = self.rules if not self.use_global_rules else _config.tool_rules
+        return rules.get(call.name) if rules and call.schema is not None else None
+
     def _declared_event(
         self,
         req: _Request,
@@ -3034,9 +3038,8 @@ class _Middleware:
         delivered: Any = None,
         timestamp: datetime | None = None,
     ) -> None:
-        rules = self.rules if not self.use_global_rules else _config.tool_rules
-        rule = (rules or {}).get(call.name)
-        if rule is None or call.schema is None:  # only a registered tool fires a declared event
+        rule = self._declared_rule(call)
+        if rule is None:
             return
         if rule.when is not None:
             try:

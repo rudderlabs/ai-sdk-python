@@ -151,6 +151,10 @@ _running: contextvars.ContextVar[tuple[_RunningSerializer, ...]] = contextvars.C
 class _Pass:
     """Identity memo owned by one report, including a provider call's handoff and completion."""
 
+    origins: dict[int, tuple[Any, list[Any]]] | None = None
+    shortened_lists: set[int] | None = None
+    eligible: Callable[[str], bool] | None = None
+
     def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
         self.aliases = aliases
         self.portable = portable
@@ -164,9 +168,6 @@ class _Pass:
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
-        self.origins: dict[int, tuple[Any, list[Any]]] | None = None
-        self.shortened_lists: set[int] = set()
-        self.eligible: Callable[[str], bool] | None = None
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -175,7 +176,8 @@ class _Pass:
         self.dumped.clear()
         if self.origins is not None:
             self.origins.clear()
-        self.shortened_lists.clear()
+        if self.shortened_lists is not None:
+            self.shortened_lists.clear()
 
     def resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
         if not self.nesting:
@@ -328,6 +330,8 @@ class _Pass:
                     if not self.budget.take():
                         self.cut.update(self.path)
                         if self.origins is not None:
+                            if self.shortened_lists is None:
+                                self.shortened_lists = set()
                             self.shortened_lists.add(id(resolved))
                         break
                     item = self.resolve(v, depth + 1, hint)
@@ -444,6 +448,7 @@ class _ReportGuide:
 
     def copy(self, capture: _Pass, value: Any, budget: _Budget | None = None) -> Any:
         origins = capture.origins or {}
+        resolved_shortened = capture.shortened_lists
         budget = budget or _Budget()
         shortened = budget.shortened_lists = set()
 
@@ -453,7 +458,10 @@ class _ReportGuide:
             if (
                 isinstance(source, list)
                 and isinstance(detached, list)
-                and (id(source) in capture.shortened_lists or id(source) in shortened)
+                and (
+                    id(source) in shortened
+                    or (resolved_shortened is not None and id(source) in resolved_shortened)
+                )
             ):
                 self.shortened.add(id(detached))
             for original in origins.get(id(source), (None, ()))[1]:
@@ -1008,35 +1016,41 @@ def byte_free(
     value: Any, budget: _Budget | None = None, *, link: Callable[[Any, Any], None] | None = None
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
-    sources: dict[int, tuple[Any, Any]] | None = {} if link is not None else None
+    if link is None:
+        return _strip_payloads(_plain_or_none(value, budget))
+    sources: dict[int, tuple[Any, Any]] = {}
 
-    def visit(v: Any, keep: bool) -> Any:
-        detached = walk(v) if keep else _DROP
-        if link is not None and sources is not None:
-            link(sources.get(id(v), (None, v))[1], detached)
-        return detached
+    def visit(source: Any, detached: Any) -> None:
+        link(sources.get(id(source), (None, source))[1], detached)
 
-    def walk(v: Any) -> Any:
-        if isinstance(v, str):
-            uri = _DATA_URI.match(v)
-            return f"data:{uri[1] or ''}" if uri else v
-        if isinstance(v, list):
-            return [item for value in v if (item := visit(value, not _is_bytes(value))) is not _DROP]
-        if isinstance(v, dict):
-            media = _has_media_marker(v, v.get("type"))
-            return {
-                k: item
-                for k, value in v.items()
-                if (item := visit(value, not _is_bytes(value) and not (media and k in _PAYLOAD_KEYS)))
-                is not _DROP
-            }
-        return v
+    plain = _plain(value, budget or _Budget(), sources=sources, omit=link)
+    return _strip_payloads(plain, visit) if plain is not _DROP else None
 
-    try:
-        plain = _plain(value, budget or _Budget(), sources=sources, omit=link)
-        return visit(plain, True) if plain is not _DROP else None
-    finally:
-        link = sources = None
+
+def _strip_payloads(value: Any, visit: Callable[[Any, Any], None] | None = None) -> Any:
+    detached: Any = value
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        if uri:
+            detached = f"data:{uri[1] or ''}"
+    elif isinstance(value, list):
+        detached = []
+        for item in value:
+            if not _is_bytes(item):
+                detached.append(_strip_payloads(item, visit))
+            elif visit is not None:
+                visit(item, _DROP)
+    elif isinstance(value, dict):
+        detached = {}
+        media = _has_media_marker(value, value.get("type"))
+        for key, item in value.items():
+            if not _is_bytes(item) and not (media and key in _PAYLOAD_KEYS):
+                detached[key] = _strip_payloads(item, visit)
+            elif visit is not None:
+                visit(item, _DROP)
+    if visit is not None:
+        visit(value, detached)
+    return detached
 
 
 def strip_binary(value: Any) -> Any:

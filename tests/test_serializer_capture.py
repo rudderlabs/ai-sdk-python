@@ -214,6 +214,7 @@ def test_tool_size_and_rule_properties_use_separate_passes(analytics, spans):
 async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success, closure):
     from types import SimpleNamespace
 
+    from rudderstack.ai import ToolRule
     from rudderstack.ai import mcp as m
 
     counts = []
@@ -226,6 +227,9 @@ async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success, clos
         counts,
     )
     mw = object.__new__(m._Middleware)
+    mw.use_global_rules = False
+    mw.rules = {"other": ToolRule("other_called")}
+    monkeypatch.setattr(content, "_ReportGuide", lambda: pytest.fail("no matching tool rule"))
     call = SimpleNamespace(
         name="lookup", event_name="lookup", args={}, schema={}, position=None, continuation=False
     )
@@ -687,8 +691,8 @@ def audit_documented_serializer_behavior(path, text):
         "content capture uses": "test_mcp1_json_only_serializer_keeps_base_callback_values",
         "each serializer runs once": "test_repeated_duck_serializer_runs_once",
         "repeated references": "test_repeated_duck_serializer_runs_once",
-        "pause keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
-        "`interaction.pause()` keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
+        "pause keeps detached": "test_shared_serializer_fixture",
+        "`interaction.pause()` keeps detached": "test_shared_serializer_fixture",
         "later reports serialize": "test_shared_serializer_fixture",
         "reports retain no new references": "test_projected_answer_siblings_release_response",
         "a failing serializer": "test_accessor_siblings_isolate_null",
@@ -951,12 +955,14 @@ def exercise_fixture(case, analytics, monkeypatch):
                 )
             interaction.end()
             props = analytics.one("ai_llm_response_received")["properties"]
-            if site == "provider_history_tool_result":
-                observed = props["input_messages"][0]["parts"][0]["response"]
-            elif site == "provider_response_message":
+            if site == "provider_response_message":
+                assert "output_text" in props
                 observed = {"role": "assistant", "parts": [{"type": "text", "content": props["output_text"]}]}
             else:
+                assert "input_messages" in props
                 observed = props["input_messages"][0]
+                if site == "provider_history_tool_result":
+                    observed = observed["parts"][0]["response"]
         elif site in {"responses_custom_tool_input", "agents_argument_fallback"}:
             from rudderstack.ai.openai import _record_response
             from rudderstack.ai.openai_agents import _call_output
