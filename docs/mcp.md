@@ -265,7 +265,7 @@ A high-level `MCPServer` (2.x) or `FastMCP` (1.x) tool that already has a `reque
 
 `event_rules` takes the same rules as [chat declared tool events](events.md#declared-tool-events): an event name, or `{"event", "properties": fn(args, result), "when": fn(args, result)}`. `args` are the call's arguments with injected `request_context` removed when enabled; when off, or when the tool declares its own argument, they stay unchanged; `result` is the tool's `structuredContent`, else its single text block parsed as JSON (else that text), `None` after a protocol error. The event carries `tool_name`, `tool_status`, the common MCP fields and the rule's properties (which cannot override the integration's own).
 
-Keys added to a reported structured result mapping are not sent. Known limit (SDK-7692): on an observed write (stdio, Streamable HTTP, legacy SSE, or in-memory response streams), a rule that returns a value from the handler's result sends the delivered copy, so a field the rule deletes can still be sent.
+Keys added to a reported structured result mapping are not sent. Known limit (SDK-7692): on an observed write (stdio, Streamable HTTP, legacy SSE, or in-memory response streams), a rule that returns a value from the handler's result can send the delivered copy, so a field the rule deletes can still be sent.
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
