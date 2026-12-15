@@ -1,6 +1,6 @@
 # rudderstack-ai
 
-[![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
+[![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/rudderstack-ai)](https://pypi.org/project/rudderstack-ai/)
 
 ## What it is
 

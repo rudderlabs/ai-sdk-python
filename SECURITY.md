@@ -8,15 +8,15 @@ We will triage the issue, contact you for further instructions and make sure to 
 
 ## Supported versions
 
-We will fix security bugs in the latest minor version of `rudderstack-ai`.
+We will fix security bugs in the latest minor version of the SDK.
 
-| Version | Supported |
-| :------ | :-------- |
-| Latest 0.x minor | ✅ |
-| Older versions | ❌ |
+| Version          | Supported |
+| :--------------- | :-------- |
+| Latest 0.x minor | Yes       |
+| Older versions   | No        |
 
 We may fix vulnerabilities in older versions depending on the severity of the issue and the age of the release, but we only commit to the latest version.
 
 ## Data handling
 
-`rudderstack-ai` sends events only through the RudderStack client you pass to it. Prompt, response and feedback text are not sent unless you turn on content capture: globally with `configure(capture_content=True)` (prompt, response and feedback text), or for one interaction with `ai_interaction(capture_content=True)` (prompt and response text). Releases after 0.1.0 are published to PyPI from GitHub Actions with Trusted Publishing and carry build attestations; 0.1.0 was uploaded by hand and has none.
+By default the SDK sends no prompt, answer, feedback or failure text. [Privacy](docs/privacy.md) lists what it does send and how to turn content capture on.
