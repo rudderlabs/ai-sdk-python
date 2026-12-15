@@ -14,6 +14,23 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.21.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.20.0...v0.21.0) (2026-12-15)
+
+
+### Features
+
+* **pricing:** let registered prices win over a reported cost [SDK-7695] ([#215](https://github.com/rudderlabs/ai-sdk-python/issues/215)) ([a2294b9](https://github.com/rudderlabs/ai-sdk-python/commit/a2294b9d64342cdb0069e24fd4244c333801766a))
+
+
+### Miscellaneous
+
+* align publish jobs and verify each release [SDK-7637, SDK-7638] ([#204](https://github.com/rudderlabs/ai-sdk-python/issues/204)) ([b9e738b](https://github.com/rudderlabs/ai-sdk-python/commit/b9e738bd57a766a5ad7ddbc36e5d77d2ce832edc))
+
+
+### Documentation
+
+* note that tool-rule properties send the report-time copy ([#214](https://github.com/rudderlabs/ai-sdk-python/issues/214)) ([e24410c](https://github.com/rudderlabs/ai-sdk-python/commit/e24410c74c1faffcaeac3f88c7daf77304e61e8d))
+
 ## [0.20.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.4...v0.20.0) (2026-12-15)
 
 
