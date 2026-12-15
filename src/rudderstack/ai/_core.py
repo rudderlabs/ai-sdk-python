@@ -3916,11 +3916,12 @@ class Interaction:
                 and not explicit_source
                 and not (duplicate is not None and duplicate.pricing_active)
             ):
+                attempts = iter(range(3))
 
                 def price(source: _Call) -> float | None:
                     """Retry a changed pricing version, taking each snapshot under the lock."""
                     nonlocal priced_basis
-                    for _attempt in range(3):
+                    for _attempt in attempts:
                         version = duplicate.pricing_revision if duplicate is not None else None
                         current = source
                         if duplicate is not None and any(seen is duplicate for seen in self._calls):
@@ -3946,6 +3947,7 @@ class Interaction:
                                 )
                         except Exception as exc:
                             report("user_callback", "credits", exc)
+                            priced_basis = basis
                             return None
                         finally:
                             self._lock.acquire()
