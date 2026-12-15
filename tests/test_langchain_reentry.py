@@ -3,14 +3,16 @@ import signal
 import subprocess
 import sys
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from langchain_core.callbacks import CallbackManager
+from langchain_core.runnables import RunnableLambda
 
 import rudderstack.ai.langchain as integration
-from rudderstack.ai import Interaction, configure
+from rudderstack.ai import Interaction, _langchain_spans, ai_interaction, configure
 from rudderstack.ai.langchain import RudderStackCallbackHandler
 
 
@@ -119,3 +121,92 @@ def test_sweep_tolerates_detaching_a_run_while_checking_for_ended_interactions(a
     run_without_hanging(handler._sweep)
     assert detached
     assert not handler._runs
+
+
+def test_callback_sweep_records_the_incoming_run_when_an_open_call_is_cancelled(analytics, monkeypatch):
+    configure(emit_llm_calls=True)
+    now = 1000.0
+    monkeypatch.setattr(integration, "_clock", lambda: now)
+    handler = RudderStackCallbackHandler()
+    first, _ = open_call(handler)
+    run_items = handler._runs.items
+
+    def items_with_reentry():
+        for item in run_items():
+            yield item
+            if not first.ended:
+                first.end()
+
+    monkeypatch.setattr(handler._runs, "items", items_with_reentry)
+    now += integration.SWEEP_EVERY_S
+
+    def invoke():
+        answer = RunnableLambda(str.upper).invoke(
+            "answer", config={"callbacks": [handler], "metadata": {"user_id": "incoming"}}
+        )
+        assert answer == "ANSWER"
+
+    run_without_hanging(invoke)
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["interaction_id"], call["error_type"]) == (first.id, "cancelled")
+    old, incoming = analytics.named("ai_response_received")
+    assert old["properties"]["interaction_id"] == first.id
+    assert old["properties"]["response_status"] == "cancelled"
+    assert incoming["userId"] == "incoming"
+    assert incoming["properties"]["response_status"] == "success"
+    assert not handler._runs
+
+
+@pytest.mark.parametrize("retirement", ["ended", "stale"])
+def test_child_span_keeps_parent_during_run_retirement(analytics, monkeypatch, retirement):
+    configure(emit_spans=True)
+    now = 1000.0
+    monkeypatch.setattr(integration, "_clock", lambda: now)
+    handler = RudderStackCallbackHandler()
+    manager = CallbackManager.configure(
+        inheritable_callbacks=[handler], inheritable_metadata={"user_id": "parent"}
+    )
+    parent = manager.on_chain_start(None, "input", name="parent")
+    if retirement == "ended":
+        handler._runs[parent.run_id].interaction.end()
+
+    attached, retiring, reading = threading.Event(), threading.Event(), threading.Event()
+    start_span = _langchain_spans.start
+    remember_closed = handler._remember_closed_locked
+
+    def start(handler, run_id, name, args, kwargs):
+        if kwargs.get("parent_run_id") != parent.run_id:
+            return start_span(handler, run_id, name, args, kwargs)
+        attached.set()
+        assert retiring.wait(5)
+        try:
+            return start_span(handler, run_id, name, args, kwargs)
+        finally:
+            reading.set()
+
+    def remember(run_id, info=None):
+        if run_id == parent.run_id:
+            retiring.set()
+            assert reading.wait(5)
+        remember_closed(run_id, info)
+
+    def invoke_child():
+        with ai_interaction(user_id="child"):
+            return RunnableLambda(str.upper, name="child").invoke("child", {"callbacks": parent.get_child()})
+
+    monkeypatch.setattr(handler, "_remember_closed_locked", remember)
+    monkeypatch.setattr(_langchain_spans, "start", start)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        child = pool.submit(invoke_child)
+        assert attached.wait(5)
+        now += integration.SWEEP_EVERY_S + (integration.STALE_S if retirement == "stale" else 0)
+        handler._sweep()
+        assert child.result(timeout=5) == "CHILD"
+
+    spans = {
+        event["properties"]["span_name"]: event["properties"] for event in analytics.named("ai_otel_span")
+    }
+    assert (spans["child"].get("parent_span_id"), spans["child"]["trace_id"]) == (
+        spans["parent"]["span_id"],
+        spans["parent"]["trace_id"],
+    )

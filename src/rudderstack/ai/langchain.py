@@ -709,10 +709,16 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if now - self._swept < SWEEP_EVERY_S:
                 return
             self._swept = now
-            # A finalizer or signal handler can detach runs while we hold the re-entrant lock.
-            runs = list(self._runs.items())
+            # A finalizer or signal handler can detach a run during UUID hashing in the copy.
+            while True:
+                try:
+                    runs = list(self._runs.items())
+                    break
+                except RuntimeError:
+                    continue
             owned = {id(info.interaction) for _, info in runs if info.owned}
             last_seen: dict[int, tuple[Interaction, float]] = {}
+            info: _RunInfo | None
             for _, info in runs:
                 key = id(info.interaction)
                 if key in owned:
@@ -730,8 +736,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 elif any(info.interaction is interaction for interaction in stale):
                     stale_runs.append(run_id)
             for run_id in ended_runs + stale_runs:
-                if (removed := self._runs.pop(run_id, None)) is not None:
-                    self._remember_closed_locked(run_id, removed)
+                info = self._runs.get(run_id)
+                if info is not None:
+                    # Unlocked readers must find the run either here or in the finished cache.
+                    self._remember_closed_locked(run_id, info)
+                    self._runs.pop(run_id, None)
         for interaction in stale:
             safe_call(interaction.end, status="cancelled")
 
