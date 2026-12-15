@@ -411,6 +411,8 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 `args` is the call's arguments as the integration saw them (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
 
+Known limit: a value `properties` returns from reported `args` or `result` may be sent as its report-time copy, so fields the rule deletes can still be sent. Build a fresh object with only the fields you intend to send.
+
 | Property | Value |
 | --- | --- |
 | `tool_name` | The tool's name. |
