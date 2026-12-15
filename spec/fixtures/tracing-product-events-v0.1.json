@@ -106,6 +106,7 @@
             "total_cached_input_tokens": 200,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.004275,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -118,7 +119,8 @@
                 "cached_input_tokens": 200,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.004275
+                "cost_usd": 0.004275,
+                "cost_source": "registered"
               }
             ]
           },
@@ -326,6 +328,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.006525,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -338,7 +341,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.006525
+                "cost_usd": 0.006525,
+                "cost_source": "registered"
               }
             ]
           },
@@ -976,6 +980,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -988,7 +993,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -1113,6 +1119,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -1125,7 +1132,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -1254,6 +1262,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -1266,7 +1275,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -1394,6 +1404,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0057,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -1406,7 +1417,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0057
+                "cost_usd": 0.0057,
+                "cost_source": "registered"
               }
             ]
           },
@@ -2509,6 +2521,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
@@ -2535,6 +2548,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003675,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "end_turn"
           },
@@ -2565,6 +2579,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.008175,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -2577,7 +2592,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               },
               {
                 "provider": "anthropic",
@@ -2589,7 +2605,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003675
+                "cost_usd": 0.003675,
+                "cost_source": "registered"
               }
             ]
           },
@@ -2708,6 +2725,7 @@
             "total_cached_input_tokens": 100,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0009875,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -2720,7 +2738,8 @@
                 "cached_input_tokens": 100,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0009875
+                "cost_usd": 0.0009875,
+                "cost_source": "registered"
               }
             ],
             "response_text": "Order 1234 ships tomorrow."
@@ -2898,6 +2917,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -2910,7 +2930,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ],
             "response_text": "Order 1234 ships tomorrow."
@@ -3096,6 +3117,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -3108,7 +3130,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -3250,6 +3273,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3262,7 +3286,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -3392,6 +3417,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3404,7 +3430,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -3624,6 +3651,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop",
@@ -3704,6 +3732,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-2",
             "finish_reason": "stop",
@@ -3752,6 +3781,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-3",
             "finish_reason": "stop",
@@ -3804,6 +3834,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0135,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3816,7 +3847,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0135
+                "cost_usd": 0.0135,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4010,6 +4042,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop",
@@ -4058,6 +4091,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-2",
             "finish_reason": "stop",
@@ -4102,6 +4136,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-3",
             "finish_reason": "stop",
@@ -4157,6 +4192,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0135,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -4169,7 +4205,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0135
+                "cost_usd": 0.0135,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4284,6 +4321,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop",
@@ -4316,6 +4354,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -4328,7 +4367,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4437,6 +4477,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003375,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -4466,6 +4507,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -4477,7 +4519,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4588,6 +4631,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003375,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -4617,6 +4661,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -4628,7 +4673,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4738,6 +4784,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 0,
             "cost_usd": 0.00315,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -4767,6 +4814,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00315,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -4778,7 +4826,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00315
+                "cost_usd": 0.00315,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4887,6 +4936,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003375,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -4916,6 +4966,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -4927,7 +4978,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5026,6 +5078,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5055,6 +5108,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -5066,7 +5120,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5165,6 +5220,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5194,6 +5250,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -5205,7 +5262,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5304,6 +5362,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5333,6 +5392,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -5344,7 +5404,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5443,6 +5504,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5472,6 +5534,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "gcp.gemini",
@@ -5483,7 +5546,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5582,6 +5646,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5611,6 +5676,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "aws.bedrock",
@@ -5622,7 +5688,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5721,6 +5788,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5750,6 +5818,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "gcp.vertex_ai",
@@ -5761,7 +5830,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5860,6 +5930,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -5889,6 +5960,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "gcp.gemini",
@@ -5900,7 +5972,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -5999,6 +6072,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -6028,6 +6102,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "azure.ai.openai",
@@ -6039,7 +6114,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6138,6 +6214,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -6167,6 +6244,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "azure.ai.inference",
@@ -6178,7 +6256,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6277,6 +6356,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -6306,6 +6386,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "custom.messages",
@@ -6317,7 +6398,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6416,6 +6498,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -6445,6 +6528,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic.unknown",
@@ -6456,7 +6540,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6565,6 +6650,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "stop"
           },
@@ -6595,6 +6681,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -6607,7 +6694,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6716,6 +6804,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "stop"
           },
@@ -6746,6 +6835,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -6758,7 +6848,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -6867,6 +6958,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "length"
           },
@@ -6897,6 +6989,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "length",
             "error_type": "length",
             "usage_breakdown": [
@@ -6910,7 +7003,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7019,6 +7113,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "length"
           },
@@ -7049,6 +7144,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "length",
             "error_type": "length",
             "usage_breakdown": [
@@ -7062,7 +7158,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7171,6 +7268,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "tool_calls"
           },
@@ -7201,6 +7299,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -7213,7 +7312,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7322,6 +7422,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "tool_calls"
           },
@@ -7352,6 +7453,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -7364,7 +7466,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7473,6 +7576,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "content_filter"
           },
@@ -7503,6 +7607,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "content_filter",
             "error_type": "content_filter",
             "usage_breakdown": [
@@ -7516,7 +7621,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7625,6 +7731,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "content_filter"
           },
@@ -7655,6 +7762,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "content_filter",
             "error_type": "content_filter",
             "usage_breakdown": [
@@ -7668,7 +7776,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7777,6 +7886,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "custom"
           },
@@ -7807,6 +7917,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "custom",
             "usage_breakdown": [
               {
@@ -7819,7 +7930,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -7928,6 +8040,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "custom"
           },
@@ -7958,6 +8071,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "custom",
             "usage_breakdown": [
               {
@@ -7970,7 +8084,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -8082,6 +8197,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0045,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "finish_reason": "stop"
           },
@@ -8112,6 +8228,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8124,7 +8241,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ]
           },
@@ -8298,6 +8416,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8310,7 +8429,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -8506,6 +8626,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0045,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8518,7 +8639,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -8645,6 +8767,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003375,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -8674,6 +8797,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -8685,7 +8809,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ]
           },
@@ -8793,6 +8918,7 @@
             "cached_input_tokens": 500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003075,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -8822,6 +8948,7 @@
             "total_cached_input_tokens": 500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003075,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -8833,7 +8960,8 @@
                 "cached_input_tokens": 500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003075
+                "cost_usd": 0.003075,
+                "cost_source": "registered"
               }
             ]
           },
@@ -8943,6 +9071,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -8972,6 +9101,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -8983,7 +9113,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0
+                "cost_usd": 0,
+                "cost_source": "registered"
               }
             ]
           },
@@ -9093,6 +9224,7 @@
             "cached_input_tokens": 1500,
             "cache_write_tokens": 300,
             "cost_usd": 0.003375,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -9122,6 +9254,7 @@
             "total_cached_input_tokens": 1500,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.003375,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -9133,7 +9266,8 @@
                 "cached_input_tokens": 1500,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.003375
+                "cost_usd": 0.003375,
+                "cost_source": "registered"
               }
             ]
           },
@@ -9811,6 +9945,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -9840,6 +9975,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -9851,7 +9987,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0
+                "cost_usd": 0,
+                "cost_source": "registered"
               }
             ]
           },
@@ -9957,6 +10094,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0072,
+            "cost_source": "registered",
             "latency_ms": "<number>"
           },
           "context": {
@@ -9986,6 +10124,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0072,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -9997,7 +10136,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0072
+                "cost_usd": 0.0072,
+                "cost_source": "registered"
               }
             ]
           },
@@ -10488,6 +10628,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 300,
             "cost_usd": 0.005025,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "msg-adk-1",
@@ -10522,6 +10663,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.005025,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -10533,7 +10675,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.005025
+                "cost_usd": 0.005025,
+                "cost_source": "registered"
               }
             ],
             "response_text": "Your order shipped."
@@ -10739,6 +10882,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 300,
             "cost_usd": 0.005025,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "msg-adk-1",
@@ -10773,6 +10917,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.005025,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
@@ -10784,7 +10929,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 300,
                 "error_count": 0,
-                "cost_usd": 0.005025
+                "cost_usd": 0.005025,
+                "cost_source": "registered"
               }
             ],
             "response_text": "Your order shipped."

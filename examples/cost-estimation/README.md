@@ -10,7 +10,7 @@ See [Setup](../README.md#setup).
 
 Set `OPENAI_API_KEY`.
 
-Set `OPENAI_MODEL` to use another model (default `gpt-4.1-mini`). A model with no registered price prints `unpriced` and its event has no `total_cost_usd`.
+Set `OPENAI_MODEL` to use another model (default `gpt-4.1-mini`). The SDK checks registered prices first, then bundled defaults. If neither matches, the example prints `unpriced` and the event has no `total_cost_usd`.
 
 - A registered name also prices its dated versions (`gpt-4.1-mini` prices `gpt-4.1-mini-2025-04-14`), never a longer model name.
 - Events carry no prompt or answer text.

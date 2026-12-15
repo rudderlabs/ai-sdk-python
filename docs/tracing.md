@@ -197,7 +197,7 @@ A call reported by both a wrapper and a span counts once: by response ID, otherw
 
 ## Frameworks through OpenTelemetry
 
-Use the framework's instrumentation with `product_events=True` and keep one `ai_interaction` open until the run, including its stream, finishes. These setups were verified with Anthropic `claude-haiku-4-5`, tool execution, streaming, cache reads and writes, and provider errors. Register prices for your model; none ship with the SDK:
+Use the framework's instrumentation with `product_events=True` and keep one `ai_interaction` open until the run, including its stream, finishes. These setups were verified with Anthropic `claude-haiku-4-5`, tool execution, streaming, cache reads and writes, and provider errors. Use `register_price` to override the SDK's default list price:
 
 ```python
 from rudderstack.ai import ai_interaction, configure, register_price

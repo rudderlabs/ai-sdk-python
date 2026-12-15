@@ -127,6 +127,7 @@ def reset() -> None:
         sample_rates=None,
     )
     _pricing.clear_prices()
+    _pricing._set_default_prices([])
     # Interactions an earlier test left open would otherwise be ended by a later test's shutdown().
     from rudderstack.ai import _classify, _core, _span
 

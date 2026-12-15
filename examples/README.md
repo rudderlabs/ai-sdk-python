@@ -79,9 +79,7 @@ uv run main.py
 The example README lists any different commands.
 Optional model and endpoint overrides are listed there too.
 
-No prices ship with the library.
-List prices change and contracts differ.
-Cost uses your registered rates in USD per million tokens.
+The library ships [default list prices](../docs/events.md#cost). Many examples register rates in USD per million tokens to override them. A reported cost wins over either estimate.
 
 Content capture is off by default in the library.
 Most product-event examples enable it, so events include prompt and answer text.

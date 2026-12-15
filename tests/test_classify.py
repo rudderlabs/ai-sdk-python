@@ -21,6 +21,7 @@ from callback_support import blocking_classifier as blocking_classifier
 from callback_support import recording_classifier as recording_classifier
 from conftest import reset
 from rudderstack.ai import Classifier, Turn, _classify, ai_context, ai_interaction, ai_task, register_price
+from rudderstack.ai._pricing import _set_default_prices
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.openai import wrap_openai
 
@@ -461,8 +462,13 @@ def test_intent_summary_never_exceeds_280_characters_after_masking(analytics):
 # ------------------------------------------------------------------ model classifier
 
 
-def test_anthropic_classifier(analytics, server):
-    register_price("claude-haiku-4-5", input_per_mtok=1, output_per_mtok=5)
+@pytest.mark.parametrize("source", ["registered", "default"])
+def test_anthropic_classifier(analytics, server, source):
+    rates = {"input_per_mtok": 1, "output_per_mtok": 5}
+    if source == "default":
+        _set_default_prices([{"provider": "anthropic", "model": "claude-haiku-4-5", **rates}])
+    else:
+        register_price("claude-haiku-4-5", **rates)
     server.script("messages", anthropic_reply('{"intent": "refund_request", "outcome": "resolved"}'))
     rudderstack.ai.configure(
         classifier=Classifier(client=anthropic_client(server), model="claude-haiku-4-5", intents=INTENTS)
@@ -473,6 +479,7 @@ def test_anthropic_classifier(analytics, server):
     assert props["classifier"] == "model" and props["classifier_model"] == "claude-haiku-4-5"
     assert (props["intent"], props["outcome"]) == ("refund_request", "resolved")
     assert props["classifier_cost_usd"] == pytest.approx(0.0005)
+    assert props["classifier_cost_source"] == source
     assert "intent_summary" not in props
     [request] = server.requests
     assert '["refund_request","order_status"]' in request["system"] and "untrusted data" in request["system"]
@@ -526,6 +533,7 @@ def test_openai_classifier_with_summary(analytics, server):
         "Order check.",
     )
     assert "classifier_cost_usd" not in props  # unpriced
+    assert "classifier_cost_source" not in props
     [request] = server.requests
     assert request["response_format"] == {"type": "json_object"}
     assert request["max_completion_tokens"] == 300

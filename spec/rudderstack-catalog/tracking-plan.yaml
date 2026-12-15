@@ -88,6 +88,7 @@ spec:
         - property: '#property:total_cached_input_tokens'
         - property: '#property:total_cache_write_tokens'
         - property: '#property:total_cost_usd'
+        - property: '#property:total_cost_source'
         - property: '#property:total_credits'
         - property: '#property:compaction_count'
         - property: '#property:finish_reason'
@@ -168,6 +169,7 @@ spec:
         - property: '#property:server_tool_call_count'
         - property: '#property:server_tool_cost_usd'
         - property: '#property:cost_usd'
+        - property: '#property:cost_source'
         - property: '#property:credits'
         - property: '#property:latency_ms'
         - property: '#property:time_to_first_token_ms'
@@ -209,6 +211,7 @@ spec:
         - property: '#property:classifier_model'
         - property: '#property:classifier_duration_ms'
         - property: '#property:classifier_cost_usd'
+        - property: '#property:classifier_cost_source'
 
     - type: event_rule
       id: ai_interaction_scored_rule

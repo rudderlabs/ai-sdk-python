@@ -82,6 +82,7 @@ Example: an OpenAI tool loop with two model calls and a registered price.
   "total_cached_input_tokens": 0,
   "total_cache_write_tokens": 0,
   "total_cost_usd": 0.000063,
+  "total_cost_source": "registered",
   "finish_reason": "stop",
   "intent": "refund_status",
   "outcome": "resolved",
@@ -96,7 +97,8 @@ Example: an OpenAI tool loop with two model calls and a registered price.
       "cache_write_tokens": 0,
       "error_count": 0,
       "total_tokens": 84,
-      "cost_usd": 0.000063
+      "cost_usd": 0.000063,
+      "cost_source": "registered"
     }
   ],
   "trace_id": "lf-trace-91b2"
@@ -119,6 +121,7 @@ Example: an OpenAI tool loop with two model calls and a registered price.
 | `total_cache_write_tokens` | Cache writes. This is additive detail; writes remain included in `total_input_tokens`. |
 | `total_reasoning_tokens` | The reasoning or thinking tokens the provider reported: OpenAI `reasoning_tokens` (Chat Completions and Responses, OpenAI-compatible gateways and LiteLLM when they send it, the OpenAI Agents SDK), Gemini `thoughts_token_count`, Anthropic `output_tokens_details.thinking_tokens` (extended thinking), Claude Agent SDK `modelUsage` `thinkingTokens`, and LangChain's reasoning counts. Part of the output tokens, so totals and cost already include them. A reported `0` is sent; a call without a separate count (Anthropic without `thinking_tokens`, Bedrock, a Claude Agent SDK CLI that does not record it) has no field: the SDK never estimates one. Sums the calls that reported one. `usage_breakdown` entries and `ai_llm_response_received` carry `reasoning_tokens` by the same rule. |
 | `total_cost_usd` | Sum of the priced calls; sent only when every successful call was priced. See [Cost](#cost). |
+| `total_cost_source` | Least certain source among the costs in the sum. See [Cost](#cost). |
 | `usage_breakdown` | One entry per agent, call purpose, provider, model, requested model and service tier. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. Entries also carry `requested_model` (the model the app asked for, when a router or fallback served another one; not for a dated version of it), `service_tier`, `cache_write_1h_tokens` (Anthropic one-hour cache writes), `server_tool_call_count` and `server_tool_cost_usd` when there are any (see [Cost](#cost)); `ai_llm_response_received` carries the same per call. How agents are named: [multi-agent](events.md#multi-agent). |
 | `tool_breakdown` | Opt-in; see below. |
 | `intent`, `outcome`, `trace_id` | Set by your app (`set_intent()`, `set_outcome()`, `set_trace_id()`), free-form strings. `trace_id` is sent only when you pass one (`trace_id=`, `set_trace_id()`) or opt in to taking it from spans with the [tracing span processor](tracing.md#joined-to-the-product-events)'s `link_trace_id=True`. A value you pass always wins. |
@@ -261,7 +264,8 @@ Sent after `ai_response_received` by the classifier, or by your code with
   "classifier": "model",
   "classifier_model": "claude-haiku-4-5",
   "classifier_duration_ms": 640,
-  "classifier_cost_usd": 0.00042
+  "classifier_cost_usd": 0.00042,
+  "classifier_cost_source": "default"
 }
 ```
 
@@ -272,7 +276,7 @@ Sent after `ai_response_received` by the classifier, or by your code with
 | `intent_summary` | Opt-in: one sentence of at most 25 words and 280 characters on what the user tried to do, masked, withheld when it still matches a sensitive pattern. Treat it as personal data. |
 | `classifier` | `model` or `custom` (your `classify` function). |
 | `classifier_model`, `classifier_duration_ms` | The classifier's own model and latency. |
-| `classifier_cost_usd` | Only when the classifier model is priced. Never added to `total_cost_usd`. |
+| `classifier_cost_usd`, `classifier_cost_source` | The classifier's cost and its source, when known. Never added to `total_cost_usd`. An app-supplied classifier cost is `reported`. |
 
 IDs, `trigger`, run fields, identity and `context` come from the interaction.
 
@@ -368,6 +372,7 @@ Off by default (`configure(emit_llm_calls=True)`). One per model call, for debug
   "cached_input_tokens": 0,
   "cache_write_tokens": 0,
   "cost_usd": 0.00003025,
+  "cost_source": "registered",
   "response_id": "chatcmpl-9x2...",
   "finish_reason": "tool_calls"
 }
@@ -437,13 +442,18 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 
 ## Cost
 
-No price table ships with the package. Cost is resolved in this order:
+The package ships default list prices from [genai-prices](https://github.com/pydantic/genai-prices) (MIT; see `THIRD-PARTY-NOTICES`). The table refreshes about monthly and ships in regular releases, so models released since your version have no default. Use `register_price()` at runtime to override a list price, for example for a negotiated rate.
+
+Cost is resolved in this order:
 
 1. **Framework- or gateway-reported**: the Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the previous turn's usage on a multi-turn session); OpenRouter's and a LiteLLM proxy's `usage.cost`, the LiteLLM proxy's `x-litellm-response-cost` header, and the LiteLLM SDK's `response_cost`. A reported cost counts only as a finite number `>= 0` or a decimal string of one, and then wins over your prices.
 2. **Your prices**: `register_price()`, `register_prices()` or `configure(prices=...)`, in USD per 1M tokens. A name matches a model exactly (case-insensitive) or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4.1-mini` prices `gpt-4.1-mini-2025-04-14`, and `gpt-4o` never prices `gpt-4o-mini`. A router's vendor-prefixed name (`openai/gpt-4o`) also matches by its last segment. The longest match wins; on a tie, a price registered for the call's provider beats one for its alias (`google` prices `gcp.gemini`, `google.vertex` prices `gcp.vertex_ai`), which beats one for any provider; then the full name beats the shortened one. Bedrock inference-profile and vendor prefixes and Azure deployment names: [Cloud model IDs and pricing](events.md#cloud-model-ids-and-pricing).
-3. **None**: the event carries tokens only.
+3. **Default list prices**: same matching rules, but only for the default price's provider or its same-service alias. A variant tag like `:free` requires an exact default key. Any matching registered price wins, even if the default match is longer.
+4. **None**: the event carries tokens only.
 
-Registered prices also apply, per call:
+`cost_source` is `reported`, `registered` or `default`. It's sent with `cost_usd` on call events and in `usage_breakdown`, as `total_cost_source` with `total_cost_usd`, and as `classifier_cost_source` with `classifier_cost_usd`. A sum takes its least certain source: `default`, then `registered`, then `reported`. `server_tool_cost_usd` is part of `cost_usd` and has no separate source.
+
+Registered and default prices can account for:
 
 - **Service tier.** `service_tier` is what the provider reports, normalised: OpenAI `default`/`auto` are `standard`, `priority` is `fast`, `scale` is `other`; Anthropic `priority` (committed capacity) is `other`, fast mode (`usage.speed`) is `fast`; any unknown tier is `other`. `tier_multipliers={"batch": 0.5, "flex": 0.5, "fast": 2}` scales the token cost; a tier without one costs 1x.
 - **Long context.** `long_context={"threshold_tokens": 200_000, "input_per_mtok": ..., "output_per_mtok": ...}` prices every token of a call with more input tokens than the threshold; its cache rates default to its own input rate. The tier multiplier still applies.
@@ -465,7 +475,9 @@ register_price(
 
 `register_price` raises `ValueError` for an empty model name, a negative, infinite or NaN rate, multiplier or fee, an unknown tier or an invalid `long_context`; `clear_prices()` empties the registry (the Azure deployment mapping stays); `estimate_cost(provider, model, input_tokens, output_tokens, ...)` returns what the SDK would charge for a call, or `None`.
 
-The SDK never sends a cost it does not know: an unpriced, failed or cancelled call keeps its tokens but has no `cost_usd` and adds nothing to the totals. `total_cost_usd` is sent only when every successful call was priced, so a partial total never understates spend. Costs are rounded half-up to 8 decimals.
+Default estimates use Vertex AI global endpoint rates and omit regional and multi-region surcharges, Azure data-zone and regional premiums, and time-of-day discounts. Audio, image and other modality tokens use text rates. Fine-tuned IDs (`ft:...`) and models primarily for audio, image or realtime have no default price. Batch discounts apply only when the call reports the batch tier. A tier multiplier scales every token rate, so estimates can differ where rates have different discounts (e.g. OpenAI batch cache reads or some long-context tiers). Register your own price in these cases. Usage available only in aggregate, such as a Claude Agent SDK session resumed without a usage baseline, is priced as one call and can trigger long-context rates even if no individual call crossed the threshold.
+
+The SDK never sends a cost it does not know: a failed or cancelled call keeps only a reported cost, not an estimate. `total_cost_usd` is sent only when every successful call was priced, so a partial total never understates spend. Costs are rounded half-up to 8 decimals; a real zero is sent as `0`.
 
 ## Warehouse column types
 
@@ -539,6 +551,7 @@ See [callback safety](api.md#callback-safety).
 
 `configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
 nonnegative amount or `None`. It runs after USD pricing for successful calls with known usage.
+`CreditCall.cost_usd` and `CreditCall.cost_source` are `None` when the call has no known USD cost.
 `record_call(credits=...)` overrides the hook. Totals and usage entries omit credits if any
 successful call has no credit price; cancelled calls contribute no credits.
 
@@ -550,7 +563,7 @@ The credits hook must be side-effect free and idempotent: it can run more than o
 
 | Name | Signature |
 | --- | --- |
-| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0, *, service_tier=None, server_tool_calls=None) -> float \| None`: the cost the SDK would send for one call; `None` when the model has no registered price |
+| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0, *, service_tier=None, server_tool_calls=None) -> float \| None`: estimates one call using registered prices, then defaults; `None` when neither matches |
 
 | Name | Signature |
 | --- | --- |

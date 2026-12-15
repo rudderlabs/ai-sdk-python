@@ -58,6 +58,7 @@ from ._errors import (
 )
 from ._json_safe import Walked, app_map, client_safe
 from ._pricing import (
+    CostSource,
     CreditCall,
     CreditsFn,
     Price,
@@ -360,7 +361,7 @@ def configure(
             it more than once per call. After 3 attempts credits are omitted and on_error receives
             kind ``credits_unstable``, where ``credits``.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
-            "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
+            "cache_write_per_mtok": ..., "provider": ...}}``, added to the registry and used before defaults.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
             are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
@@ -1533,6 +1534,7 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     cost_explicit: bool = False  # USD supplied by the report, not usage pricing
+    cost_source: CostSource | None = None
     raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
@@ -1574,7 +1576,10 @@ class _Call:
         # Capture provider amounts before authoritative usage replaces estimated twin pricing.
         adapter = self if later.from_span else later
         span = later if later.from_span else self
-        explicit_cost = next((c.cost_usd for c in (adapter, span) if c.cost_explicit), None)
+        reported = later if later.cost_source == "reported" else self
+        reported_cost = reported.cost_usd if reported.cost_source == "reported" else None
+        reported_credits = reported.credits
+        reported_credits_explicit = reported.credits_explicit
         explicit_credits = next((c.credits for c in (adapter, span) if c.credits_explicit), None)
         self.pricing_revision += 1
         self.matched = True
@@ -1584,20 +1589,30 @@ class _Call:
         # The adapter's view of the call wins; a span fills in what it lacks.
         self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
-        adapter = self if later.from_span else later
         if later.usage_known and ((adapter is later and later.error_type is None) or not self.usage_known):
-            self._take_usage(later, later.cost_usd)
+            self._take_usage(later)
         if self.cost_usd is None and self.error_type is None and not self.usage_known:
             self.cost_usd, self.cost_explicit = later.cost_usd, later.cost_explicit
+            self.cost_source = later.cost_source
         # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
         if later.error_type is not None or not later.from_span:
             self.error_type, self.error_count = later.error_type, later.error_count
         if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
             self.finish_reason = later.finish_reason
         if self.error_type is not None:
-            self.cost_usd, self.cost_explicit = explicit_cost, explicit_cost is not None
+            self.cost_usd, self.cost_explicit = reported_cost, reported_cost is not None
+            self.cost_source = "reported" if reported_cost is not None else None
             self.credits, self.credits_explicit = explicit_credits, explicit_credits is not None
             self.server_tool_cost_usd = None
+        elif self.cost_source != "reported" and reported_cost is not None:
+            self.cost_usd, self.cost_explicit, self.cost_source = reported_cost, True, "reported"
+            self.server_tool_cost_usd = None
+            if not self.credits_explicit:
+                self.credits, self.credits_explicit = (
+                    (later.credits, True)
+                    if later.credits_explicit
+                    else (reported_credits, reported_credits_explicit)
+                )
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
@@ -1618,13 +1633,15 @@ class _Call:
         tokens = [t for t in (self.answer_first_token_ns, later.answer_first_token_ns) if t is not None]
         self.answer_first_token_ns = min(tokens, default=None)
 
-    def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+    def _take_usage(self, other: _Call) -> None:
         self.cost_explicit = other.cost_explicit
+        self.cost_source = other.cost_source
         self.raw_model = other.raw_model or other.model
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
         self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
-        self.cache_write_tokens, self.cost_usd, self.usage_known = other.cache_write_tokens, cost_usd, True
+        self.cache_write_tokens = other.cache_write_tokens
+        self.cost_usd, self.usage_known = other.cost_usd, True
         self.cache_write_1h_tokens = other.cache_write_1h_tokens
         self.service_tier = other.service_tier or self.service_tier
         self.server_tool_call_count = other.server_tool_call_count
@@ -1682,7 +1699,9 @@ def _fold_call(into: _Call, call: _Call) -> None:
     )
     if fold.unpriced_ok:
         into.cost_usd = None
+        into.cost_source = None
     elif into.cost_usd is not None or call.cost_usd is not None:
+        into.cost_source = _least_certain_source((into, call))
         into.cost_usd = (into.cost_usd or 0.0) + (call.cost_usd or 0.0)
     if fold.uncredited_ok:
         into.credits = None
@@ -1778,6 +1797,7 @@ _PENDING_CALL_FIELDS = (
     ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
     ("cost_usd", "cost_usd", "pf"),
     ("cost_explicit", "cost_explicit", "b"),
+    ("cost_source", "cost_source", "s"),
     ("finish_reason", "finish_reason", "s"),
     ("error_type", "error_type", "s"),
     ("response_id", "response_id", "s"),
@@ -1905,6 +1925,7 @@ _RESERVED_PROPERTIES = frozenset(
         "total_cached_input_tokens",
         "total_cache_write_tokens",
         "total_cost_usd",
+        "total_cost_source",
         "finish_reason",
         "error_type",
         "intent",
@@ -3351,7 +3372,7 @@ class Interaction:
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
             cache_write_1h_tokens: One-hour cache-write tokens (part of ``cache_write_tokens``), priced
                 at ``cache_write_1h_per_mtok``.
-            cost_usd: Cost reported by the framework. Wins over registered prices. A failed call
+            cost_usd: Cost reported by the framework. Wins over estimated costs. A failed call
                 without one stays unpriced.
             call_count: Number of calls this record stands for.
             error_count: Failed calls this aggregate represents. Defaults to ``call_count`` when
@@ -3376,7 +3397,7 @@ class Interaction:
                 under the same rule.
             integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
             service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
-                normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
+                normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Estimated costs
                 apply its multiplier.
             credits: App credits for this call; overrides the configured credit hook.
             call_purpose: App-set purpose; included in the usage grouping.
@@ -3555,6 +3576,7 @@ class Interaction:
                     cache_write_tokens=current.cache_write_tokens,
                     service_tier=current.service_tier,
                     cost_usd=current.cost_usd,
+                    cost_source=current.cost_source,
                     call_count=current.call_count,
                     agent_name=current.agent_name,
                     call_purpose=current.call_purpose,
@@ -3736,7 +3758,6 @@ class Interaction:
                             break
                     if duplicate is None:
                         return False
-            # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
                 isinstance(cost_usd, int | float)
                 and not isinstance(cost_usd, bool)
@@ -3764,6 +3785,7 @@ class Interaction:
                 _count(call_count if error_count is None and error_type else error_count or 0), call_count
             )
             cost_explicit = cost_usd is not None
+            cost_source: CostSource | None = "reported" if cost_explicit else None
             # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
             # (a warehouse types a column from its first value, and 0 makes it integer).
             if cost_usd is None and error_type is None and usage_known:
@@ -3779,7 +3801,7 @@ class Interaction:
                     server_tool_calls=server_tools,
                 )
                 if priced is not None:
-                    cost_usd, server_tool_cost = priced
+                    cost_usd, server_tool_cost, cost_source = priced
             details = _call_details.get() or {}
             call_purpose = _text_or_none(call_purpose) or _text_or_none(details.get("call_purpose"))
             fallback_used = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
@@ -3801,6 +3823,7 @@ class Interaction:
                 cache_write_tokens=cache_write_tokens,
                 cost_usd=cost_usd,
                 cost_explicit=cost_explicit,
+                cost_source=cost_source,
                 finish_reason=finish_reason,
                 error_type=error_type,
                 response_id=response_id,
@@ -3873,17 +3896,19 @@ class Interaction:
             )
             explicit_source = duplicate is not None and duplicate.credits_explicit and not replaces_twin
             credits_hook = _config.credits
+            priced_basis: CreditCall | None = None
             if (
                 credits is None
                 and credits_hook
                 and error_type is None
-                and (usage_known or credit_source is not call)
+                and (usage_known or (duplicate is not None and duplicate.usage_known))
                 and not explicit_source
                 and not (duplicate is not None and duplicate.pricing_active)
             ):
 
                 def price(source: _Call) -> float | None:
                     """Retry a changed pricing version, taking each snapshot under the lock."""
+                    nonlocal priced_basis
                     for _attempt in range(3):
                         version = duplicate.pricing_revision if duplicate is not None else None
                         current = source
@@ -3903,6 +3928,7 @@ class Interaction:
                             cache_write_tokens=current.cache_write_tokens,
                             service_tier=current.service_tier,
                             cost_usd=current.cost_usd,
+                            cost_source=current.cost_source,
                             call_count=current.call_count,
                             agent_name=current.agent_name,
                             call_purpose=current.call_purpose,
@@ -3927,6 +3953,7 @@ class Interaction:
                             if duplicate is not None:
                                 duplicate.pricing_active = False
                         if duplicate is None or version == duplicate.pricing_revision:
+                            priced_basis = basis
                             return priced
                     notices.append(RuntimeError("pricing basis changed during three credits attempts"))
                     return None
@@ -3975,8 +4002,6 @@ class Interaction:
                                     self._restamp_call(seen)
                         return False
             call.credits = credits
-            if credit_source is not call and not explicit_source:
-                credit_source.credits = credits
             # A reentrant credits hook may have added the counterpart while the lock was released.
             if duplicate is None:
                 twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
@@ -3987,6 +4012,14 @@ class Interaction:
                 self._call_seq += max(0, reported_call_count - duplicate.call_count)
                 named = not duplicate.agent_name
                 duplicate.merge_twin(call)
+                if (
+                    priced_basis is not None
+                    and duplicate.error_type is None
+                    and not duplicate.credits_explicit
+                    and (duplicate.cost_usd, duplicate.cost_source)
+                    == (priced_basis.cost_usd, priced_basis.cost_source)
+                ):
+                    duplicate.credits = credits
                 if named and duplicate.agent_name:
                     self._restamp_call(duplicate)
                 # Merging does not advance the sequence that invalidates a generic app hint.
@@ -4349,6 +4382,7 @@ class Interaction:
             "server_tool_call_count": call.server_tool_call_count or None,
             "server_tool_cost_usd": call.server_tool_cost_usd,
             "cost_usd": call.cost_usd,
+            "cost_source": (call.cost_source or "registered") if call.cost_usd is not None else None,
             "credits": call.credits,
             "call_purpose": call.call_purpose,
             "fallback_used": call.fallback_used,
@@ -5482,10 +5516,10 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
-            if "cost_explicit" not in p:
-                restored["cost_explicit"] = (
-                    restored["cost_usd"] is not None and restored["error_type"] is not None
-                )
+            if restored["cost_usd"] is None:
+                restored["cost_source"] = None
+            elif restored["cost_source"] not in ("reported", "registered", "default"):
+                restored["cost_source"] = "reported" if restored["cost_explicit"] else "registered"
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
@@ -5512,6 +5546,7 @@ class Interaction:
                     )
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
+                call.cost_source = None
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
             if p.get("uncredited") is True:  # legacy Go partial-credits flag
@@ -6153,6 +6188,7 @@ class Interaction:
         total_cost = _priced_total(calls)
         if total_cost is not None:
             props["total_cost_usd"] = total_cost
+            props["total_cost_source"] = _least_certain_source(calls)
         if last_ok is not None and last_ok[0].finish_reason:
             props["finish_reason"] = last_ok[0].finish_reason
         if status not in ("success", "blocked") and error_type:
@@ -6193,6 +6229,18 @@ def _priced_total(calls: list[_Call]) -> float | None:
     if not priced or any(c.error_type is None and c.cost_usd is None for c in calls):
         return None
     return round_cost(sum(priced))
+
+
+def _least_certain_source(calls: Iterable[_Call]) -> CostSource:
+    source: CostSource = "reported"
+    for call in calls:
+        if call.cost_usd is None:
+            continue
+        if call.cost_source == "default":
+            return "default"
+        if call.cost_source != "reported":
+            source = "registered"
+    return source
 
 
 def _credited_total(calls: list[_Call]) -> float | None:
@@ -6261,6 +6309,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
         cost = _priced_total(members[group])
         if cost is not None:
             entry["cost_usd"] = cost
+            entry["cost_source"] = _least_certain_source(members[group])
         # Fees only when every call that used server tools had them priced.
         used = [c for c in members[group] if c.server_tool_call_count]
         if used and all(c.server_tool_cost_usd is not None for c in used):
@@ -7569,6 +7618,7 @@ def track_classification(
         if classifier_cost_usd is not None:
             if _non_negative_number(classifier_cost_usd):
                 props["classifier_cost_usd"] = classifier_cost_usd
+                props["classifier_cost_source"] = "reported"
             else:
                 _classify.warn_once(
                     "track_classification.cost",

@@ -4,7 +4,7 @@ version = "0.19.4"
 description = "Automatic RudderStack AI events and MCP server events (spec v0.4) for OpenAI, the OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain and the Claude Agent SDK."
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE.md"]
+license-files = ["LICENSE.md", "THIRD-PARTY-NOTICES"]
 authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 requires-python = ">=3.12"

@@ -1,6 +1,6 @@
 # LiteLLM quickstart
 
-Instruments the LiteLLM SDK with `instrument_litellm()` and makes one `litellm.completion` call with `fallbacks=`: the first model fails, the fallback answers. The answer is one call, from the model that served it, with `requested_model` naming the one asked for. Cost is LiteLLM's `response_cost` when it prices the model, else a registered price, else omitted.
+Instruments the LiteLLM SDK with `instrument_litellm()` and makes one `litellm.completion` call with `fallbacks=`: the first model fails, the fallback answers. The answer is one call, from the model that served it, with `requested_model` naming the one asked for. Cost is LiteLLM's `response_cost` when available, then any matching registered or default price.
 
 ## Run
 

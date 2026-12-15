@@ -3928,6 +3928,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000584,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3940,7 +3941,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               },
               {
                 "provider": "openai",
@@ -3952,7 +3954,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4070,6 +4073,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00017,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -4082,7 +4086,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00017
+                "cost_usd": 0.00017,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4200,6 +4205,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00017,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -4212,7 +4218,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00017
+                "cost_usd": 0.00017,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4335,6 +4342,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -4347,7 +4355,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4638,7 +4647,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               },
               {
                 "provider": "openai",
@@ -4783,6 +4793,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0000292,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
@@ -4838,6 +4849,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -4851,7 +4863,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -4965,6 +4978,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -4977,7 +4991,867 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0
+                "cost_usd": 0,
+                "cost_source": "registered"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "default_price_prices_call",
+      "description": "A default price prices a call with no registered price: cost_source and total_cost_source are default.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_default_price",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.0028,
+            "cost_source": "default",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.0028,
+            "total_cost_source": "default",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0028,
+                "cost_source": "default"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "default_price_registered_wins",
+      "description": "A registered price beats a default one for the same call, though the default name is the longer match.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model-2025-01-01",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model-2025-01-01",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "fixture-model",
+          "input_per_mtok": 5,
+          "output_per_mtok": 20
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_default_price_registered_wins",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model-2025-01-01",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_registered_wins",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_registered_wins",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model-2025-01-01",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.007,
+            "cost_source": "registered",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_registered_wins",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model-2025-01-01",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.007,
+            "total_cost_source": "registered",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model-2025-01-01",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.007,
+                "cost_source": "registered"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "default_price_reported_cost_wins",
+      "description": "A cost the provider reported beats a default price for the same model.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "cost": 0.00042
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_default_price_reported",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_reported",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_reported",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00042,
+            "cost_source": "reported",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_reported",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00042,
+            "total_cost_source": "reported",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00042,
+                "cost_source": "reported"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "default_price_provider_scoped",
+      "description": "A default price for provider openai does not price the same model name from provider groq: no cost, no source.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_default_price_scoped",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "provider": "groq",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_scoped",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_scoped",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "groq",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_scoped",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "groq",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "groq",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "default_price_mixed_sources",
+      "description": "One call with a reported cost and one priced from the default table: each breakdown entry has its own cost_source, and the total takes the least certain one (default).",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model-b",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model-a",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "cost": 0.00042
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "chatcmpl-2",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model-b",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_default_price_mixed",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model-a",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model-b",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_mixed",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_mixed",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model-a",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00042,
+            "cost_source": "reported",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_mixed",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model-b",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.0028,
+            "cost_source": "default",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-2",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_default_price_mixed",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model-b",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 2000,
+            "total_output_tokens": 200,
+            "total_tokens": 2200,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00322,
+            "total_cost_source": "default",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model-a",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00042,
+                "cost_source": "reported"
+              },
+              {
+                "provider": "openai",
+                "model": "fixture-model-b",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0028,
+                "cost_source": "default"
               }
             ]
           },
@@ -9016,6 +9890,7 @@
             "total_cached_input_tokens": 100,
             "total_cache_write_tokens": 50,
             "total_cost_usd": 0.0001525,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -9028,7 +9903,8 @@
                 "cached_input_tokens": 100,
                 "cache_write_tokens": 50,
                 "error_count": 0,
-                "cost_usd": 0.0001525
+                "cost_usd": 0.0001525,
+                "cost_source": "registered"
               }
             ]
           },
@@ -9143,6 +10019,7 @@
             "total_cached_input_tokens": 30,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000262,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -9155,7 +10032,8 @@
                 "cached_input_tokens": 30,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000262
+                "cost_usd": 0.0000262,
+                "cost_source": "registered"
               }
             ]
           },
@@ -15820,6 +16698,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.000049,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -15832,7 +16711,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000049
+                "cost_usd": 0.000049,
+                "cost_source": "registered"
               }
             ]
           },
@@ -16637,6 +17517,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -16650,7 +17531,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -16695,6 +17577,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -16707,7 +17590,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -16836,6 +17720,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -16848,7 +17733,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -16963,6 +17849,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -16975,7 +17862,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -17167,6 +18055,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0302,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -17179,7 +18068,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0002
+                "cost_usd": 0.0002,
+                "cost_source": "reported"
               },
               {
                 "provider": "anthropic",
@@ -17191,7 +18081,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.03
+                "cost_usd": 0.03,
+                "cost_source": "reported"
               }
             ]
           },
@@ -17382,6 +18273,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0302,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -17394,7 +18286,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0002
+                "cost_usd": 0.0002,
+                "cost_source": "reported"
               },
               {
                 "provider": "anthropic",
@@ -17406,7 +18299,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.03
+                "cost_usd": 0.03,
+                "cost_source": "reported"
               }
             ]
           },
@@ -17648,6 +18542,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.013666,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -17661,7 +18556,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.005122
+                "cost_usd": 0.005122,
+                "cost_source": "reported"
               },
               {
                 "provider": "anthropic",
@@ -17673,7 +18569,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.008544
+                "cost_usd": 0.008544,
+                "cost_source": "reported"
               }
             ]
           },
@@ -17875,6 +18772,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -17887,7 +18785,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -17932,6 +18831,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -17944,7 +18844,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -18152,6 +19053,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.03,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -18164,7 +19066,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.03
+                "cost_usd": 0.03,
+                "cost_source": "reported"
               }
             ]
           },
@@ -18464,6 +19367,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.02,
+            "cost_source": "reported",
             "finish_reason": "end_turn"
           },
           "context": {
@@ -18493,6 +19397,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -18505,7 +19410,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -18659,6 +19565,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.015,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -18671,7 +19578,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.015
+                "cost_usd": 0.015,
+                "cost_source": "reported"
               }
             ]
           },
@@ -18825,6 +19733,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.004,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -18837,7 +19746,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.004
+                "cost_usd": 0.004,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19034,6 +19944,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19046,7 +19957,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19077,6 +19989,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19089,7 +20002,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19400,6 +20314,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19412,7 +20327,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19457,6 +20373,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19469,7 +20386,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19639,6 +20557,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19651,7 +20570,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -19911,6 +20831,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19923,7 +20844,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ],
             "response_text": "First answer."
@@ -19970,6 +20892,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -19982,7 +20905,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ],
             "response_text": "Second answer."
@@ -20130,6 +21054,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -20142,7 +21067,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ]
           },
@@ -20435,6 +21361,7 @@
             "total_cached_input_tokens": 1000,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.000135,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -20447,7 +21374,8 @@
                 "cached_input_tokens": 1000,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000135
+                "cost_usd": 0.000135,
+                "cost_source": "registered"
               }
             ]
           },
@@ -20904,6 +21832,7 @@
             "cache_write_tokens": 300,
             "cache_write_1h_tokens": 200,
             "cost_usd": 0.001815,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "msg_1",
             "finish_reason": "end_turn"
@@ -20935,6 +21864,7 @@
             "total_cached_input_tokens": 100,
             "total_cache_write_tokens": 300,
             "total_cost_usd": 0.001815,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -20948,7 +21878,8 @@
                 "cache_write_tokens": 300,
                 "cache_write_1h_tokens": 200,
                 "error_count": 0,
-                "cost_usd": 0.001815
+                "cost_usd": 0.001815,
+                "cost_source": "registered"
               }
             ]
           },
@@ -22197,6 +23128,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0001825,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
@@ -22250,7 +23182,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0001825
+                "cost_usd": 0.0001825,
+                "cost_source": "registered"
               }
             ]
           },
@@ -22401,6 +23334,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 8e-8,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
@@ -22427,6 +23361,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.00000158,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
@@ -22458,6 +23393,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00000166,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -22470,7 +23406,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00000166
+                "cost_usd": 0.00000166,
+                "cost_source": "registered"
               }
             ]
           },
@@ -23247,6 +24184,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0008,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "gcp.gemini",
@@ -23258,7 +24196,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0008
+                "cost_usd": 0.0008,
+                "cost_source": "registered"
               }
             ]
           },
@@ -24781,6 +25720,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "length",
             "error_type": "length",
             "usage_breakdown": [
@@ -24794,7 +25734,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -24928,6 +25869,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "refusal",
             "usage_breakdown": [
               {
@@ -24940,7 +25882,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -25054,6 +25997,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "content_filter",
             "error_type": "content_filter",
             "usage_breakdown": [
@@ -25067,7 +26011,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -25352,6 +26297,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000292,
+            "total_cost_source": "registered",
             "finish_reason": "length",
             "error_type": "length",
             "usage_breakdown": [
@@ -25366,7 +26312,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 0.0000292,
+                "cost_source": "registered"
               }
             ]
           },
@@ -26141,6 +27088,7 @@
             "total_cached_input_tokens": 3500,
             "total_cache_write_tokens": 750,
             "total_cost_usd": 0.0084,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -26154,7 +27102,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 400,
                 "error_count": 0,
-                "cost_usd": 0.0024
+                "cost_usd": 0.0024,
+                "cost_source": "reported"
               },
               {
                 "agent_name": "adder-haiku",
@@ -26167,7 +27116,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00216612
+                "cost_usd": 0.00216612,
+                "cost_source": "reported"
               },
               {
                 "provider": "anthropic",
@@ -26179,7 +27129,8 @@
                 "cached_input_tokens": 3500,
                 "cache_write_tokens": 350,
                 "error_count": 0,
-                "cost_usd": 0.00383388
+                "cost_usd": 0.00383388,
+                "cost_source": "reported"
               }
             ],
             "tool_breakdown": [
@@ -27027,6 +27978,7 @@
             "cached_input_tokens": 8,
             "cache_write_tokens": 0,
             "cost_usd": 0.00003534,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "google-plain",
             "finish_reason": "stop"
@@ -27059,6 +28011,7 @@
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00003534,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -27072,7 +28025,8 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 0.00003534,
+                "cost_source": "registered"
               }
             ]
           },
@@ -27185,6 +28139,7 @@
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00003534,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -27198,7 +28153,8 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 0.00003534,
+                "cost_source": "registered"
               }
             ]
           },
@@ -27990,6 +28946,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0000354,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -28003,7 +28960,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000354
+                "cost_usd": 0.0000354,
+                "cost_source": "registered"
               }
             ]
           },
@@ -28114,6 +29072,7 @@
             "total_cached_input_tokens": 12,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00002076,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -28126,7 +29085,8 @@
                 "cached_input_tokens": 12,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00002076
+                "cost_usd": 0.00002076,
+                "cost_source": "registered"
               }
             ]
           },
@@ -31049,6 +32009,7 @@
             "cached_input_tokens": 10,
             "cache_write_tokens": 5,
             "cost_usd": 0.00023175,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "req-bedrock-tool-use",
             "finish_reason": "tool_calls"
@@ -31080,6 +32041,7 @@
             "total_cached_input_tokens": 10,
             "total_cache_write_tokens": 5,
             "total_cost_usd": 0.00023175,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -31092,7 +32054,8 @@
                 "cached_input_tokens": 10,
                 "cache_write_tokens": 5,
                 "error_count": 0,
-                "cost_usd": 0.00023175
+                "cost_usd": 0.00023175,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -31330,6 +32293,7 @@
             "total_cached_input_tokens": 20,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.000546,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -31342,7 +32306,8 @@
                 "cached_input_tokens": 20,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000546
+                "cost_usd": 0.000546,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -31550,6 +32515,7 @@
             "cached_input_tokens": 10,
             "cache_write_tokens": 5,
             "cost_usd": 0.00023175,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "req-stream-tools",
@@ -31603,6 +32569,7 @@
             "total_cached_input_tokens": 10,
             "total_cache_write_tokens": 5,
             "total_cost_usd": 0.00023175,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -31615,7 +32582,8 @@
                 "cached_input_tokens": 10,
                 "cache_write_tokens": 5,
                 "error_count": 0,
-                "cost_usd": 0.00023175
+                "cost_usd": 0.00023175,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -32330,6 +33298,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.00021,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "req-retry-converse",
             "finish_reason": "stop"
@@ -32362,6 +33331,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00021,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -32374,7 +33344,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1,
-                "cost_usd": 0.00021
+                "cost_usd": 0.00021,
+                "cost_source": "registered"
               }
             ]
           },
@@ -32794,6 +33765,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0003,
+            "total_cost_source": "registered",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -32806,7 +33778,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00012
+                "cost_usd": 0.00012,
+                "cost_source": "registered"
               },
               {
                 "provider": "gcp.vertex_ai",
@@ -32818,7 +33791,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00018
+                "cost_usd": 0.00018,
+                "cost_source": "registered"
               }
             ]
           },
@@ -32969,6 +33943,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.03612,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "aws.bedrock",
@@ -32980,7 +33955,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.027
+                "cost_usd": 0.027,
+                "cost_source": "registered"
               },
               {
                 "provider": "aws.bedrock",
@@ -32992,7 +33968,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00112
+                "cost_usd": 0.00112,
+                "cost_source": "registered"
               },
               {
                 "provider": "gcp.vertex_ai",
@@ -33004,7 +33981,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0045
+                "cost_usd": 0.0045,
+                "cost_source": "registered"
               },
               {
                 "provider": "azure.ai.openai",
@@ -33016,7 +33994,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0035
+                "cost_usd": 0.0035,
+                "cost_source": "registered"
               }
             ]
           },
@@ -33258,6 +34237,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.00042,
+            "cost_source": "reported",
             "latency_ms": "<number>",
             "response_id": "gen-1",
             "finish_reason": "stop"
@@ -33289,6 +34269,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00042,
+            "total_cost_source": "reported",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -33302,7 +34283,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00042
+                "cost_usd": 0.00042,
+                "cost_source": "reported"
               }
             ]
           },
@@ -33473,6 +34455,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.000123,
+            "cost_source": "reported",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "gen-2",
@@ -33506,6 +34489,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.000123,
+            "total_cost_source": "reported",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -33518,7 +34502,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000123
+                "cost_usd": 0.000123,
+                "cost_source": "reported"
               }
             ]
           },
@@ -33709,6 +34694,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.15,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "gen-3",
             "finish_reason": "stop"
@@ -33735,6 +34721,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.15,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-4",
             "finish_reason": "stop"
@@ -33761,6 +34748,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.15,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-5",
             "finish_reason": "stop"
@@ -33792,6 +34780,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.45,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -33804,7 +34793,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.45
+                "cost_usd": 0.45,
+                "cost_source": "registered"
               }
             ]
           },
@@ -33918,6 +34908,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.000015,
+            "cost_source": "reported",
             "latency_ms": "<number>",
             "response_id": "chatcmpl-6",
             "finish_reason": "stop"
@@ -33949,6 +34940,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.000015,
+            "total_cost_source": "reported",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -33962,7 +34954,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000015
+                "cost_usd": 0.000015,
+                "cost_source": "reported"
               }
             ]
           },
@@ -34102,6 +35095,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0002,
+            "cost_source": "reported",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "chatcmpl-7",
@@ -34135,6 +35129,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0002,
+            "total_cost_source": "reported",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -34148,7 +35143,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0002
+                "cost_usd": 0.0002,
+                "cost_source": "reported"
               }
             ]
           },
@@ -34301,6 +35297,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 4.5,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "gen-8",
             "finish_reason": "stop"
@@ -34368,7 +35365,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 4.5
+                "cost_usd": 4.5,
+                "cost_source": "registered"
               },
               {
                 "provider": "openai",
@@ -36173,6 +37171,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "finish_reason": "max_tokens",
             "error_type": "length",
             "usage_breakdown": [
@@ -36186,7 +37185,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -36816,7 +37816,8 @@
             "service_tier": "standard",
             "server_tool_call_count": 2,
             "server_tool_cost_usd": 0.02,
-            "cost_usd": 0.020455
+            "cost_usd": 0.020455,
+            "cost_source": "registered"
           },
           "context": {
             "wrapperLibrary": {
@@ -36840,7 +37841,8 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "service_tier": "fast",
-            "cost_usd": 0.0008
+            "cost_usd": 0.0008,
+            "cost_source": "registered"
           },
           "context": {
             "wrapperLibrary": {
@@ -36864,7 +37866,8 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "service_tier": "flex",
-            "cost_usd": 0.0042
+            "cost_usd": 0.0042,
+            "cost_source": "registered"
           },
           "context": {
             "wrapperLibrary": {
@@ -36889,7 +37892,8 @@
             "cache_write_tokens": 0,
             "service_tier": "standard",
             "server_tool_call_count": 2,
-            "cost_usd": 0.0004
+            "cost_usd": 0.0004,
+            "cost_source": "registered"
           },
           "context": {
             "wrapperLibrary": {
@@ -36918,6 +37922,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 50,
             "total_cost_usd": 0.025855,
+            "total_cost_source": "registered",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -36932,7 +37937,8 @@
                 "service_tier": "standard",
                 "server_tool_call_count": 4,
                 "error_count": 0,
-                "cost_usd": 0.020855
+                "cost_usd": 0.020855,
+                "cost_source": "registered"
               },
               {
                 "provider": "openai",
@@ -36945,7 +37951,8 @@
                 "cache_write_tokens": 0,
                 "service_tier": "fast",
                 "error_count": 0,
-                "cost_usd": 0.0008
+                "cost_usd": 0.0008,
+                "cost_source": "registered"
               },
               {
                 "provider": "openai",
@@ -36958,7 +37965,8 @@
                 "cache_write_tokens": 0,
                 "service_tier": "flex",
                 "error_count": 0,
-                "cost_usd": 0.0042
+                "cost_usd": 0.0042,
+                "cost_source": "registered"
               }
             ]
           },
@@ -37177,6 +38185,7 @@
             "server_tool_call_count": 2,
             "server_tool_cost_usd": 0.02,
             "cost_usd": 0.02021,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "msg_tier_1",
             "finish_reason": "end_turn"
@@ -37204,6 +38213,7 @@
             "cache_write_tokens": 0,
             "service_tier": "other",
             "cost_usd": 0.00021,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "msg_tier_2",
             "finish_reason": "end_turn"
@@ -37261,7 +38271,8 @@
                 "server_tool_call_count": 2,
                 "server_tool_cost_usd": 0.02,
                 "error_count": 0,
-                "cost_usd": 0.02021
+                "cost_usd": 0.02021,
+                "cost_source": "registered"
               },
               {
                 "provider": "anthropic",
@@ -37274,7 +38285,8 @@
                 "cache_write_tokens": 0,
                 "service_tier": "other",
                 "error_count": 0,
-                "cost_usd": 0.00021
+                "cost_usd": 0.00021,
+                "cost_source": "registered"
               }
             ]
           },
@@ -38314,6 +39326,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0012,
+            "cost_source": "registered",
             "credits": 2.5
           },
           "context": {
@@ -38338,6 +39351,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0012,
+            "cost_source": "registered",
             "credits": 4
           },
           "context": {
@@ -38390,6 +39404,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.0024,
+            "total_cost_source": "registered",
             "total_credits": 6.5,
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -38404,6 +39419,7 @@
                 "cache_write_tokens": 0,
                 "error_count": 1,
                 "cost_usd": 0.0024,
+                "cost_source": "registered",
                 "credits": 6.5
               }
             ]
@@ -38445,6 +39461,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.0012,
+            "cost_source": "registered",
             "credits": 2.5
           },
           "context": {
@@ -38507,6 +39524,7 @@
                 "cache_write_tokens": 0,
                 "error_count": 0,
                 "cost_usd": 0.0012,
+                "cost_source": "registered",
                 "credits": 2.5
               },
               {
@@ -43392,6 +44410,7 @@
             "cached_input_tokens": 8,
             "cache_write_tokens": 0,
             "cost_usd": 0.00003534,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "google-plain",
             "finish_reason": "stop"
@@ -43424,6 +44443,7 @@
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00003534,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -43437,7 +44457,8 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 0.00003534,
+                "cost_source": "registered"
               }
             ]
           },
@@ -44838,6 +45859,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -44849,7 +45871,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -44904,6 +45927,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -44915,7 +45939,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ],
             "pause_count": 2,
@@ -45041,6 +46066,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45052,7 +46078,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -45107,6 +46134,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45118,7 +46146,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ],
             "pause_count": 2,
@@ -45204,6 +46233,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45215,7 +46245,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -45383,6 +46414,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45394,7 +46426,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -45470,6 +46503,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45481,7 +46515,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -45560,6 +46595,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.01,
+            "total_cost_source": "reported",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -45571,7 +46607,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.01
+                "cost_usd": 0.01,
+                "cost_source": "reported"
               }
             ]
           },
@@ -48019,6 +49056,7 @@
             "cached_input_tokens": 8,
             "cache_write_tokens": 0,
             "cost_usd": 0.00003534,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "google-plain",
             "finish_reason": "stop",
@@ -48064,6 +49102,7 @@
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.00003534,
+            "total_cost_source": "registered",
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -48077,7 +49116,8 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 0.00003534,
+                "cost_source": "registered"
               }
             ]
           },
@@ -48399,6 +49439,7 @@
             "cached_input_tokens": 10,
             "cache_write_tokens": 5,
             "cost_usd": 0.00023175,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "response_id": "req-bedrock-tool-use",
             "finish_reason": "tool_calls",
@@ -48452,6 +49493,7 @@
             "total_cached_input_tokens": 10,
             "total_cache_write_tokens": 5,
             "total_cost_usd": 0.00023175,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -48464,7 +49506,8 @@
                 "cached_input_tokens": 10,
                 "cache_write_tokens": 5,
                 "error_count": 0,
-                "cost_usd": 0.00023175
+                "cost_usd": 0.00023175,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -48671,6 +49714,7 @@
             "cached_input_tokens": 10,
             "cache_write_tokens": 5,
             "cost_usd": 0.00023175,
+            "cost_source": "registered",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
             "response_id": "req-stream-tools",
@@ -48746,6 +49790,7 @@
             "total_cached_input_tokens": 10,
             "total_cache_write_tokens": 5,
             "total_cost_usd": 0.00023175,
+            "total_cost_source": "registered",
             "finish_reason": "tool_calls",
             "usage_breakdown": [
               {
@@ -48758,7 +49803,8 @@
                 "cached_input_tokens": 10,
                 "cache_write_tokens": 5,
                 "error_count": 0,
-                "cost_usd": 0.00023175
+                "cost_usd": 0.00023175,
+                "cost_source": "registered"
               }
             ],
             "tool_breakdown": [
@@ -49928,6 +50974,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.02,
+            "cost_source": "reported",
             "finish_reason": "end_turn",
             "call_index": 1,
             "input_messages": [
@@ -49971,6 +51018,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -49984,7 +51032,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ],
             "response_text": "Five days."
@@ -50025,6 +51074,7 @@
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "cost_usd": 0.02,
+            "cost_source": "reported",
             "finish_reason": "end_turn",
             "call_index": 1,
             "input_messages": [
@@ -50067,6 +51117,7 @@
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "total_cost_usd": 0.02,
+            "total_cost_source": "reported",
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
@@ -50079,7 +51130,8 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.02
+                "cost_usd": 0.02,
+                "cost_source": "reported"
               }
             ],
             "response_text": "Five days."

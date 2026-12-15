@@ -23,7 +23,7 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 configure(analytics=rudder_analytics)
 
-# No prices ship with the package: use your own (USD per million tokens). A name also prices its dated
+# Override the bundled list prices (USD per million tokens). A name also prices its dated
 # versions (gpt-4.1-mini prices gpt-4.1-mini-2025-04-14), never a longer model name.
 register_prices(
     {

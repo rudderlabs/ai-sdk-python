@@ -32,6 +32,7 @@ spec:
         - property: '#property:server_tool_cost_usd'
         - property: '#property:error_count'
         - property: '#property:cost_usd'
+        - property: '#property:cost_source'
         - property: '#property:credits'
     - id: tool_entry
       name: ToolEntry

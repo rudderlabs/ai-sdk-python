@@ -43,8 +43,8 @@ configure(analytics=rudder_analytics, capture_content=True, tool_breakdown=True)
 CLAUDE_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-# No prices ship with rudderstack-ai. Register yours (USD per 1M tokens) to get cost_usd per usage row
-# and total_cost_usd. LangChain reports Gemini API calls as provider ``gcp.gemini``.
+# Override default list prices (USD per 1M tokens).
+# LangChain reports Gemini API calls as provider ``gcp.gemini``.
 register_price(
     CLAUDE_MODEL,
     input_per_mtok=1,

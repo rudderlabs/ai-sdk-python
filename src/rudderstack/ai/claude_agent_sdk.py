@@ -25,7 +25,7 @@ every later result of a streaming-input ``query()``. Each event still carries it
 * Across processes, keep :func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and
   pass it as the next turn's ``usage_baseline``.
 * Without any of these, a resumed turn takes its tokens
-  from the turn itself and prices them with the registered prices (no cost when none is registered).
+  from the turn itself and prices them with registered prices, then default list prices.
 
 A run aborted by the caller is reported as ``cancelled`` only with claude-agent-sdk versions whose
 ``ResultMessage`` has ``terminal_reason``; older versions report it as a success.
@@ -1075,7 +1075,7 @@ class _Recorder:
         return sum(_number(get(row, key)) for key in keys) - sent > allowance
 
     def record_unfinished(self, interaction: Interaction) -> None:
-        """Record unfinished-turn responses once by message ID, pricing known usage with registered prices.
+        """Record unfinished-turn responses once by message ID, estimating cost from known usage.
 
         Unknown usage stays unpriced.
         """
@@ -1263,7 +1263,7 @@ class _Recorder:
                 ),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
-                # SDK-reported cost wins over registered prices
+                # SDK-reported cost wins over estimates.
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 # counts are per usage key; a standalone main row's is under the ID it is reported as
                 call_count=self.calls.get(alias) or self.calls.get(model, 1),
@@ -1311,8 +1311,8 @@ class _Recorder:
         """A turn whose ``model_usage`` and cost include restored turns, with no baseline to subtract.
 
         Tokens come from this turn: the main agent's model takes ``result.usage`` (this turn's main loop,
-        with final output counts), other models their assistant messages. No cost: registered prices
-        apply. Models seen only in ``model_usage`` (no message this turn) were restored and are left out.
+        with final output counts), other models their assistant messages. Without reported cost,
+        registered or default prices apply. Models seen only in ``model_usage`` came from restored turns.
         """
         primary = self.main_model
         groups, main = self._message_groups(result)
@@ -1555,7 +1555,7 @@ def tracked_messages(
             from another process.
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
-            they are priced with registered prices.
+            they are priced with registered prices, then default list prices.
         on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
             fresh snapshot, or ``None`` when the run ends without a result, or its last result is
             cancelled or empty; an error result that reports usage is still a valid baseline.

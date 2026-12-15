@@ -8,9 +8,9 @@ Example:
 
 Frameworks using LiteLLM (CrewAI, DSPy, smolagents) record one call per public call, excluding
 inner ``fallbacks=`` attempts. Cost uses ``_hidden_params["response_cost"]`` (the provider's cost),
-then usage cost, then a registered price. Completion streams request ``stream_options.include_usage``
-only when the caller supplied no ``stream_options`` and hide the extra usage-only chunk.
-Stream cost uses ``usage.cost`` when present, otherwise a registered price.
+then usage cost, then registered or default prices. Completion streams hide the extra usage-only chunk and
+request ``stream_options.include_usage`` only when the caller supplied no ``stream_options``.
+Stream cost uses ``usage.cost`` when present, otherwise registered or default prices.
 Responses reuse the OpenAI Responses parser for usage, status, hosted and function
 tools, content and streamed events; inner completion bridges are excluded.
 """
