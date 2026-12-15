@@ -116,6 +116,7 @@ def reset() -> None:
         tool_breakdown=False,
         identity_from_cookies=True,
         default_prices=True,
+        prefer_registered_prices=False,
         redact=None,
         event_rules=None,
         classifier=None,

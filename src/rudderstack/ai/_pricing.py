@@ -398,7 +398,9 @@ def _best_price(
     return result
 
 
-def _lookup_price(provider: str | None, model: str | None) -> tuple[Price, PriceSource] | None:
+def _lookup_price(
+    provider: str | None, model: str | None, *, registered_only: bool = False
+) -> tuple[Price, PriceSource] | None:
     from ._core import _config
 
     if not model:
@@ -410,7 +412,7 @@ def _lookup_price(provider: str | None, model: str | None) -> tuple[Price, Price
         registered = _best_price(_PRICES, provider, models)
         if registered is not None:
             return registered, "registered"
-        if not _config.default_prices:
+        if registered_only or not _config.default_prices:
             return None
         bucket = _default_prices().get(_service(provider))
         default = _best_price(bucket, provider, models, default=True) if bucket else None
@@ -466,12 +468,13 @@ def price_call(
     *,
     service_tier: str | None = None,
     server_tool_calls: Mapping[str, int] | None = None,
+    registered_only: bool = False,
 ) -> tuple[float, float | None, PriceSource] | None:
     """``(cost, server-tool fees, source)`` of a call; ``None`` for an unpriced model.
 
     The fees are ``None`` when it made no server-tool call or one of a kind without a fee.
     """
-    found = _lookup_price(provider, model)
+    found = _lookup_price(provider, model, registered_only=registered_only)
     if found is None:
         return None
     price, source = found

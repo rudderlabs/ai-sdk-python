@@ -1263,7 +1263,7 @@ class _Recorder:
                 ),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
-                # SDK-reported cost wins over estimates.
+                # SDK-reported cost wins unless the registered-price override applies.
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 # counts are per usage key; a standalone main row's is under the ID it is reported as
                 call_count=self.calls.get(alias) or self.calls.get(model, 1),
