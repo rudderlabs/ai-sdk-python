@@ -731,7 +731,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                     stale_runs.append(run_id)
             for run_id in ended_runs + stale_runs:
                 retired = self._runs.get(run_id)
-                if retired is not None:
+                # A model start sets open_call without the lock, so check it again here.
+                if retired is not None and retired.open_call is None:
                     # Unlocked readers must find the run either here or in the finished cache.
                     self._remember_closed_locked(run_id, retired)
                     self._runs.pop(run_id, None)

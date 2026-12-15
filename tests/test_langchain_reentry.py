@@ -159,3 +159,26 @@ def test_callback_sweep_records_the_incoming_run_when_an_open_call_is_cancelled(
     assert old["properties"]["response_status"] == "cancelled"
     assert incoming["properties"]["response_status"] == "success"
     assert not handler._runs
+
+
+def test_sweep_keeps_a_run_whose_model_call_opens_after_it_was_checked(analytics, monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(integration, "_clock", lambda: now)
+    handler = RudderStackCallbackHandler()
+    root, child = uuid4(), uuid4()
+    handler.on_chain_start({}, {}, run_id=root, metadata={"user_id": "u"})
+    handler.on_chain_start({}, {}, run_id=child, parent_run_id=root)
+    remember = handler._remember_closed_locked
+
+    def model_call_opens(run_id, info=None):
+        # A model start on another thread sets open_call without the handler's lock.
+        if run_id == root:
+            handler._runs[child].open_call = integration._OpenModelCall(handler, child)
+        remember(run_id, info)
+
+    monkeypatch.setattr(handler, "_remember_closed_locked", model_call_opens)
+    now += integration.STALE_S + integration.SWEEP_EVERY_S
+    handler._sweep()
+
+    assert root not in handler._runs
+    assert child in handler._runs
