@@ -267,7 +267,7 @@ A high-level `MCPServer` (2.x) or `FastMCP` (1.x) tool that already has a `reque
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
-Known limit: a value `properties` returns from reported `args` or `result` is sent as its report-time copy. Changes made after the report, including keys the rule deletes, are not sent; build a new object to change what is sent.
+Known limit: a value `properties` returns from reported `args` or `result` may be sent as its report-time copy, so fields the rule deletes can still be sent. Build a fresh object with only the fields you intend to send.
 
 ## Feedback: submit_feedback
 
