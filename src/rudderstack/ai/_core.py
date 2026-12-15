@@ -259,6 +259,7 @@ class _Config:
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
     default_prices: bool = True
+    prefer_registered_prices: bool = False
     redact: Callable[[str], str] | bool = True
     tool_rules: dict[str, ToolRule] | None = None
     classifier: Classifier | None = None
@@ -333,6 +334,7 @@ def configure(
     analytics: AnalyticsClient | None = _UNSET,
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
     default_prices: bool | None = _UNSET,
+    prefer_registered_prices: bool | None = _UNSET,
     credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool | CaptureContent = _UNSET,
@@ -368,6 +370,8 @@ def configure(
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registry and used before defaults.
         default_prices: Use bundled list prices when no registered price matches. On by default;
             ``None`` restores the default.
+        prefer_registered_prices: Use a matching registered price over a reported cost when token
+            usage is known. Off by default; ``None`` restores the default.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
             are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
@@ -468,6 +472,10 @@ def configure(
         register_prices(prices)
     if default_prices is not _UNSET:
         _config.default_prices = True if default_prices is None else default_prices
+    if prefer_registered_prices is not _UNSET:
+        _config.prefer_registered_prices = (
+            False if prefer_registered_prices is None else prefer_registered_prices
+        )
     if deployments is not None:
         set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:
@@ -1542,12 +1550,14 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     cost_explicit: bool = False  # USD supplied by the report, not usage pricing
+    reported_cost: tuple[float, Literal["reported"]] | None = None
     cost_source: CostSource | None = None
     raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
     service_tier: str | None = None
     server_tool_call_count: int = 0
+    server_tool_calls: Mapping[str, int] | None = None
     server_tool_cost_usd: float | None = None  # fees of its server-tool calls, when priced; part of cost_usd
     # Wall-clock window, to match one call reported by both a wrapper and a span (tracing product_events).
     from_span: bool = False
@@ -1600,14 +1610,43 @@ class _Call:
             byok=self.byok,
         )
 
+    def _apply_estimated_cost(self, model: str | None, *, registered_only: bool = False) -> bool:
+        priced = price_call(
+            self.provider,
+            model,
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.cache_write_tokens,
+            self.cache_write_1h_tokens,
+            service_tier=self.service_tier,
+            server_tool_calls=self.server_tool_calls,
+            registered_only=registered_only,
+        )
+        if priced is None:
+            return False
+        self.cost_usd, self.server_tool_cost_usd, self.cost_source = priced
+        self.cost_explicit = False
+        return True
+
+    def _apply_reported_cost(self, model: str | None) -> None:
+        if (
+            self.reported_cost is not None
+            and _config.prefer_registered_prices
+            and self.usage_known
+            and self.input_tokens + self.output_tokens > 0
+            and self.error_type != "cancelled"
+            and self._apply_estimated_cost(model, registered_only=True)
+        ):
+            return
+        self.cost_usd, self.cost_source = self.reported_cost or (None, None)
+        self.cost_explicit = self.reported_cost is not None
+        self.server_tool_cost_usd = None
+
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
-        # Capture provider amounts before authoritative usage replaces estimated twin pricing.
         adapter = self if later.from_span else later
         span = later if later.from_span else self
-        reported = later if later.cost_source == "reported" else self
-        reported_cost = reported.cost_usd if reported.cost_source == "reported" else None
-        failed_cost = next((report.cost_usd for report in (adapter, span) if report.cost_explicit), None)
         self.pricing_revision += 1
         self.pricing_active = None
         self.pricing_twin = True
@@ -1621,31 +1660,39 @@ class _Call:
         takes_usage = later.usage_known and (
             (adapter is later and later.error_type is None) or not self.usage_known
         )
+        usage_owner, discarded = (later, self) if takes_usage else (self, later)
+        cost_owner = usage_owner
+        discarded_tier = discarded.service_tier
+        usage_model = usage_owner.raw_model or usage_owner.model or discarded.raw_model or discarded.model
         if takes_usage:
             self._take_usage(later)
         if self.cost_usd is None and self.error_type is None and not self.usage_known:
             self.cost_usd, self.cost_explicit = later.cost_usd, later.cost_explicit
             self.cost_source = later.cost_source
+            cost_owner = later
         # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
         if later.error_type is not None or not later.from_span:
             self.error_type, self.error_count = later.error_type, later.error_count
         if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
             self.finish_reason = later.finish_reason
         if self.error_type is not None:
-            self.cost_usd, self.cost_explicit = failed_cost, failed_cost is not None
-            self.cost_source = "reported" if failed_cost is not None else None
-            self.server_tool_cost_usd = None
             credit_owner = adapter
+            self.reported_cost = adapter.reported_cost or span.reported_cost
         else:
             credit_owner = later if takes_usage else self
-            if self.cost_source != "reported" and reported_cost is not None:
-                self.cost_usd, self.cost_explicit, self.cost_source = reported_cost, True, "reported"
-                self.server_tool_cost_usd = None
+            self.reported_cost = cost_owner.reported_cost or later.reported_cost or self.reported_cost
         other = self if credit_owner is later else later
         self.credits = next((c.credits for c in (credit_owner, other) if c.credits_explicit), None)
         self.credits_explicit = self.credits is not None
         self.model = self.model or later.model
-        self.service_tier = self.service_tier or later.service_tier
+        if _config.prefer_registered_prices:
+            self.raw_model = usage_model
+        if self.error_type is not None or (
+            self.reported_cost is not None
+            and (_config.prefer_registered_prices or self.cost_source != "reported")
+        ):
+            self._apply_reported_cost(self.raw_model or self.model)
+        self.service_tier = self.service_tier or discarded_tier
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
@@ -1672,8 +1719,9 @@ class _Call:
         self.cache_write_tokens = other.cache_write_tokens
         self.cost_usd, self.usage_known = other.cost_usd, True
         self.cache_write_1h_tokens = other.cache_write_1h_tokens
-        self.service_tier = other.service_tier or self.service_tier
+        self.service_tier = other.service_tier
         self.server_tool_call_count = other.server_tool_call_count
+        self.server_tool_calls = other.server_tool_calls
         self.server_tool_cost_usd = other.server_tool_cost_usd
 
     def twin_distance(self, later: _Call) -> int | None:
@@ -3402,8 +3450,8 @@ class Interaction:
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
             cache_write_1h_tokens: One-hour cache-write tokens (part of ``cache_write_tokens``), priced
                 at ``cache_write_1h_per_mtok``.
-            cost_usd: Cost reported by the framework. Wins over estimated costs. A failed call
-                without one stays unpriced.
+            cost_usd: Cost reported by the framework. Wins over estimated costs unless
+                ``prefer_registered_prices`` applies. A failed call without one stays unpriced.
             call_count: Number of calls this record stands for.
             error_count: Failed calls this aggregate represents. Defaults to ``call_count`` when
                 ``error_type`` is set, otherwise zero.
@@ -3824,29 +3872,10 @@ class Interaction:
             cache_write_tokens = _count(cache_write_tokens)
             cache_write_1h_tokens = min(_count(cache_write_1h_tokens), cache_write_tokens)
             server_tools = {str(k): n for k, v in (server_tool_calls or {}).items() if (n := _count(v))}
-            server_tool_cost: float | None = None
             call_count = max(_count(call_count), 1)
             error_count = min(
                 _count(call_count if error_count is None and error_type else error_count or 0), call_count
             )
-            cost_explicit = cost_usd is not None
-            cost_source: CostSource | None = "reported" if cost_explicit else None
-            # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
-            # (a warehouse types a column from its first value, and 0 makes it integer).
-            if cost_usd is None and error_type is None and usage_known:
-                priced = price_call(
-                    provider,
-                    model,
-                    input_tokens,
-                    output_tokens,
-                    cached_input_tokens,
-                    cache_write_tokens,
-                    cache_write_1h_tokens,
-                    service_tier=tier,
-                    server_tool_calls=server_tools,
-                )
-                if priced is not None:
-                    cost_usd, server_tool_cost, cost_source = priced
             details = _call_details.get() or {}
             call_purpose = _text_or_none(call_purpose) or _text_or_none(details.get("call_purpose"))
             fallback_used = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
@@ -3866,16 +3895,15 @@ class Interaction:
                 reasoning_tokens=reasoning_tokens,
                 cached_input_tokens=cached_input_tokens,
                 cache_write_tokens=cache_write_tokens,
-                cost_usd=cost_usd,
-                cost_explicit=cost_explicit,
-                cost_source=cost_source,
+                cost_usd=None,
+                reported_cost=(cost_usd, "reported") if cost_usd is not None else None,
                 finish_reason=finish_reason,
                 error_type=error_type,
                 response_id=response_id,
                 cache_write_1h_tokens=cache_write_1h_tokens,
                 service_tier=tier,
                 server_tool_call_count=sum(server_tools.values()),
-                server_tool_cost_usd=server_tool_cost,
+                server_tool_calls=server_tools or None,
                 from_span=from_span,
                 span_source=span_source,
                 answer_text=output_text if self._wants_text or self.capture.answer_text else None,
@@ -3900,6 +3928,10 @@ class Interaction:
                     else None
                 ),
             )
+            if call.reported_cost is not None:
+                call._apply_reported_cost(model)
+            elif usage_known and error_type is None:
+                call._apply_estimated_cost(model)
             # The answer's first token, as a wrapper marks it; a failed attempt's is not the answer's.
             # Kept on the call, since a twin report can still correct the call to a failure.
             if (
@@ -5490,9 +5522,16 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
-            if restored["cost_explicit"] is None:
+            registered_failure = (
+                restored["error_type"] not in (None, "cancelled")
+                and restored["cost_source"] == "registered"
+                and restored["cost_usd"] is not None
+            )
+            if registered_failure:
+                restored["cost_explicit"] = False
+            elif restored["cost_explicit"] is None:
                 restored["cost_explicit"] = bool(restored["error_type"]) and restored["cost_usd"] is not None
-            if restored["error_type"] and not restored["cost_explicit"]:
+            if restored["error_type"] and not (restored["cost_explicit"] or registered_failure):
                 restored["cost_usd"] = None
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
@@ -5524,6 +5563,8 @@ class Interaction:
                 call.cost_source = None
             elif call.cost_source not in ("reported", "registered", "default"):
                 call.cost_source = "reported" if call.cost_explicit else "registered"
+            if call.cost_explicit and call.cost_usd is not None:
+                call.reported_cost = (call.cost_usd, "reported")
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
             if p.get("uncredited") is True:  # legacy Go partial-credits flag
@@ -6205,7 +6246,8 @@ class Interaction:
 def _priced_total(calls: list[_Call]) -> float | None:
     """Sum of the known call costs, or ``None`` when no call was priced or a successful one was not.
 
-    A partial total would understate spend; failed and cancelled calls add only a framework-reported cost.
+    A partial total would understate spend; failed and cancelled calls add only a reported cost or,
+    for failed calls, the registered price that replaced it.
     """
     priced = [c.cost_usd for c in calls if c.cost_usd is not None]
     if not priced or any(c.error_type is None and c.cost_usd is None for c in calls):

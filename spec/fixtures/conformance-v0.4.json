@@ -5632,6 +5632,653 @@
       ]
     },
     {
+      "name": "prefer_registered_prices_on",
+      "description": "An opted-in registered price replaces a reported cost when usage is known.",
+      "exact_numbers": true,
+      "config": {
+        "emit_llm_calls": true,
+        "prefer_registered_prices": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "cost": 0.00042
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "fixture-model",
+          "input_per_mtok": 5,
+          "output_per_mtok": 20
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_prefer_registered_prices_on",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_on",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_on",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.007,
+            "cost_source": "registered",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_on",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.007,
+            "total_cost_source": "registered",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.007,
+                "cost_source": "registered"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "prefer_registered_prices_off",
+      "description": "Without the opt-in, a reported cost beats a registered price.",
+      "exact_numbers": true,
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "cost": 0.00042
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "fixture-model",
+          "input_per_mtok": 5,
+          "output_per_mtok": 20
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_prefer_registered_prices_off",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_off",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_off",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00042,
+            "cost_source": "reported",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_off",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00042,
+            "total_cost_source": "reported",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00042,
+                "cost_source": "reported"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "prefer_registered_prices_no_registered_price",
+      "description": "A default price cannot replace a reported cost even with the opt-in.",
+      "exact_numbers": true,
+      "config": {
+        "emit_llm_calls": true,
+        "prefer_registered_prices": true
+      },
+      "default_prices": [
+        {
+          "provider": "openai",
+          "model": "fixture-model",
+          "input_per_mtok": 2,
+          "output_per_mtok": 8
+        }
+      ],
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "fixture-model",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "cost": 0.00042
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_prefer_registered_prices_no_registered_price",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "fixture-model",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_no_registered_price",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_no_registered_price",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "fixture-model",
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "total_tokens": 1100,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00042,
+            "cost_source": "reported",
+            "latency_ms": "<number>",
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_no_registered_price",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "fixture-model",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 100,
+            "total_tokens": 1100,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00042,
+            "total_cost_source": "reported",
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "fixture-model",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00042,
+                "cost_source": "reported"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "prefer_registered_prices_failed_call",
+      "description": "With the opt-in, a failed call with known usage uses the registered price instead of reported cost.",
+      "exact_numbers": true,
+      "config": {
+        "emit_llm_calls": true,
+        "prefer_registered_prices": true
+      },
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_1",
+              "object": "response",
+              "created_at": 1,
+              "model": "mock-failed",
+              "status": "failed",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "msg_resp_1",
+                  "role": "assistant",
+                  "status": "completed",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "Mock answer: Where is my refund?",
+                      "annotations": []
+                    }
+                  ]
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": {
+                "code": "server_error",
+                "message": "mock failure"
+              },
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "cost": 0.0001
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "mock-failed",
+          "input_per_mtok": 5,
+          "output_per_mtok": 20
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_prefer_registered_prices_failed_call",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.responses",
+              "params": {
+                "model": "mock-failed",
+                "input": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_failed_call",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_failed_call",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "mock-failed",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "reasoning_tokens": 0,
+            "total_tokens": 37,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "latency_ms": "<number>",
+            "response_id": "resp_1",
+            "finish_reason": "failed",
+            "error_type": "api_error",
+            "cost_usd": 0.000365,
+            "cost_source": "registered"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_prefer_registered_prices_failed_call",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "mock-failed",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "api_error",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "mock-failed",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "reasoning_tokens": 0,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1,
+                "cost_usd": 0.000365,
+                "cost_source": "registered"
+              }
+            ],
+            "total_cost_usd": 0.000365,
+            "total_cost_source": "registered"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.4.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "default_price_provider_scoped",
       "description": "A default price for provider openai does not price the same model name from provider groq: no cost, no source.",
       "config": {

@@ -1059,6 +1059,7 @@ async def test_conformance(server, scenario):
         tool_breakdown=config.get("tool_breakdown", False),
         identity_from_cookies=config.get("identity_from_cookies", True),
         default_prices=config.get("default_prices", True),
+        prefer_registered_prices=config.get("prefer_registered_prices", False),
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
         classifier=classifier_config(config),

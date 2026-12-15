@@ -247,12 +247,27 @@ def test_merged_wrapper_records_tools(analytics, monkeypatch):
 
 
 @pytest.mark.parametrize("span_first", [False, True])
-@pytest.mark.parametrize("response_id", [None, "deployed-aggregate"])
-def test_merged_usage_uses_deployed_wrapper_model(analytics, span_first, response_id):
+@pytest.mark.parametrize(
+    ("response_id", "prices"),
+    [
+        (None, None),
+        ("deployed-aggregate", None),
+        ("deployed-aggregate", "both"),
+        ("deployed-aggregate", "deployed-only"),
+        ("deployed-aggregate", "family-only"),
+    ],
+)
+def test_merged_usage_uses_deployed_wrapper_model(analytics, span_first, response_id, prices):
     model = "us.anthropic.claude-opus-5-20261101-v1:0"
-    register_price(model, input_per_mtok=2, output_per_mtok=4)
-    register_price("claude-opus-5", input_per_mtok=20, output_per_mtok=40)
-    configure(emit_llm_calls=True, credits=lambda call: 7 * call.call_count if call.model == model else 0)
+    if prices != "family-only":
+        register_price(model, input_per_mtok=2, output_per_mtok=4)
+    if prices != "deployed-only":
+        register_price("claude-opus-5", input_per_mtok=20, output_per_mtok=40)
+    configure(
+        emit_llm_calls=True,
+        prefer_registered_prices=prices is not None,
+        credits=lambda call: 7 * call.call_count if call.model == model else 0,
+    )
     with ai_interaction(user_id="u") as interaction:
         for span in [span_first, not span_first]:
             report(
@@ -264,19 +279,22 @@ def test_merged_usage_uses_deployed_wrapper_model(analytics, span_first, respons
                 call_count=3 if span else 1,
                 input_tokens=10 if span else 300,
                 output_tokens=0 if span else 30,
+                cost_usd=0.5 if prices is not None and not span else None,
             )
+    cost = 0.0072 if prices == "family-only" else 0.00072
+    source = "registered"
     props = analytics.one("ai_response_received")["properties"]
     assert props["primary_model"] == "claude-opus-5"
     assert props["llm_call_count"] == 3
     assert (props["total_input_tokens"], props["total_output_tokens"]) == (300, 30)
-    assert props["total_cost_usd"] == pytest.approx(0.00072)
+    assert (props["total_cost_usd"], props["total_cost_source"]) == (pytest.approx(cost), source)
     assert props["total_credits"] == 21
     usage = props["usage_breakdown"][0]
     assert (usage["model"], usage["call_count"], usage["credits"]) == ("claude-opus-5", 3, 21)
-    assert usage["cost_usd"] == pytest.approx(0.00072)
+    assert (usage["cost_usd"], usage["cost_source"]) == (pytest.approx(cost), source)
     event = analytics.one("ai_llm_response_received")["properties"]
     assert event["model"] == "claude-opus-5"
-    assert event["cost_usd"] == pytest.approx(0.00072)
+    assert (event["cost_usd"], event["cost_source"]) == (pytest.approx(cost), source)
 
 
 @pytest.mark.parametrize("span_first", [False, True])
