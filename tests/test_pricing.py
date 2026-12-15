@@ -193,15 +193,16 @@ def test_prefer_registered_prices(analytics, prefer, registered, default, fields
 
 @pytest.mark.parametrize("span_first", [True, False])
 @pytest.mark.parametrize(
-    ("error_type", "span_cost", "wrapper_cost", "expected"),
+    ("error_type", "span_cost", "wrapper_cost", "tokens", "expected"),
     [
-        (None, 0.5, None, (0.007, "registered")),
-        ("api_error", None, 0.5, (0.007, "registered")),
-        ("api_error", None, None, (None, None)),
+        (None, 0.5, None, (1000, 100), (0.007, "registered")),
+        (None, 0.5, None, (0, 0), (0.5, "reported")),
+        ("api_error", None, 0.5, (1000, 100), (0.007, "registered")),
+        ("api_error", None, None, (1000, 100), (None, None)),
     ],
 )
 def test_prefer_registered_prices_on_twins(
-    analytics, span_first, error_type, span_cost, wrapper_cost, expected
+    analytics, span_first, error_type, span_cost, wrapper_cost, tokens, expected
 ):
     credits = []
     rudderstack.ai.configure(
@@ -211,9 +212,15 @@ def test_prefer_registered_prices_on_twins(
     register_price("test-model", input_per_mtok=5, output_per_mtok=20)
     call = {"provider": "openai", "model": "test-model", "response_id": "twin"}
     span = {"from_span": True, "usage_known": False, "cost_usd": span_cost}
-    wrapper = {"input_tokens": 1000, "output_tokens": 100, "error_type": error_type, "cost_usd": wrapper_cost}
+    input_tokens, output_tokens = tokens
+    wrapper = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "error_type": error_type,
+        "cost_usd": wrapper_cost,
+    }
     if error_type and wrapper_cost is None:
-        span.update(usage_known=True, input_tokens=1000, output_tokens=100)
+        span.update(usage_known=True, input_tokens=input_tokens, output_tokens=output_tokens)
     with rudderstack.ai.ai_interaction(user_id="u") as interaction:
         for report in (span, wrapper) if span_first else (wrapper, span):
             interaction._record(**call, **report)

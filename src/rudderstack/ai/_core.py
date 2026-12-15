@@ -1657,7 +1657,11 @@ class _Call:
             credit_owner = adapter
         else:
             credit_owner = later if takes_usage else self
-            keep_registered = _config.prefer_registered_prices and self.cost_source == "registered"
+            keep_registered = (
+                _config.prefer_registered_prices
+                and self.cost_source == "registered"
+                and self.input_tokens + self.output_tokens > 0
+            )
             if not keep_registered and self.cost_source != "reported" and reported_cost is not None:
                 self.cost_usd, self.cost_explicit, self.cost_source = reported_cost, True, "reported"
                 self.cost_replaced = False
