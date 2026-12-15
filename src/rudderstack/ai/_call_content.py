@@ -87,7 +87,7 @@ class _Budget:
         if self.buffers is None:
             self.buffers = {}
         if id(data) not in self.buffers:
-            self.buffers[id(data)] = all(_is_byte(n) for n in data)
+            self.buffers[id(data)] = _is_buffer_data(data)
         return self.buffers[id(data)]
 
     def take(self, values: int = 1) -> bool:
@@ -179,7 +179,9 @@ class _Pass:
         if self.shortened_lists is not None:
             self.shortened_lists.clear()
 
-    def resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
+    def resolve(
+        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
+    ) -> Any:
         if not self.nesting:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
@@ -187,7 +189,7 @@ class _Pass:
             self.media_cut = False
         self.nesting += 1
         try:
-            resolved = self._resolve(value, depth, reported)
+            resolved = self._resolve(value, depth, reported, serializer_state=serializer_state)
             if (
                 self.origins is not None
                 and resolved is not _DROP
@@ -210,7 +212,9 @@ class _Pass:
         finally:
             self.nesting -= 1
 
-    def _resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
+    def _resolve(
+        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
+    ) -> Any:
         if value is _NULL:
             return _NULL
         if id(value) in self.memo:
@@ -269,7 +273,7 @@ class _Pass:
                         state = dump(**options)
                     else:
                         state = value.dict(**options)
-                    resolved = self.resolve(state, depth, reported)
+                    resolved = self.resolve(state, depth, reported, serializer_state=True)
                     if key in self.cut:
                         self.dumped[key] = (value, state)
                     if resolved is _DROP or resolved is None:
@@ -287,7 +291,7 @@ class _Pass:
                 kind = _UNGUIDED
                 if isinstance(reported, dict) and _PAYLOAD_KEYS.intersection(reported):
                     kind = value.get("type")
-                    if isinstance(kind, str) and kind == "Buffer" and _is_bytes(value, kind):
+                    if isinstance(kind, str) and kind == "Buffer" and _is_buffer_data(value.get("data")):
                         return _DROP
                     media = _has_media_marker(value, kind)
                 for k, v in entries:
@@ -494,7 +498,9 @@ class _RulePass(_Pass):
     def _placeholder(self, value: Any) -> bool:
         return isinstance(value, str) and any(id(value) in guide.placeholders for guide in self.guides)
 
-    def _resolve(self, value: Any, depth: int = 0, reported: Any = _UNGUIDED) -> Any:
+    def _resolve(
+        self, value: Any, depth: int = 0, reported: Any = _UNGUIDED, *, serializer_state: bool = False
+    ) -> Any:
         if id(value) in self.fixed:
             return self.fixed[id(value)][1]
         if self._placeholder(reported):
@@ -502,7 +508,7 @@ class _RulePass(_Pass):
         own = self._reported(value)
         if own is not _UNGUIDED:
             reported = own
-        elif isinstance(value, Mapping) and isinstance(reported, dict):
+        elif not serializer_state and isinstance(value, Mapping) and isinstance(reported, dict):
             reported = _UNGUIDED
         if reported is _DROP or self._placeholder(reported):
             return reported
@@ -999,17 +1005,15 @@ def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
     return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
 
 
-def _is_bytes(v: Any, kind: Any = _UNGUIDED) -> bool:
+def _is_buffer_data(data: Any) -> bool:
+    return isinstance(data, list) and all(_is_byte(n) for n in data)
+
+
+def _is_bytes(v: Any) -> bool:
     """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
     if isinstance(v, bytes | bytearray | memoryview):
         return True
-    if not isinstance(v, dict) or not v:
-        return False
-    if kind is _UNGUIDED:
-        kind = v.get("type")
-    if kind == "Buffer" and isinstance(v.get("data"), list):
-        return all(_is_byte(n) for n in v["data"])
-    return False
+    return isinstance(v, dict) and v.get("type") == "Buffer" and _is_buffer_data(v.get("data"))
 
 
 def byte_free(

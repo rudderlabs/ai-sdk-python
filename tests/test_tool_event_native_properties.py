@@ -178,6 +178,109 @@ def test_rule_keeps_public_data_with_stripped_mapping_type(analytics):
     assert analytics.one("lookup_done")["properties"]["input"] == {"data": "public"}
 
 
+@pytest.mark.parametrize("mapping", [UserDict, dict])
+@pytest.mark.parametrize("data", [[65, 66, 67], [256]], ids=["buffer", "not-buffer"])
+def test_rule_classifies_buffer_with_unreported_marker(analytics, mapping, data):
+    def properties(args, result):
+        args.update(type="Buffer", data=data)
+        return {"input": args}
+
+    interaction = tool_rule(properties)
+    interaction.record_tool_call(
+        tool_call_ids=["t"], tool_names=["lookup"], tool_args=[mapping(data="public")]
+    )
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    if data == [256]:
+        assert props["input"] == {"data": data}
+    else:
+        assert "input" not in props
+
+
+@pytest.mark.parametrize("late_name", [True, False], ids=["late-name", "serializer"])
+def test_rule_keeps_report_cut_argument_keys(analytics, late_name):
+    class Arguments(UserDict):
+        def model_dump(self):
+            return {"burn": {"mime_type": "image/png", "data": [0] * 99_995}, "tail": "HIDDEN"}
+
+    interaction = tool_rule(lambda args, result: args)
+    serializer = Arguments()
+    args = serializer.model_dump() if late_name else serializer
+    interaction.record_tool_call(
+        tool_call_ids=["t"], tool_names=[None if late_name else "lookup"], tool_args=[args]
+    )
+    interaction.record_tool_result("t", result="ok")
+    if late_name:
+        interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    assert props["burn"] == {"mime_type": "image/png"}
+    assert "tail" not in props
+
+
+def test_unnamed_result_serializes_at_report_before_when(analytics):
+    calls = []
+
+    class Result:
+        value = 1
+
+        def model_dump(self):
+            calls.append(("dump", self.value))
+            return {"value": self.value}
+
+    def when(args, result):
+        calls.append(("when", result.value))
+        return True
+
+    interaction = tool_rule(lambda args, result: {"output": result}, when=when)
+    result = Result()
+    interaction.record_tool_call(tool_call_ids=["t"])
+    interaction.record_tool_result("t", result=result, _capture_result=result)
+    at_report = calls.copy()
+    result.value = 22
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    interaction.end()
+    props = analytics.one("lookup_done")["properties"]
+    assert (at_report, calls, props["result_size_bytes"], props["output"]) == (
+        [("dump", 1)],
+        [("dump", 1), ("when", 22), ("dump", 22)],
+        11,
+        {"value": 22},
+    )
+
+
+def test_argument_capture_precedes_id_conversion_and_rule_lookup(analytics):
+    calls = []
+
+    class Arguments:
+        value = 1
+
+        def model_dump(self):
+            calls.append(("dump", self.value))
+            return {"value": self.value}
+
+    class ToolID(str):
+        def __str__(self):
+            calls.append("id str")
+            args.value = 22
+            return super().__str__()
+
+    class ToolName(str):
+        def __hash__(self):
+            calls.append("name hash")
+            return super().__hash__()
+
+    args = Arguments()
+    interaction = tool_rule(lambda args, result: {"input": args})
+    interaction.record_tool_call(
+        tool_call_ids=[ToolID("t")], tool_names=[ToolName("lookup")], tool_args=[args]
+    )
+    assert calls == [("dump", 1), "id str"]
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+
+
 class TrackedDump:
     def __init__(self):
         self.outputs = []
@@ -188,10 +291,16 @@ class TrackedDump:
         return output
 
 
-def test_unmatched_tool_rule_retains_no_guide(analytics):
+@pytest.mark.parametrize("late_name", [False, True], ids=["named", "late-name"])
+def test_unmatched_tool_rule_retains_no_guide(analytics, late_name):
     interaction = tool_rule(lambda args, result: {"input": args})
     args, result = TrackedDump(), TrackedDump()
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["other"], tool_args=[args])
+    interaction.record_tool_call(
+        tool_call_ids=["t"], tool_names=[None if late_name else "other"], tool_args=[args]
+    )
+    if late_name:
+        assert args.outputs[0]() is not None
+        interaction.record_tool_call(tool_call_ids=["t"], tool_names=["other"])
     assert args.outputs and all(ref() is None for ref in args.outputs)
     interaction.record_tool_result("t", result=result, _capture_result=result)
     assert not result.outputs
