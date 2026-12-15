@@ -25,6 +25,38 @@ def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_pending_failed_cost_restores_only_if_reported(analytics, monkeypatch, legacy):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if props.get("response_status") == "paused":
+            interaction.record_call(provider="openai", model="m", error_type="api_error", cost_usd=3)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    [pending] = snapshot["pending_calls"]
+    if legacy:
+        del pending["cost_explicit"], pending["cost_source"]
+    else:
+        pending.update(cost_explicit=False, cost_source="default")
+    restored = start_interaction(resume=snapshot)
+    restored.resume()
+    restored.end()
+
+    props = last(analytics)
+    [entry] = props["usage_breakdown"]
+    assert entry["error_count"] == 1
+    if legacy:
+        assert props["total_cost_usd"] == entry["cost_usd"] == 3
+        assert props["total_cost_source"] == entry["cost_source"] == "reported"
+    else:
+        assert "total_cost_usd" not in props and "total_cost_source" not in props
+        assert "cost_usd" not in entry and "cost_source" not in entry
+
+
 @pytest.mark.parametrize("stored", ["default", "invalid", None])
 @pytest.mark.parametrize("reported", [False, True])
 def test_pending_cost_source_restores_folded_estimates(analytics, monkeypatch, stored, reported):

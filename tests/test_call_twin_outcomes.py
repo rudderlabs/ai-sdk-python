@@ -85,3 +85,28 @@ def test_failed_twin_pricing_provenance_survives_json(analytics, monkeypatch, er
     else:
         assert "total_cost_usd" not in response and "cost_usd" not in call
         assert "total_credits" not in response and "credits" not in call
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+def test_failed_twins_keep_cost_and_credits_from_the_same_report(analytics, span_first):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u")
+    common = {
+        "provider": "openai",
+        "model": "gpt-4o",
+        "error_type": "api_error",
+        "usage_known": False,
+        "started_ns": 100_000_000,
+        "ended_ns": 110_000_000,
+    }
+    reports = [(interaction.record_call, 2, 20), (interaction.record_span_call, 9, 90)]
+    for record, cost, credits in reversed(reports) if span_first else reports:
+        record(**common, cost_usd=cost, credits=credits)
+    interaction.end()
+
+    response = analytics.one("ai_response_received")["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    cost, credits = (2, 20) if span_first else (9, 90)
+    assert response["llm_call_count"] == 1
+    assert response["total_cost_usd"] == call["cost_usd"] == cost
+    assert response["total_credits"] == call["credits"] == credits

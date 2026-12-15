@@ -47,6 +47,36 @@ def test_default_table_is_lazy_cached_and_can_be_disabled(monkeypatch, tmp_path)
     assert estimate_cost("openai", "m", 1_000_000, 0) is None
 
 
+def test_missing_default_table_records_unpriced_calls(analytics, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(rudderstack.ai._pricing, "files", lambda _: tmp_path)
+    _set_default_prices()
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1_000_000)
+
+    response = analytics.one("ai_response_received")["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert response["llm_call_count"] == 1 and response["total_input_tokens"] == 1_000_000
+    assert "total_cost_usd" not in response and "total_cost_source" not in response
+    assert "cost_usd" not in call and "cost_source" not in call
+    (tmp_path / "model-prices-v1.json").write_text(
+        '{"prices":[{"provider":"openai","model":"m","input_per_mtok":1,"output_per_mtok":0}]}'
+    )
+    assert estimate_cost("openai", "m", 1_000_000, 0) is None
+    warnings = [record for record in caplog.records if record.name == "rudderstack.ai"]
+    [warning] = warnings
+    assert warning.levelname == "WARNING" and "model-prices-v1.json" in warning.getMessage()
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_version_suffix_rejects_trailing_newline(registered):
+    _set_default_prices([default_entry()])
+    if registered:
+        register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+    assert estimate_cost("openai", "test-model-2026-12-15", 1_000_000, 0) == (3 if registered else 2)
+    assert estimate_cost("openai", "test-model-2026-12-15\n", 1_000_000, 0) is None
+
+
 def test_default_lookup_alias_versions_tags_and_registered_precedence():
     _set_default_prices(
         [

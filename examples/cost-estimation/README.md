@@ -22,7 +22,8 @@ Set `OPENAI_MODEL` to use another model (default `gpt-4.1-mini`). The SDK checks
 uv run pytest -m e2e tests/e2e/test_examples.py -k cost_estimation
 ```
 
-Checks cost against the registered rates and printed `estimate_cost` value. Also covers an unpriced model.
+Checks cost against the registered rates and printed `estimate_cost` value. The mock test uses
+`OPENAI_MODEL=example-unpriced-model`, a fictitious model with no registered or bundled price.
 
 ## Test live
 

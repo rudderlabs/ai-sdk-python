@@ -7,6 +7,8 @@ on:
     - cron: '31 6 * * 1'
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   compare:
     runs-on: ubuntu-latest

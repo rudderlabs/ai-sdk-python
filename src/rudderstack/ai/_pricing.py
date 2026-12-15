@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import threading
@@ -13,6 +14,8 @@ from typing import Any, Literal
 
 PriceSource = Literal["registered", "default"]
 CostSource = Literal["reported", "registered", "default"]
+
+logger = logging.getLogger("rudderstack.ai")
 
 SERVICE_TIERS = frozenset({"batch", "flex", "standard", "fast", "other"})
 """Spec ``service_tier`` values."""
@@ -331,7 +334,15 @@ def _default_prices() -> dict[str, dict[tuple[str | None, str], Price]]:
     if _default_table is None:
         entries = _default_entries
         if entries is None:
-            entries = json.loads(files(__package__).joinpath("model-prices-v1.json").read_bytes())["prices"]
+            try:
+                resource = files(__package__).joinpath("model-prices-v1.json")
+                entries = json.loads(resource.read_bytes())["prices"]
+                if not isinstance(entries, list):
+                    raise ValueError("expected a list of model prices")
+            except (ImportError, KeyError, OSError, TypeError, ValueError) as exc:
+                _default_table = {}
+                logger.warning("Could not load bundled model prices: %s", exc)
+                return _default_table
         table: dict[str, dict[tuple[str | None, str], Price]] = {}
         for entry in entries:
             if not isinstance(entry, Mapping):
@@ -380,7 +391,7 @@ def _best_price(
                 or (
                     not tagged
                     and candidate.startswith(key_model)
-                    and _VERSION_SUFFIX.match(candidate[len(key_model) :])
+                    and _VERSION_SUFFIX.fullmatch(candidate[len(key_model) :])
                 )
             ):
                 best, result = score, price

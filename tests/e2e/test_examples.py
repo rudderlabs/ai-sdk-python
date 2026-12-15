@@ -338,6 +338,7 @@ def test_google_genai_example_matches_the_cassette(data_plane):
             "cache_write_tokens": 0,
             "error_count": 0,
             "cost_usd": pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6),
+            "cost_source": "registered",
         }
     ]
     # Gemini 3 models send a function call id, so the function response is tied to its call.
@@ -636,15 +637,17 @@ def test_cost_estimation(data_plane):
         (answer["total_input_tokens"] - cached) * 0.4 + cached * 0.1 + answer["total_output_tokens"] * 1.6
     ) / 1e6
     assert answer["total_cost_usd"] == pytest.approx(expected, abs=1e-8)
+    assert answer["total_cost_source"] == answer["usage_breakdown"][0]["cost_source"] == "registered"
     what_if = next(line for line in run["stdout"].splitlines() if line.startswith("Same tokens on gpt-4.1:"))
     assert float(what_if.rsplit("$", 1)[1]) == pytest.approx(answer["total_cost_usd"] * 5, abs=1e-7)
 
 
 @pytest.mark.e2e
 def test_cost_estimation_unpriced_model(data_plane):
-    run = check_cost_estimation(data_plane, live=False, model="gpt-5-nano")
-    assert "unpriced" in run["stdout"]
+    run = check_cost_estimation(data_plane, live=False, model="example-unpriced-model")
+    assert "Cost on example-unpriced-model: unpriced" in run["stdout"]
     assert "total_cost_usd" not in run["answer"]
+    assert "cost_usd" not in run["answer"]["usage_breakdown"][0]
 
 
 @pytest.mark.live

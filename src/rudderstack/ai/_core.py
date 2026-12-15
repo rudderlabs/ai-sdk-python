@@ -1580,7 +1580,8 @@ class _Call:
         reported_cost = reported.cost_usd if reported.cost_source == "reported" else None
         reported_credits = reported.credits
         reported_credits_explicit = reported.credits_explicit
-        explicit_credits = next((c.credits for c in (adapter, span) if c.credits_explicit), None)
+        credit_reports = (reported,) if reported_cost is not None else (adapter, span)
+        explicit_credits = next((c.credits for c in credit_reports if c.credits_explicit), None)
         self.pricing_revision += 1
         self.matched = True
         self.span_id = self.span_id or later.span_id
@@ -1796,7 +1797,7 @@ _PENDING_CALL_FIELDS = (
     ("cache_write_tokens", "cache_write_tokens", "i"),
     ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
     ("cost_usd", "cost_usd", "pf"),
-    ("cost_explicit", "cost_explicit", "b"),
+    ("cost_explicit", "cost_explicit", "pb"),
     ("cost_source", "cost_source", "s"),
     ("finish_reason", "finish_reason", "s"),
     ("error_type", "error_type", "s"),
@@ -5516,10 +5517,10 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
-            if restored["cost_usd"] is None:
-                restored["cost_source"] = None
-            elif restored["cost_source"] not in ("reported", "registered", "default"):
-                restored["cost_source"] = "reported" if restored["cost_explicit"] else "registered"
+            if restored["cost_explicit"] is None:
+                restored["cost_explicit"] = bool(restored["error_type"]) and restored["cost_usd"] is not None
+            if restored["error_type"] and not restored["cost_explicit"]:
+                restored["cost_usd"] = None
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
@@ -5546,7 +5547,10 @@ class Interaction:
                     )
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
+            if call.cost_usd is None:
                 call.cost_source = None
+            elif call.cost_source not in ("reported", "registered", "default"):
+                call.cost_source = "reported" if call.cost_explicit else "registered"
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
             if p.get("uncredited") is True:  # legacy Go partial-credits flag

@@ -1,6 +1,7 @@
-"""Cost: register your model prices once, and every ai_response_received carries total_cost_usd.
+"""Cost: override bundled prices with registered rates for ai_response_received.
 
 estimate_cost prices the same usage yourself, for budgets or a what-if on another model.
+The mock test uses example-unpriced-model to show what happens when neither price table matches.
 """
 
 import os
