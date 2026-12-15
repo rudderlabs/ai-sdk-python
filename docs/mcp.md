@@ -267,6 +267,8 @@ A high-level `MCPServer` (2.x) or `FastMCP` (1.x) tool that already has a `reque
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
+Known limit: a value `properties` returns from reported `args` or `result` is sent as its report-time copy. Changes made after the report, including keys the rule deletes, are not sent; build a new object to change what is sent.
+
 ## Feedback: submit_feedback
 
 Enable `feedback_requests={"capabilities": ["bulk_export", "edit_permissions"]}` (or `{}` for only `other`) to add `submit_feedback` on the last tools/list page. Its title is "Send feedback". Its annotations set `readOnlyHint`, `destructiveHint` and `idempotentHint` to false; `openWorldHint` is true only with content capture, so clients can confirm before free text leaves.
