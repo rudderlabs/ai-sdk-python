@@ -560,8 +560,8 @@ descriptors and their counters never appear on the wire.
 ### Counter semantics and capture lifetime
 
 Count once per value in each report, across every sink of that report: call
-event, wrapper span, OTLP, tool event, `result_size`, rule-returned properties
-and pause snapshot. A report is a provider call, tool call, tool result, manual
+event, wrapper span, OTLP, tool event, `result_size` and pause snapshot.
+A report is a provider call, tool call, tool result, manual
 span or MCP response. The same app object in a later report runs again, even
 within one interaction or in an ignored repeat/twin report. Both twin arrival
 orders therefore have two capture passes for two reports and one accounted
@@ -569,6 +569,13 @@ provider call. `report_values` observes each pass at its capture point (a
 test-only observer may read detached report output); it does not require both
 values to be emitted in a deduplicated event. Consumers of one report must all
 reuse that report's result.
+
+A tool rule's returned properties are captured in their own pass after
+`properties` returns. App serializers reached from a returned value can run
+once more, once per value in that pass. Keys a report copy left out stay out,
+including keys the app added to a reported map after the report. A payload that
+the report replaced with a stripped placeholder keeps that placeholder. MCP
+values mapped to delivered content keep the delivered copy.
 
 The pass memo is local to that report; shared objects within it run once.
 Go pointers, maps and slices have identity; Go by-value receivers run once per
@@ -623,11 +630,11 @@ slice elements are addressable, while unaddressable struct/array values are not.
 `child` when requested; `python_duck_model_dump` uses a non-Pydantic object with
 a python-mode `model_dump` method.
 
-`report_sinks` uses the **same instance** at each requested site in a single
-report, including a rule returning that instance. `tool_result_size` reports
+`report_sinks` uses the **same instance** at each requested site, including a
+rule returning that instance in its own pass. `tool_result_size` reports
 one result and reads its emitted size and rule properties. `separate_tool_reports`
 uses one instance in a tool call, result and subsequent provider report, giving
-three independent counts; Go callbacks retain their base decoded input even
+three report captures and one rule capture; Go callbacks retain their base decoded input even
 when setup's rule explicitly returns the original instance from its closure.
 `shared_value` places two references/occurrences inside one report, using the
 specified receiver/container shape. `serializer_reentry` captures the running
@@ -763,6 +770,7 @@ by N1-provider-call-spans-{false,true}.
 reads the declared rule's result property or the MCP event's error message.
 Both must equal the replacement. Callback/classification inputs retain their
 base identities; captured callback return values must map to delivered content.
+Deletions on a delivered handler value are not applied.
 Adapter-specific cases state reasons for other SDKs and have native siblings.
 
 `mcp_handler_duration` uses a controlled epoch-millisecond `setup.clock` with

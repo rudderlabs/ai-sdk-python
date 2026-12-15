@@ -1457,7 +1457,7 @@
           "HIDDEN_CANARY"
         ],
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "app_exception": null
       }
@@ -1496,7 +1496,7 @@
           "HIDDEN_CANARY"
         ],
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "app_exception": null
       }
@@ -4798,7 +4798,7 @@
     {
       "id": "N1-tool-call-spans-false",
       "group": "N",
-      "title": "Every sink of one report reuses one serializer result",
+      "title": "Tool reports and returned rule properties use separate capture passes",
       "applies_to": [
         "node",
         "python",
@@ -4844,28 +4844,27 @@
       "expect": {
         "decoded": {
           "tool_event_input": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "rule_properties_input": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "pause_snapshot": {
             "public": "capture-1"
           }
         },
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ]
       }
     },
     {
       "id": "N1-tool-call-spans-true",
       "group": "N",
-      "title": "Every sink of one report reuses one serializer result",
+      "title": "Tool reports and returned rule properties use separate capture passes",
       "applies_to": [
         "node",
         "python",
@@ -4912,31 +4911,30 @@
       "expect": {
         "decoded": {
           "tool_event_input": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "tool_span_input": {
             "public": "capture-1"
           },
           "rule_properties_input": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "pause_snapshot": {
             "public": "capture-1"
           }
         },
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ]
       }
     },
     {
       "id": "N1-tool-result-spans-false",
       "group": "N",
-      "title": "Every sink of one report reuses one serializer result",
+      "title": "Tool reports and returned rule properties use separate capture passes",
       "applies_to": [
         "node",
         "python",
@@ -4982,28 +4980,27 @@
       "expect": {
         "decoded": {
           "tool_event_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "rule_properties_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "pause_snapshot": {
             "public": "capture-1"
           }
         },
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ]
       }
     },
     {
       "id": "N1-tool-result-spans-true",
       "group": "N",
-      "title": "Every sink of one report reuses one serializer result",
+      "title": "Tool reports and returned rule properties use separate capture passes",
       "applies_to": [
         "node",
         "python",
@@ -5051,7 +5048,7 @@
       "expect": {
         "decoded": {
           "tool_event_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "tool_span_output": {
             "public": "capture-1"
@@ -5060,18 +5057,17 @@
             "public": "capture-1"
           },
           "rule_properties_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "pause_snapshot": {
             "public": "capture-1"
           }
         },
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ]
       }
     },
@@ -5145,7 +5141,7 @@
     {
       "id": "N1-tool-result-size-capture-false-spans-false",
       "group": "N",
-      "title": "Result sizing and content share a single resolution",
+      "title": "Result sizing uses the report pass, not the returned rule properties",
       "applies_to": [
         "node",
         "python",
@@ -5174,26 +5170,30 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "result_size": 22,
         "event_counts": {
           "looked_up": 1
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ],
         "absent_paths": [
           "tool.output",
           "span.tool_output"
-        ]
+        ],
+        "decoded": {
+          "rule_output": {
+            "public": "capture-2"
+          }
+        }
       }
     },
     {
       "id": "N1-tool-result-size-capture-true-spans-false",
       "group": "N",
-      "title": "Result sizing and content share a single resolution",
+      "title": "Result sizing uses the report pass, not the returned rule properties",
       "applies_to": [
         "node",
         "python",
@@ -5222,22 +5222,21 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "result_size": 22,
         "event_counts": {
           "looked_up": 1
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ],
         "decoded": {
           "tool_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "rule_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           }
         }
       }
@@ -5245,7 +5244,7 @@
     {
       "id": "N1-tool-result-size-capture-false-spans-true",
       "group": "N",
-      "title": "Result sizing and content share a single resolution",
+      "title": "Result sizing uses the report pass, not the returned rule properties",
       "applies_to": [
         "node",
         "python",
@@ -5274,26 +5273,30 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "result_size": 22,
         "event_counts": {
           "looked_up": 1
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ],
         "absent_paths": [
           "tool.output",
           "span.tool_output"
-        ]
+        ],
+        "decoded": {
+          "rule_output": {
+            "public": "capture-2"
+          }
+        }
       }
     },
     {
       "id": "N1-tool-result-size-capture-true-spans-true",
       "group": "N",
-      "title": "Result sizing and content share a single resolution",
+      "title": "Result sizing uses the report pass, not the returned rule properties",
       "applies_to": [
         "node",
         "python",
@@ -5322,22 +5325,21 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "result_size": 22,
         "event_counts": {
           "looked_up": 1
         },
         "never_emitted": [
-          "HIDDEN_CANARY",
-          "capture-2"
+          "HIDDEN_CANARY"
         ],
         "decoded": {
           "tool_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           },
           "rule_output": {
-            "public": "capture-1"
+            "public": "capture-2"
           }
         }
       }
@@ -5345,7 +5347,7 @@
     {
       "id": "N1-separate-tool-call-result-provider-reports-spans-false",
       "group": "N",
-      "title": "The parked tool-event repro contains three reports, each with one resolution",
+      "title": "Three separate reports and a tool rule each resolve the same value once",
       "applies_to": [
         "node",
         "python",
@@ -5378,17 +5380,17 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 3
+          "value": 4
         },
         "decoded": {
           "tool_input": {
-            "public": "capture-1"
+            "public": "capture-3"
           },
           "tool_output": {
-            "public": "capture-2"
+            "public": "capture-3"
           },
           "call_arguments": {
-            "public": "capture-3"
+            "public": "capture-4"
           }
         },
         "result_size": 22,
@@ -5398,14 +5400,14 @@
         },
         "never_emitted": [
           "HIDDEN_CANARY",
-          "capture-4"
+          "capture-5"
         ]
       }
     },
     {
       "id": "N1-separate-tool-call-result-provider-reports-spans-true",
       "group": "N",
-      "title": "The parked tool-event repro contains three reports, each with one resolution",
+      "title": "Three separate reports and a tool rule each resolve the same value once",
       "applies_to": [
         "node",
         "python",
@@ -5438,17 +5440,17 @@
       },
       "expect": {
         "serializer_calls": {
-          "value": 3
+          "value": 4
         },
         "decoded": {
           "tool_input": {
-            "public": "capture-1"
+            "public": "capture-3"
           },
           "tool_output": {
-            "public": "capture-2"
+            "public": "capture-3"
           },
           "call_arguments": {
-            "public": "capture-3"
+            "public": "capture-4"
           }
         },
         "result_size": 22,
@@ -5458,7 +5460,7 @@
         },
         "never_emitted": [
           "HIDDEN_CANARY",
-          "capture-4"
+          "capture-5"
         ]
       }
     },
@@ -6195,6 +6197,25 @@
             "public": "capture-1"
           }
         }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
+        }
       }
     },
     {
@@ -6245,6 +6266,25 @@
           "rule_result": {
             "public": "capture-1"
           }
+        }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
         }
       }
     },
@@ -6391,6 +6431,25 @@
             "public": "capture-1"
           }
         }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
+        }
       }
     },
     {
@@ -6441,6 +6500,25 @@
           "rule_result": {
             "public": "capture-1"
           }
+        }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
         }
       }
     },
@@ -6587,6 +6665,25 @@
             "public": "capture-1"
           }
         }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
+        }
       }
     },
     {
@@ -6637,6 +6734,25 @@
           "rule_result": {
             "public": "capture-1"
           }
+        }
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
         }
       }
     },
@@ -6942,6 +7058,25 @@
           "HIDDEN_CANARY",
           "capture-2"
         ]
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
+        }
       }
     },
     {
@@ -6995,6 +7130,25 @@
           "HIDDEN_CANARY",
           "capture-2"
         ]
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "before_write": 0,
+            "after_write": 2
+          },
+          "decoded": {
+            "mcp_result": {
+              "public": "capture-1"
+            },
+            "rule_result": {
+              "public": "capture-2"
+            }
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY"
+          ]
+        }
       }
     },
     {
@@ -10907,35 +11061,23 @@
             "public": "capture-1"
           },
           "after_resume": {
-            "public": "capture-1"
+            "public": "capture-2"
           }
         },
         "serializer_calls": {
           "value": 1,
-          "pending_tool_value": 1,
+          "pending_tool_value": 2,
           "during_restore": 0
         },
         "never_emitted": [
           "HIDDEN_CANARY",
-          "capture-2"
+          "capture-3"
         ],
         "snapshot_absent_paths": [
           "pending_calls.input_messages",
           "pending_calls.output_messages",
           "pending_calls.output_tool_calls"
         ]
-      },
-      "expect_by_sdk": {
-        "python": {
-          "decoded": {
-            "before_pause": {
-              "public": "capture-1"
-            },
-            "after_resume": {
-              "public": "capture-1"
-            }
-          }
-        }
       }
     },
     {
@@ -10989,17 +11131,17 @@
             "public": "capture-1"
           },
           "after_resume": {
-            "public": "capture-1"
+            "public": "capture-2"
           }
         },
         "serializer_calls": {
           "value": 1,
-          "pending_tool_value": 1,
+          "pending_tool_value": 2,
           "during_restore": 0
         },
         "never_emitted": [
           "HIDDEN_CANARY",
-          "capture-2"
+          "capture-3"
         ],
         "snapshot_absent_paths": [
           "pending_calls.input_messages",
@@ -11014,7 +11156,16 @@
               "public": "capture-1"
             },
             "after_resume": null
-          }
+          },
+          "serializer_calls": {
+            "value": 1,
+            "pending_tool_value": 1,
+            "during_restore": 0
+          },
+          "never_emitted": [
+            "HIDDEN_CANARY",
+            "capture-3"
+          ]
         }
       }
     },
@@ -11111,9 +11262,16 @@
           }
         },
         "serializer_calls": {
-          "value": 1
+          "value": 2
         },
         "app_exception": null
+      },
+      "expect_by_sdk": {
+        "go": {
+          "serializer_calls": {
+            "value": 1
+          }
+        }
       }
     },
     {
@@ -11261,6 +11419,13 @@
           "value": 1
         },
         "app_exception": null
+      },
+      "expect_by_sdk": {
+        "python": {
+          "serializer_calls": {
+            "value": 2
+          }
+        }
       }
     },
     {

@@ -63,6 +63,8 @@ Capture accepts any callable `model_dump`, including duck-typed objects. Pydanti
 
 Each serializer runs once per value per report: a provider call, tool call or result, manual span, or MCP response. Repeated references in that report share a pass; events, spans and sizes reuse its detached output, so a LangChain or Claude Agent SDK model span and its call event run it once. Streamed chunks run once each as they arrive. OpenAI Agents spans and call events come from separate callbacks, so each runs the serializer for its own report.
 
+[Declared tool rule properties](events.md#declared-tool-events) use a separate capture pass: serializers and getters can run again. The report's provider-envelope argument views, result projections and [MCP delivered replacements](mcp.md#declared-tool-events) are exceptions.
+
 `Interaction.pause()` keeps detached rule outcomes already retained by the interaction; snapshots continue omitting already-sent call and tool content. Later reports serialize the value again and see its current state. Reports retain no new references to app objects.
 
 A failing serializer, a failure walking its output, or re-entry while it runs produces JSON `null` for a nested value. A top-level field that does not permit null, including `input_messages`, `output_text` and `output_tool_calls`, is omitted; its fields are never walked and the event is still sent without surfacing an exception to the app.

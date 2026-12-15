@@ -374,6 +374,43 @@ def projected_fields(value: Any, project: Callable[[Any], Mapping[str, Any]]) ->
     return {key: field(key) for key in ("output_text", "output_tool_calls")}
 
 
+def _reported_keys(fresh: Any, reported: Any) -> Any:
+    if not isinstance(fresh, dict) or not isinstance(reported, Mapping) or _is_bytes(fresh):
+        return fresh
+    # Dropping a new marker must not make a media payload visible either.
+    fresh_media = _has_media_marker(fresh)
+    reported_media = _has_media_marker(reported)
+    return {
+        key: reported[key]
+        if reported_media and key in _PAYLOAD_KEYS
+        else _reported_keys(value, reported[key])
+        for key, value in fresh.items()
+        if key in reported and not (fresh_media and key in _PAYLOAD_KEYS)
+    }
+
+
+class _RulePass(_Pass):
+    """Capture callback output without reusing serializer state from a report."""
+
+    def __init__(self, *, aliases: bool = False) -> None:
+        super().__init__(aliases=aliases)
+        self.reported: dict[int, tuple[Any, Mapping[str, Any]]] = {}
+
+    def keep_reported_keys(self, value: Any, reported: Any) -> None:
+        if isinstance(reported, Mapping):
+            self.reported[id(value)] = (value, reported)
+
+    def _resolve(self, value: Any, depth: int = 0) -> Any:
+        key = id(value)
+        resolved = super()._resolve(value, depth)
+        if key in self.reported:
+            resolved = _reported_keys(resolved, self.reported[key][1])
+            if key in self.memo:
+                self.memo[key] = (value, resolved)
+                del self.reported[key]
+        return resolved
+
+
 def capture_properties(
     properties: Any,
     result: Any,
@@ -381,10 +418,11 @@ def capture_properties(
     *,
     arguments: Any = _DROP,
     captured_arguments: Any = None,
+    projected_arguments: bool = False,
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
 ) -> tuple[Any, int | None]:
-    """Detach a rule's output and measure its result using the same pass."""
+    """Detach a rule's output separately from the report used to measure its result."""
     capture = _Pass()
     if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
         capture.memo[id(arguments)] = (arguments, captured_arguments)
@@ -393,15 +431,26 @@ def capture_properties(
         capture.memo[id(result)] = (result, stored_result[0])
     resolved = capture.resolve(source) if has_result else None
     cut = has_result and bool(capture.cut)
-    if projected_result is not _DROP and result is not None:
-        capture.memo[id(result)] = (result, resolved)
-    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
-    if type(properties) is dict and arguments is result and has_result:
+    rule_capture = _RulePass()
+    if arguments is not _DROP and arguments is not None:
+        if projected_arguments:
+            rule_capture.memo[id(arguments)] = (arguments, captured_arguments)
+        else:
+            rule_capture.keep_reported_keys(arguments, captured_arguments)
+    if has_result and result is not None:
+        if (stored_result is not _DROP and stored_result[2]) or (
+            projected_result is not _DROP and projected_result is not result
+        ):
+            rule_capture.memo[id(result)] = (result, resolved)
+        elif stored_result is not _DROP:
+            rule_capture.keep_reported_keys(result, stored_result[0])
+    # Named input keeps its provider view even when the tool returns the same object.
+    if type(properties) is dict and arguments is result and has_result and projected_arguments:
         properties = {
             k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
             for k, v in properties.items()
         }
-    custom = capture.resolve(properties)
+    custom = rule_capture.resolve(properties)
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
@@ -790,12 +839,15 @@ def _is_byte(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
 
 
+def _has_media_marker(v: Mapping[Any, Any]) -> bool:
+    kind = v.get("type")
+    return any(k in v for k in _MEDIA_KEYS) or (isinstance(kind, str) and kind in _MEDIA_TYPES)
+
+
 def _is_media(v: Mapping[Any, Any]) -> bool:
     """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
     kind = v.get("type")
-    return any(k in v for k in _MEDIA_KEYS) or (
-        isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
-    )
+    return _has_media_marker(v) or (isinstance(kind, str) and kind == "Buffer")
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
@@ -824,9 +876,7 @@ def byte_free(value: Any, budget: _Budget | None = None) -> Any:
         if isinstance(v, list):
             return [walk(item) for item in v if not _is_bytes(item)]
         if isinstance(v, dict):
-            media = any(k in _MEDIA_KEYS for k in v) or (
-                isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES
-            )
+            media = _has_media_marker(v)
             return {
                 k: walk(item)
                 for k, item in v.items()

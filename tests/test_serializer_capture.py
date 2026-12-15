@@ -172,7 +172,7 @@ def test_provider_projection_reads_serializer_view(analytics, spans):
 
 
 @pytest.mark.parametrize("spans", [False, True])
-def test_tool_size_and_rule_properties_share_pass(analytics, spans):
+def test_tool_size_and_rule_properties_use_separate_passes(analytics, spans):
     from rudderstack.ai import ToolRule, configure, start_interaction
 
     counts = []
@@ -202,10 +202,10 @@ def test_tool_size_and_rule_properties_share_pass(analytics, spans):
     interaction.record_tool_result("t", result=result, error=False)
     interaction.end()
     props = analytics.one("looked_up")["properties"]
-    assert props["custom"] == {"public": "capture-1"}
+    assert props["custom"] == {"public": "capture-2"}
     assert props["result_size_bytes"] == 22
     assert received == [result]
-    assert counts == ["python"]
+    assert counts == ["python", "python"]
 
 
 @pytest.mark.parametrize("success", [False, True])
@@ -686,7 +686,7 @@ def audit_documented_serializer_behavior(path, text):
         "raw bytes in the result": "test_byte_field_serializer_runs",
         "content capture uses": "test_mcp1_json_only_serializer_keeps_base_callback_values",
         "each serializer runs once": "test_repeated_duck_serializer_runs_once",
-        "repeated references": "test_tool_size_and_rule_properties_share_pass",
+        "repeated references": "test_repeated_duck_serializer_runs_once",
         "pause keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
         "`interaction.pause()` keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
         "later reports serialize": "test_shared_serializer_fixture",
@@ -703,7 +703,7 @@ def audit_documented_serializer_behavior(path, text):
         "`interaction.pause()` is refused": "test_shared_serializer_fixture",
         "known counter limits": "test_shared_serializer_fixture",
         "captured content honours": "test_byte_field_serializer_runs",
-        "each value runs once per report": "test_tool_size_and_rule_properties_share_pass",
+        "each value runs once per report": "test_repeated_duck_serializer_runs_once",
         "failures produce json": "test_serializer_failure_is_null",
         "mcp captures results only": "test_mcp_capture_waits_for_write",
         "serializers called internally": "test_shared_serializer_fixture",
@@ -794,6 +794,10 @@ def audit_declared_documents(setup):
     return problems
 
 
+def python_expectations(case):
+    return {**case["expect"], **case.get("expect_by_sdk", {}).get("python", {})}
+
+
 def exercise_fixture(case, analytics, monkeypatch):
     import asyncio
     import gc
@@ -805,7 +809,7 @@ def exercise_fixture(case, analytics, monkeypatch):
     from test_emit_spans import attrs
 
     setup = dict(case["setup"])
-    expected = {**case["expect"], **case.get("expect_by_sdk", {}).get("python", {})}
+    expected = python_expectations(case)
     if setup["scenario"] == "report_sinks":
         setup["sinks"] = setup.get("sinks_by_sdk", {}).get("python", setup["sinks"])
         expected["decoded"] = {sink: expected["decoded"][sink] for sink in setup["sinks"]}
@@ -1034,8 +1038,11 @@ def exercise_fixture(case, analytics, monkeypatch):
                     pass
                 observed = attrs(analytics.one("ai_otel_span"))["input.value"]
             interaction.end()
-            assert accepted == [None]
-            assert any(e.get("kind") == "pause_refused" and e.get("reason") == "in_callback" for e in errors)
+            assert accepted and all(
+                (snapshot is not None) == expected["pause_accepted"] for snapshot in accepted
+            )
+            for hook in expected["error_hook"]:
+                assert any(all(error.get(key) == item for key, item in hook.items()) for error in errors)
             assert observed == expected["decoded"]["captured_value"]
         elif scenario == "serializer_reentry":
             inner = []
@@ -1117,11 +1124,12 @@ def exercise_fixture(case, analytics, monkeypatch):
             and setup.get("report") != "provider_call"
             and setup.get("report") != "manual_span"
         ):
+            event_name = setup.get("declared_event", "looked_up")
             configure(
                 event_rules={
                     "tools": {
                         "lookup": ToolRule(
-                            "looked_up",
+                            event_name,
                             properties=lambda a, r: {
                                 "captured": a if setup.get("report") == "tool_call" else r
                             },
@@ -1140,12 +1148,13 @@ def exercise_fixture(case, analytics, monkeypatch):
                 interaction.record_tool_result("t", result=value, error=False)
             if scenario == "report_sinks":
                 pause_without_capture()
-            props = analytics.one("looked_up")["properties"]
-            suffix = "input" if setup.get("report") == "tool_call" else "output"
-            sink_values[f"tool_event_{suffix}"] = props["captured"]
-            sink_values[f"rule_properties_{suffix}"] = props["captured"]
-            assert props["captured"] == {"public": "capture-1"}
-            if "result_size" in expected:
+            props = analytics.one(event_name)["properties"]
+            if scenario == "report_sinks":
+                suffix = "input" if setup.get("report") == "tool_call" else "output"
+                sink_values[f"tool_event_{suffix}"] = props["captured"]
+                sink_values[f"rule_properties_{suffix}"] = props["captured"]
+            else:
+                assert props["captured"] == expected["decoded"]["rule_output"]
                 assert props["result_size_bytes"] == expected["result_size"]
         elif scenario == "report_sinks" and setup["report"] == "manual_span":
             with (
@@ -1211,23 +1220,27 @@ def exercise_fixture(case, analytics, monkeypatch):
                 }
             )
             interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[pending])
+            before_restore = len(counts) + len(pending_counts)
             snapshot = interaction.pause()
-            assert pending_counts == ["python"]
             for path in expected["snapshot_absent_paths"]:
                 section, key = path.split(".")
                 assert all(key not in record for record in snapshot.get(section, []))
             if setup["handoff"] == "json_restore":
                 snapshot = json.loads(json.dumps(snapshot))
-                start_interaction(user_id="u", emit_prompt=False, resume=snapshot).end()
+                resumed = start_interaction(user_id="u", emit_prompt=False, resume=snapshot)
             else:
                 interaction.resume()
-                interaction.end()
-            assert counts == pending_counts == ["python"]  # restore invokes no serializer
+                resumed = interaction
+            during_restore = len(counts) + len(pending_counts) - before_restore
+            assert during_restore == expected["serializer_calls"]["during_restore"]
+            resumed.end()
             assert before == expected["decoded"]["before_pause"]
             assert analytics.one("looked_up")["properties"]["captured"] == expected["decoded"]["after_resume"]
-            assert counts == pending_counts == ["python"]
+            assert len(pending_counts) == expected["serializer_calls"]["pending_tool_value"]
             if setup["handoff"] == "json_restore":
                 # JSON restore drops pending arguments; an in-process resume keeps them for the rule.
+                control_case = next(case for case in FIXTURE["cases"] if case["id"] == "L3-pause-in-process")
+                control = python_expectations(control_case)
                 kept_counts = []
                 kept = start_interaction(user_id="u", emit_prompt=False)
                 kept.record_tool_call(
@@ -1238,8 +1251,9 @@ def exercise_fixture(case, analytics, monkeypatch):
                 kept.pause()
                 kept.resume()
                 kept.end()
-                assert kept_counts == ["python"]
-                assert analytics.named("looked_up")[-1]["properties"]["captured"] == before
+                assert len(kept_counts) == control["serializer_calls"]["pending_tool_value"]
+                kept_props = analytics.named("looked_up")[-1]["properties"]
+                assert kept_props["captured"] == control["decoded"]["after_resume"]
         elif scenario == "separate_tool_reports":
             configure(
                 event_rules={
@@ -1348,9 +1362,10 @@ def exercise_fixture(case, analytics, monkeypatch):
                     fields["structuredContent"]["status"] = setup["status"]
                 value, complete = Result(fields), True
             success = setup.get("write", "success") == "success"
+            serializer_calls = expected.get("serializer_calls", {"before_write": 0, "after_write": 1})
 
             def before_write():
-                assert counts == []
+                assert len(counts) == serializer_calls["before_write"]
                 assert seen == []
 
             events = asyncio.run(
@@ -1369,12 +1384,12 @@ def exercise_fixture(case, analytics, monkeypatch):
                 )
             )
             assert len(events) == 2
+            assert len(counts) == serializer_calls["after_write"]
             if not success:
-                assert counts == [] and "captured" not in events[-1][1]
+                assert "captured" not in events[-1][1]
             else:
-                assert counts == ["python"]
-                if "mcp_result" in expected.get("decoded", {}):
-                    assert events[-1][1]["captured"] == expected["decoded"]["mcp_result"]
+                if scenario == "mcp_write":
+                    assert dict(events)["looked_up"]["captured"] == expected["decoded"]["rule_result"]
                 if scenario == "mcp_callback_inputs":
                     assert events[-1][0] == "Lookup"
                     assert len(seen) == 1

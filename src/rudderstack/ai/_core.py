@@ -1714,7 +1714,8 @@ class _ToolCall:
     duration_ms: float | None = None  # None: not measured
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
-    captured_args: Any = None  # detached output of the argument report, never used by rules
+    captured_args: Any = None  # detached output of the argument report
+    projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
@@ -4486,6 +4487,7 @@ class Interaction:
                 server = servers[i] if i < len(servers) and servers[i] else None
                 name, server = _normalise_tool(raw_name, server)
                 arg = args[i] if i < len(args) else None
+                projected_arg = i < len(captured_args) and capture_args[i] is not arg
                 parent = parents[i] if i < len(parents) and parents[i] else parent_tool or None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
                 if (
@@ -4536,6 +4538,7 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
+                        seen.projected_args = projected_arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent
@@ -4556,6 +4559,7 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
+                    projected_args=projected_arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
                     parent_tool=parent,
@@ -4777,7 +4781,7 @@ class Interaction:
                 else detached
             )
             _, size = capture_properties({}, whole, True)
-        call.captured_result = (detached, size)
+        call.captured_result = (detached, size, projection is not call.result)
 
     @sdk_callback
     def _evaluate_tool_rule(
@@ -4818,6 +4822,7 @@ class Interaction:
             call.has_result,
             arguments=call.args,
             captured_arguments=call.captured_args,
+            projected_arguments=call.projected_args,
             **capture_options,
         )
         outcome: dict[str, Any] = {

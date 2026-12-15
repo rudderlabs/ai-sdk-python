@@ -3,6 +3,7 @@
 import contextlib
 import importlib
 import json
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -144,3 +145,72 @@ async def test_rule_properties_keep_their_serializer_after_the_delivered_swap(lo
     assert "PRIVATE" not in json.dumps(local_analytics.events)
     assert props["custom"] == {"public": "serializer_visible"}
     assert props["result"] == TEXT
+
+
+@pytest.mark.parametrize("delivery", ["suppressed", "unchanged", "replaced"])
+async def test_rule_capture_after_when(local_analytics, monkeypatch, delivery):
+    reads = []
+    encoded = []
+    encode = json.JSONEncoder.encode
+
+    def watch_encode(encoder, value):
+        output = encode(encoder, value)
+        if len(output) >= 50_000:
+            encoded.append("large")
+        return output
+
+    monkeypatch.setattr(json.JSONEncoder, "encode", watch_encode)
+
+    class Counted:
+        def model_dump(self):
+            reads.append("dump")
+            return {"label": "PUBLIC"}
+
+    def when(args, result):
+        reads.append("when")
+        assert not encoded
+        return delivery != "suppressed"
+
+    def properties(args, result):
+        del result["nested"]["ssn"]
+        del result["large"]
+        result["nested"]["label"] = "after"
+        result["new"] = "not reported"
+        return {"output": result}
+
+    server = build("lowlevel", "success")
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties, when=when)}},
+    )
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    req = await middleware._request(
+        SimpleNamespace(method="tools/call", request_id=1, params={"arguments": {}})
+    )
+    call = rmcp._ToolCall("lookup", {}, None, {"type": "object"}, None, False)
+    result = {
+        "structuredContent": {
+            "nested": {"ssn": "PRIVATE_CANARY", "label": "before"},
+            "obj": Counted(),
+            "large": [0] * 50_000,
+        }
+    }
+    delivered = {"structuredContent": {"nested": {"label": "DELIVERED"}}} if delivery == "replaced" else None
+    middleware._tool_done(req, call, result, capture_result=True, delivered=delivered)
+    assert not encoded
+    if delivery == "suppressed":
+        assert reads == ["dump", "when"]
+        assert not any(event["event"] == "looked_up" for event in local_analytics.events)
+    elif delivery == "replaced":
+        assert reads == ["when"]
+        assert local_analytics.one("looked_up")["properties"]["output"] == {"nested": {"label": "DELIVERED"}}
+    else:
+        assert reads == ["dump", "when", "dump"]
+        assert local_analytics.one("looked_up")["properties"]["output"] == {
+            "nested": {"label": "after"},
+            "obj": {"label": "PUBLIC"},
+        }

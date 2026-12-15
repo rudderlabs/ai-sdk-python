@@ -2902,6 +2902,7 @@ class _Middleware:
             "error" if is_error else "success",
             _rule_result(original),
             capture=capture,
+            reported=detached,
             capture_result=capture_result,
             # Only a rule's properties read this, so main's full copy is made only when a rule runs.
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
@@ -3013,6 +3014,7 @@ class _Middleware:
         result: Any,
         *,
         capture: Any = None,
+        reported: Mapping[str, Any] | None = None,
         capture_result: bool = True,
         delivered: Any = None,
         timestamp: datetime | None = None,
@@ -3035,14 +3037,19 @@ class _Middleware:
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        from ._call_content import _Pass, byte_free
+        from ._call_content import _Pass, _RulePass, byte_free
 
         detached: Any = {}
         if capture_result:
-            shared = capture or _Pass()
-            if delivered is not _SAME and result is not None:
+            if delivered is not _SAME:
+                shared = capture or _Pass()
                 # What the rule saw as the handler's result is captured as the client received it.
-                shared.memo[id(result)] = (result, shared.resolve(delivered()))
+                if result is not None:
+                    shared.memo[id(result)] = (result, shared.resolve(delivered()))
+            else:
+                shared = _RulePass(aliases=not self.handshake_seen)
+                if reported is not None:
+                    shared.keep_reported_keys(result, reported.get("structuredContent"))
             detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
