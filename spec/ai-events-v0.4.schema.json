@@ -1182,6 +1182,76 @@
     "mcp_fields": {
       "type": "object",
       "description": "Fields any MCP server event may carry. interaction_id and trace_id come from the request's _meta (com.rudderstack/interaction_id; the trace-id of a valid W3C traceparent, else com.rudderstack/trace_id). A client-supplied interaction_id or trace_id counts only as a UUID (8-4-4-4-12 hex digits) or 32 hex digits, in either case and not all zeros; otherwise the server mints interaction_id and sends no trace_id.",
+      "allOf": [
+        {
+          "if": {
+            "required": ["mcp_session_id_source"],
+            "properties": {
+              "mcp_session_id_source": {
+                "const": "client_header"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mcp_session_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
+                    "maxLength": 36
+                  },
+                  {
+                    "pattern": "^[0-9A-Fa-f]{32}",
+                    "maxLength": 32
+                  }
+                ],
+                "not": {
+                  "enum": ["00000000-0000-0000-0000-000000000000", "00000000000000000000000000000000"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["mcp_session_id_source"],
+            "properties": {
+              "mcp_session_id_source": {
+                "const": "client_conversation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mcp_session_id": {
+                "pattern": "^sha256:[0-9a-f]{16}",
+                "maxLength": 23
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["mcp_session_id_source"],
+            "properties": {
+              "mcp_session_id_source": {
+                "const": "inactivity"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mcp_session_id": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                "maxLength": 36,
+                "not": {
+                  "const": "00000000-0000-0000-0000-000000000000"
+                }
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "mcp_session_id": {
           "type": "string",
@@ -1190,7 +1260,7 @@
         },
         "mcp_session_id_source": {
           "enum": ["transport", "client_header", "client_conversation", "inactivity"],
-          "description": "Since v0.4 (SDK-7667). Where mcp_session_id came from: the transport issued it, the client's Mcp-Session-Id header, a hash of the client's conversation ID, or a session minted after 30 minutes without a request. Sent only with mcp_session_id."
+          "description": "Since v0.4 (SDK-7667). Where mcp_session_id came from: the transport issued it, the client's Mcp-Session-Id header, a hash of the client's conversation ID, or a session minted after 30 minutes without a request. Sent only with mcp_session_id. Since SDK-7668, mcp_session_id must have its source's shape: client_header a UUID or 32 hex digits, in either case and not all zeros; client_conversation sha256: plus 16 lowercase hex characters; inactivity a lowercase UUID other than the nil UUID; transport any non-empty string."
         },
         "server_name": {
           "type": "string",
