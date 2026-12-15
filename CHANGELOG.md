@@ -14,6 +14,31 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.20.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.4...v0.20.0) (2026-12-15)
+
+
+### Features
+
+* **mcp:** derive mcp_session_id for requests with no session [SDK-7667] ([#201](https://github.com/rudderlabs/ai-sdk-python/issues/201)) ([943dce5](https://github.com/rudderlabs/ai-sdk-python/commit/943dce5162956c19df0bf92bba9c9d4271ff4da1))
+* **mcp:** send requested field names on mcp_elicitation_completed [SDK-7662] ([#199](https://github.com/rudderlabs/ai-sdk-python/issues/199)) ([f9cd32c](https://github.com/rudderlabs/ai-sdk-python/commit/f9cd32cd7dc26270d59eacdd01fbd40726cf41cd))
+* **pricing:** ship a default model price table [SDK-7666] ([#209](https://github.com/rudderlabs/ai-sdk-python/issues/209)) ([6c9b376](https://github.com/rudderlabs/ai-sdk-python/commit/6c9b376102f529e1b93f6b4cc5d2b0abd83c4316))
+* **spec:** check mcp_session_id against its source [SDK-7668] ([#210](https://github.com/rudderlabs/ai-sdk-python/issues/210)) ([5e7e58b](https://github.com/rudderlabs/ai-sdk-python/commit/5e7e58bcc35f65de1ca03dbaabb7cd6e48dd1b1d))
+
+
+### Bug Fixes
+
+* **langchain:** don't deadlock on re-entry from a finalizer [SDK-7552] ([#205](https://github.com/rudderlabs/ai-sdk-python/issues/205)) ([937d68d](https://github.com/rudderlabs/ai-sdk-python/commit/937d68d5b41facc181c04157aafaf0d51f21d883))
+* **mcp:** time inactivity sessions from request arrival [SDK-7669] ([#207](https://github.com/rudderlabs/ai-sdk-python/issues/207)) ([636610f](https://github.com/rudderlabs/ai-sdk-python/commit/636610fd9b7da9b67b875713466cf3e9fbeed8de))
+* **tracing:** finish and gate anthropic 2.x spans [SDK-7558] ([#206](https://github.com/rudderlabs/ai-sdk-python/issues/206)) ([96c1a72](https://github.com/rudderlabs/ai-sdk-python/commit/96c1a721b172a7e260ee91040b6a4e5efd7cfcbd))
+
+
+### Miscellaneous
+
+* align security scans and repo docs [SDK-7635, SDK-7636, SDK-7642] ([#203](https://github.com/rudderlabs/ai-sdk-python/issues/203)) ([c189fe3](https://github.com/rudderlabs/ai-sdk-python/commit/c189fe39cff8b67ce168e513ef2076c833b472d8))
+* **deps-dev:** bump django from 6.1.1 to 6.1.4 ([#196](https://github.com/rudderlabs/ai-sdk-python/issues/196)) ([3863a1e](https://github.com/rudderlabs/ai-sdk-python/commit/3863a1e003eb9e83b7b43ad650e4c5d66de6536f))
+* **mcp:** pin a blank OAuth client ID as absent [SDK-7671] ([#208](https://github.com/rudderlabs/ai-sdk-python/issues/208)) ([4fa9f6c](https://github.com/rudderlabs/ai-sdk-python/commit/4fa9f6ce42f47e807957f9e4dd8d71d392e0c85c))
+* **mcp:** pin the agent-text trim for separators and Unicode spaces [SDK-6936] ([#202](https://github.com/rudderlabs/ai-sdk-python/issues/202)) ([e524cf1](https://github.com/rudderlabs/ai-sdk-python/commit/e524cf1c1d107dc1e91fd726c681fa398cb2d04a))
+
 ## [0.19.4](https://github.com/rudderlabs/ai-sdk-python/compare/v0.19.3...v0.19.4) (2026-12-14)
 
 
