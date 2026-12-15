@@ -1577,6 +1577,25 @@ class _Call:
     span_id: str | None = None
     content: CallContent | None = None  # masked input and output, until the call event is sent
 
+    def credit_basis(self) -> CreditCall:
+        return CreditCall(
+            provider=self.provider,
+            model=self.raw_model or self.model,
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+            cached_input_tokens=self.cached_input_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            service_tier=self.service_tier,
+            cost_usd=self.cost_usd,
+            cost_source=self.cost_source,
+            call_count=self.call_count,
+            agent_name=self.agent_name,
+            call_purpose=self.call_purpose,
+            fallback_used=self.fallback_used,
+            byok=self.byok,
+        )
+
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         # Capture provider amounts before authoritative usage replaces estimated twin pricing.
@@ -1586,7 +1605,8 @@ class _Call:
         reported_cost = reported.cost_usd if reported.cost_source == "reported" else None
         reported_credits = reported.credits
         reported_credits_explicit = reported.credits_explicit
-        credit_reports = (reported,) if reported_cost is not None else (adapter, span)
+        other = self if reported is later else later
+        credit_reports = (reported, other) if reported_cost is not None else (adapter, span)
         explicit_credits = next((c.credits for c in credit_reports if c.credits_explicit), None)
         self.pricing_revision += 1
         self.matched = True
@@ -3573,23 +3593,7 @@ class Interaction:
                 if current.credits_explicit:
                     return
                 revision = seen.pricing_revision
-                basis = CreditCall(
-                    provider=current.provider,
-                    model=current.raw_model or current.model,
-                    input_tokens=current.input_tokens,
-                    output_tokens=current.output_tokens,
-                    reasoning_tokens=current.reasoning_tokens,
-                    cached_input_tokens=current.cached_input_tokens,
-                    cache_write_tokens=current.cache_write_tokens,
-                    service_tier=current.service_tier,
-                    cost_usd=current.cost_usd,
-                    cost_source=current.cost_source,
-                    call_count=current.call_count,
-                    agent_name=current.agent_name,
-                    call_purpose=current.call_purpose,
-                    fallback_used=current.fallback_used,
-                    byok=current.byok,
-                )
+                basis = current.credit_basis()
                 seen.pricing_active = True
                 seen.credits = None
                 self._lock.release()
@@ -3923,25 +3927,13 @@ class Interaction:
                             current = replace(duplicate)
                             if not duplicate.matched:
                                 current.merge_twin(call)
-                        if current.error_type is not None or not current.usage_known:
+                        if (
+                            current.error_type is not None
+                            or not current.usage_known
+                            or current.credits_explicit
+                        ):
                             return None
-                        basis = CreditCall(
-                            provider=current.provider,
-                            model=current.raw_model or current.model,
-                            input_tokens=current.input_tokens,
-                            output_tokens=current.output_tokens,
-                            reasoning_tokens=current.reasoning_tokens,
-                            cached_input_tokens=current.cached_input_tokens,
-                            cache_write_tokens=current.cache_write_tokens,
-                            service_tier=current.service_tier,
-                            cost_usd=current.cost_usd,
-                            cost_source=current.cost_source,
-                            call_count=current.call_count,
-                            agent_name=current.agent_name,
-                            call_purpose=current.call_purpose,
-                            fallback_used=current.fallback_used,
-                            byok=current.byok,
-                        )
+                        basis = current.credit_basis()
                         if duplicate is not None:
                             duplicate.pricing_active = True
                         self._lock.release()
@@ -4019,14 +4011,6 @@ class Interaction:
                 self._call_seq += max(0, reported_call_count - duplicate.call_count)
                 named = not duplicate.agent_name
                 duplicate.merge_twin(call)
-                if (
-                    priced_basis is not None
-                    and duplicate.error_type is None
-                    and not duplicate.credits_explicit
-                    and (duplicate.cost_usd, duplicate.cost_source)
-                    == (priced_basis.cost_usd, priced_basis.cost_source)
-                ):
-                    duplicate.credits = credits
                 if named and duplicate.agent_name:
                     self._restamp_call(duplicate)
                 # Merging does not advance the sequence that invalidates a generic app hint.
@@ -4085,6 +4069,16 @@ class Interaction:
                 call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
                 publish(duplicate if duplicate is not None else call, output_text)
+            if (
+                duplicate is not None
+                and priced_basis is not None
+                and duplicate.error_type is None
+                and not duplicate.credits_explicit
+            ):
+                if priced_basis != duplicate.credit_basis():
+                    credits = price(duplicate)
+                if not duplicate.credits_explicit:
+                    duplicate.credits = credits
         from ._span import finish_wrapper
 
         finish_wrapper(handle, self, call, content)
