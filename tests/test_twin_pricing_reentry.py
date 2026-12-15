@@ -233,51 +233,60 @@ def test_falsey_credits_hook_is_not_called(analytics):
     assert "credits" not in call
 
 
-@pytest.mark.parametrize("end_during_hook", [False, True])
-def test_overlapping_twins_count_once_at_full_cap(analytics, end_during_hook):
-    span_entered, span_release = threading.Event(), threading.Event()
-    twin_entered, twin_release = threading.Event(), threading.Event()
+@pytest.mark.parametrize("report_order", ["span-first", "wrapper-first"])
+@pytest.mark.parametrize("end_timing", ["after-pricing", "during-merged-hook", "after-first-hook"])
+def test_overlapping_twins_count_once_at_full_cap(analytics, report_order, end_timing):
+    first_entered, first_release = threading.Event(), threading.Event()
+    merged_entered, merged_release = threading.Event(), threading.Event()
     bases = []
 
     def hook(basis):
-        bases.append(basis.input_tokens)
-        if basis.input_tokens == 10:
-            span_entered.set()
-            assert span_release.wait(5)
+        bases.append((basis.input_tokens, basis.cost_usd))
+        if len(bases) == 1:
+            first_entered.set()
+            assert first_release.wait(5)
         else:
-            twin_entered.set()
-            assert twin_release.wait(5)
+            merged_entered.set()
+            assert merged_release.wait(5)
         return basis.input_tokens
 
     configure(emit_llm_calls=True, credits=hook, limits={"max_calls_per_interaction": 1})
     interaction = start_interaction(user_id="u")
     filler = {**CALL, "response_id": "filler", "input_tokens": 1}
     assert interaction.record_call(**filler, credits=1)
+    span_report = (interaction.record_span_call, {**CALL, "cost_usd": 0.5})
+    wrapper_report = (interaction.record_call, {**CALL, "input_tokens": 100})
+    first_report, twin_report = (
+        (span_report, wrapper_report) if report_order == "span-first" else (wrapper_report, span_report)
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
-        span = pool.submit(interaction.record_span_call, **CALL, cost_usd=0.5)
+        first_future = pool.submit(first_report[0], **first_report[1])
         try:
-            assert span_entered.wait(5)
-            wrapper = pool.submit(interaction.record_call, **{**CALL, "input_tokens": 100})
-            assert twin_entered.wait(5)
-            if end_during_hook:
+            assert first_entered.wait(5)
+            twin_future = pool.submit(twin_report[0], **twin_report[1])
+            assert merged_entered.wait(5)
+            if end_timing == "after-first-hook":
+                first_release.set()
+                assert first_future.result(timeout=5)
+            if end_timing != "after-pricing":
                 interaction.end()
         finally:
-            span_release.set()
-            twin_release.set()
-        assert span.result(timeout=5)
-        assert wrapper.result(timeout=5)
-    if not end_during_hook:
+            first_release.set()
+            merged_release.set()
+        assert first_future.result(timeout=5)
+        assert twin_future.result(timeout=5)
+    if end_timing == "after-pricing":
         interaction.end()
 
     response = analytics.one("ai_response_received")["properties"]
     first, merged = [event["properties"] for event in analytics.named("ai_llm_response_received")]
     (group,) = response["usage_breakdown"]
-    assert bases == [10, 100]
+    assert bases == [(10, 0.5) if report_order == "span-first" else (100, None), (100, 0.5)]
     assert response["llm_call_count"] == 2 and response["total_input_tokens"] == 101
     assert group["input_tokens"] == 101
     assert first["credits"] == first["input_tokens"] == 1
     assert merged["input_tokens"] == 100 and merged["cost_usd"] == 0.5
-    if end_during_hook:
+    if end_timing != "after-pricing":
         assert "credits" not in merged and "total_credits" not in response
         assert "credits" not in group
     else:

@@ -3649,14 +3649,13 @@ class Interaction:
                 call.pricing_attempts = 0
                 call.pricing_twin = False
 
-    def _price_unadmitted(self, call: _Call, notices: _PricingLock) -> None:
+    def _price_unadmitted(self, call: _Call, notices: _PricingLock, *, report_identity: int) -> None:
         """Expose reports awaiting admission to twin matching, not to interaction accounting."""
-        identity = id(call)
-        self._unadmitted_calls[identity] = call
+        self._unadmitted_calls[report_identity] = call
         try:
             self._price_credits(call, notices, unadmitted=True)
         finally:
-            self._unadmitted_calls.pop(identity, None)
+            self._unadmitted_calls.pop(report_identity, None)
 
     @staticmethod
     def _closest_twin(call: _Call, candidates: Iterable[_Call]) -> _Call | None:
@@ -3944,7 +3943,7 @@ class Interaction:
                         price_target = call
                 if price_target is None:
                     segment_calls = self._calls
-                    self._price_unadmitted(call, notices)
+                    self._price_unadmitted(call, notices, report_identity=id(report_call))
                     consumed = call.matched and (provisional is None or call.report_sequence >= 0)
                     if not consumed:
                         if self._ended and not (from_span and self.accepts_span_calls):
