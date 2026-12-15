@@ -62,7 +62,7 @@ Optional: `input_method`, `intent` (set before the first model call), `attachmen
 Each answer sends one `ai_response_received` with totals across its model calls, agents
 and tool steps: tokens, cost, latency, models, tool calls and status.
 
-Example: an OpenAI tool loop with two model calls and a registered price.
+Example: an OpenAI tool loop with two model calls priced from a registered rate. Both the answer total and its usage row identify that source.
 
 ```json
 {

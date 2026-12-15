@@ -40,4 +40,4 @@ In the source's **Live Events** view in RudderStack (or the tests above):
 | Event | Count | Notes |
 | --- | --- | --- |
 | `ai_user_prompt_created` | 1 | `feature: cost_example`, no `prompt_text` |
-| `ai_response_received` | 1 | `response_status: success`; `total_cost_usd` equal to the `Cost on <model>` line the script prints; `usage_breakdown[0]` with `provider: openai`, the served `model`, token counts and the same `cost_usd`. With an unpriced `OPENAI_MODEL`, `total_cost_usd` and `cost_usd` are absent |
+| `ai_response_received` | 1 | `response_status: success`; `total_cost_usd` equal to the `Cost on <model>` line the script prints, with `total_cost_source`; `usage_breakdown[0]` with `provider: openai`, the served `model`, token counts and the same `cost_usd` and `cost_source`. The source is `registered` or `default`; an unpriced `OPENAI_MODEL` omits both cost fields and their sources. |
