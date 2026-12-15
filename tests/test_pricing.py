@@ -1,9 +1,18 @@
 import math
+from importlib.resources import files
+from pathlib import Path
 
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai._pricing import clear_prices, estimate_cost, lookup_price, register_price
+from rudderstack.ai._pricing import (
+    _set_default_prices,
+    clear_prices,
+    estimate_cost,
+    lookup_price,
+    price_call,
+    register_price,
+)
 from rudderstack.ai._providers import routed_model
 
 
@@ -14,7 +23,217 @@ def setup_function():
 
 def teardown_function():
     clear_prices()
-    rudderstack.ai.configure(azure_deployment_models=None, capture_content=False)
+    rudderstack.ai.configure(azure_deployment_models=None, capture_content=False, default_prices=True)
+
+
+def default_entry(model="test-model", provider="openai", **overrides):
+    return {"provider": provider, "model": model, "input_per_mtok": 2, "output_per_mtok": 4, **overrides}
+
+
+def test_bundled_price_table_matches_the_spec():
+    spec = Path(__file__).resolve().parents[1] / "spec" / "model-prices-v1.json"
+    assert files(rudderstack.ai).joinpath(spec.name).read_bytes() == spec.read_bytes()
+
+
+def test_uses_default_prices_only_when_enabled():
+    _set_default_prices([default_entry()])
+    rudderstack.ai.configure(default_prices=False)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) is None
+    register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) == 3
+    clear_prices()
+    rudderstack.ai.configure(default_prices=None)
+    assert estimate_cost("openai", "test-model", 1_000_000, 0) == 2
+
+
+def test_default_table_is_lazy_cached_and_can_be_disabled(monkeypatch, tmp_path):
+    table = tmp_path / "model-prices-v1.json"
+    monkeypatch.setattr(rudderstack.ai._pricing, "files", lambda _: tmp_path)
+    _set_default_prices()
+    table.write_text('{"prices":[{"provider":"openai","model":"m","input_per_mtok":1,"output_per_mtok":0}]}')
+    assert estimate_cost("openai", "m", 1_000_000, 0) == 1
+    table.write_text('{"prices":[]}')
+    assert estimate_cost("openai", "m", 1_000_000, 0) == 1
+    _set_default_prices([])
+    assert estimate_cost("openai", "m", 1_000_000, 0) is None
+
+
+def test_missing_default_table_records_unpriced_calls(analytics, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(rudderstack.ai._pricing, "files", lambda _: tmp_path)
+    _set_default_prices()
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1_000_000)
+
+    response = analytics.one("ai_response_received")["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert response["llm_call_count"] == 1 and response["total_input_tokens"] == 1_000_000
+    assert "total_cost_usd" not in response and "total_cost_source" not in response
+    assert "cost_usd" not in call and "cost_source" not in call
+    (tmp_path / "model-prices-v1.json").write_text(
+        '{"prices":[{"provider":"openai","model":"m","input_per_mtok":1,"output_per_mtok":0}]}'
+    )
+    assert estimate_cost("openai", "m", 1_000_000, 0) is None
+    warnings = [record for record in caplog.records if record.name == "rudderstack.ai"]
+    [warning] = warnings
+    assert warning.levelname == "WARNING" and "model-prices-v1.json" in warning.getMessage()
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_version_suffix_rejects_trailing_newline(registered):
+    _set_default_prices([default_entry()])
+    if registered:
+        register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+    assert estimate_cost("openai", "test-model-2026-12-15", 1_000_000, 0) == (3 if registered else 2)
+    assert estimate_cost("openai", "test-model-2026-12-15\n", 1_000_000, 0) is None
+
+
+def test_default_lookup_alias_versions_tags_and_registered_precedence():
+    _set_default_prices(
+        [
+            default_entry(provider="gcp.gemini", input_per_mtok=3),
+            default_entry(provider="google"),
+            default_entry("test-model-20260620", "google", input_per_mtok=5),
+            default_entry("test-model:exact", "google", input_per_mtok=6),
+            default_entry("bad", "google", input_per_mtok=-1),
+            default_entry("null", "google", cached_input_per_mtok=None),
+            default_entry("bad-context", "google", long_context=None),
+            default_entry("anon", ""),
+            None,
+        ]
+    )
+    assert estimate_cost("google", "router/test-model", 1_000_000, 0) == 2
+    assert estimate_cost("gcp.gemini", "test-model", 1_000_000, 0) == 3
+    assert estimate_cost("gcp.gemini", "test-model-20260620-v2", 1_000_000, 0) == 5
+    assert estimate_cost("google", "test-model:exact", 1_000_000, 0) == 6
+    for model in ("test-model:free", "test-model-mini", "bad", "null", "bad-context"):
+        assert estimate_cost("google", model, 1_000_000, 0) is None
+    assert estimate_cost("gcp.vertex_ai", "test-model", 1_000_000, 0) is None
+    assert estimate_cost(None, "anon", 1_000_000, 0) is None
+    register_price("test-model", input_per_mtok=9, output_per_mtok=0)
+    assert price_call("google", "test-model-20260620-v2", 1_000_000, 0) == (9, None, "registered")
+    assert estimate_cost("google", "test-model:free", 1_000_000, 0) == 9
+
+
+def test_default_lookup_cloud_candidates_and_cost_details():
+    _set_default_prices(
+        [
+            default_entry("vendor.test-model-v2:0", "aws.bedrock"),
+            default_entry("us.vendor.test-model-v2:0", "aws.bedrock", input_per_mtok=3),
+            default_entry(
+                provider="azure.ai.openai",
+                tier_multipliers={"batch": 0.5},
+                long_context={
+                    "threshold_tokens": 900_000,
+                    "input_per_mtok": 10,
+                    "output_per_mtok": 8,
+                    "cached_input_per_mtok": 2,
+                    "cache_write_per_mtok": 4,
+                    "cache_write_1h_per_mtok": 6,
+                },
+                server_tool_per_call={"web_search": 0.5},
+            ),
+        ]
+    )
+    rudderstack.ai.configure(azure_deployment_models={"alias": "test-model"})
+    assert estimate_cost("aws.bedrock", "us.vendor.test-model-v2:0", 1_000_000, 0) == 3
+    assert estimate_cost("aws.bedrock", "eu.vendor.test-model-v2:0", 1_000_000, 0) == 2
+    assert price_call(
+        "azure.ai.openai",
+        "alias",
+        1_000_000,
+        1_000_000,
+        200_000,
+        400_000,
+        200_000,
+        service_tier="batch",
+        server_tool_calls={"web_search": 2},
+    ) == (8.2, 1, "default")
+
+
+def test_credits_hook_receives_each_cost_source(analytics):
+    sources = []
+
+    def credits(call):
+        sources.append((call.cost_usd, call.cost_source))
+
+    rudderstack.ai.configure(credits=credits, emit_llm_calls=True)
+    _set_default_prices([default_entry()])
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="test-model", input_tokens=1_000_000)
+        register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+        interaction.record_call(provider="openai", model="test-model", input_tokens=1_000_000)
+        interaction.record_call(provider="openai", model="test-model", cost_usd=0)
+        interaction.record_call(provider="openai", model="unknown")
+        interaction.record_call(provider="openai", model="test-model", error_type="api_error")
+    assert sources == [(2, "default"), (3, "registered"), (0, "reported"), (None, None)]
+    calls = [event["properties"] for event in analytics.named("ai_llm_response_received")]
+    assert [call.get("cost_source") for call in calls] == ["default", "registered", "reported", None, None]
+    assert "total_cost_source" not in analytics.one("ai_response_received")["properties"]
+
+
+@pytest.mark.parametrize("source", ["registered", "default"])
+def test_breakdown_and_total_use_least_certain_priced_call(analytics, source):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    _set_default_prices([default_entry()])
+    if source == "registered":
+        register_price("test-model", input_per_mtok=2, output_per_mtok=4)
+    call = {"provider": "openai", "model": "test-model", "input_tokens": 1_000_000}
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        interaction.record_call(**call, cost_usd=3, error_type="api_error")
+        interaction.record_call(**call)
+        interaction.record_call(**call, error_type="cancelled")
+    reported, estimated, cancelled = analytics.named("ai_llm_response_received")
+    assert reported["properties"]["cost_source"] == "reported"
+    assert estimated["properties"]["cost_source"] == source
+    assert "cost_source" not in cancelled["properties"]
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["total_cost_usd"] == props["usage_breakdown"][0]["cost_usd"] == 5
+    assert props["total_cost_source"] == props["usage_breakdown"][0]["cost_source"] == source
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("wrapper_usage", [False, True])
+@pytest.mark.parametrize("span_reports_cost", [False, True])
+def test_reported_twin_wins_over_estimates_with_credits(
+    analytics, span_first, registered, wrapper_usage, span_reports_cost
+):
+    _set_default_prices([default_entry()])
+    if registered:
+        register_price("test-model", input_per_mtok=3, output_per_mtok=0)
+    rudderstack.ai.configure(credits=lambda call: call.input_tokens if call.cost_source == "reported" else 1)
+    call = {"provider": "openai", "model": "test-model", "started_ns": 100, "ended_ns": 200}
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+        span = {"from_span": True, "cost_usd": 0 if span_reports_cost else None, "input_tokens": 10}
+        wrapper = {
+            "usage_known": wrapper_usage,
+            "input_tokens": 1000 if wrapper_usage else 0,
+            "cost_usd": None if span_reports_cost else 0,
+        }
+        for report in (span, wrapper) if span_first else (wrapper, span):
+            interaction._record(**call, **report)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["total_cost_source"] == props["usage_breakdown"][0]["cost_source"] == "reported"
+    assert props["total_cost_usd"] == 0
+    assert props["total_credits"] == props["total_input_tokens"] == (1000 if wrapper_usage else 10)
+
+
+def test_reentrant_reported_twin_keeps_its_credits(analytics):
+    _set_default_prices([default_entry()])
+    call = {"provider": "openai", "model": "test-model", "response_id": "twin"}
+    with rudderstack.ai.ai_interaction(user_id="u") as interaction:
+
+        def credits(basis):
+            if basis.cost_source == "default":
+                interaction._record(**call, from_span=True, cost_usd=7)
+            return basis.cost_usd
+
+        rudderstack.ai.configure(credits=credits)
+        interaction.record_call(**call, input_tokens=1_000_000)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["total_cost_source"] == "reported"
+    assert props["total_cost_usd"] == props["total_credits"] == 7
 
 
 def test_exact_and_versioned_names_match_case_insensitively():

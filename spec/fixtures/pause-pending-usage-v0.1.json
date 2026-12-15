@@ -86,6 +86,7 @@
     "total_cached_input_tokens": 2,
     "total_cache_write_tokens": 1,
     "total_cost_usd": 0.02,
+    "total_cost_source": "registered",
     "finish_reason": "stop",
     "compaction_count": 1
   },
@@ -3508,6 +3509,7 @@
       "llm_call_count": 3,
       "total_input_tokens": 10,
       "total_cost_usd": 0.01,
+      "total_cost_source": "reported",
       "total_credits": 21
     }
   },
@@ -3756,6 +3758,7 @@
         "llm_call_count": 3,
         "total_input_tokens": 6,
         "total_cost_usd": 0.03,
+        "total_cost_source": "registered",
         "total_credits": 3
       },
       "call_events": [

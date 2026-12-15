@@ -13,6 +13,7 @@ import pytest
 import rudderstack.ai
 from callback_support import reentrant_redactor as reentrant_redactor
 from rudderstack.ai import _core, ai_context, ai_interaction, ai_task, configure, shutdown, start_interaction
+from rudderstack.ai._pricing import _set_default_prices
 from stream_support import buffered_stream as buffered_stream
 
 
@@ -22,6 +23,78 @@ def record(interaction: rudderstack.ai.Interaction) -> None:
 
 def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_pending_failed_cost_restores_only_if_reported(analytics, monkeypatch, legacy):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if props.get("response_status") == "paused":
+            interaction.record_call(provider="openai", model="m", error_type="api_error", cost_usd=3)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    [pending] = snapshot["pending_calls"]
+    if legacy:
+        del pending["cost_explicit"], pending["cost_source"]
+    else:
+        pending.update(cost_explicit=False, cost_source="default")
+    restored = start_interaction(resume=snapshot)
+    restored.resume()
+    restored.end()
+
+    props = last(analytics)
+    [entry] = props["usage_breakdown"]
+    assert entry["error_count"] == 1
+    if legacy:
+        assert props["total_cost_usd"] == entry["cost_usd"] == 3
+        assert props["total_cost_source"] == entry["cost_source"] == "reported"
+    else:
+        assert "total_cost_usd" not in props and "total_cost_source" not in props
+        assert "cost_usd" not in entry and "cost_source" not in entry
+
+
+@pytest.mark.parametrize("stored", ["default", "invalid", None])
+@pytest.mark.parametrize("reported", [False, True])
+def test_pending_cost_source_restores_folded_estimates(analytics, monkeypatch, stored, reported):
+    _set_default_prices([{"provider": "openai", "model": "m", "input_per_mtok": 2, "output_per_mtok": 0}])
+    configure(limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            interaction.record_call(provider="openai", model="first", cost_usd=1)
+            interaction.record_call(
+                provider="openai", model="m", input_tokens=1_000_000, cost_usd=3 if reported else None
+            )
+            interaction.record_call(provider="openai", model="m", input_tokens=1_000_000)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    folded = next(call for call in snapshot["pending_calls"] if call["model"] == "m")
+    assert folded["call_count"] == 2
+    assert folded["cost_source"] == "default"
+    assert folded.get("cost_explicit", False) is reported
+    if stored is None:
+        del folded["cost_source"]
+    else:
+        folded["cost_source"] = stored
+    _set_default_prices([])
+    restored = start_interaction(resume=snapshot)
+    restored.resume()
+    restored.end()
+    expected = "default" if stored == "default" else "reported" if reported else "registered"
+    props = last(analytics)
+    assert props["total_cost_usd"] == (6 if reported else 5)
+    assert props["total_cost_source"] == expected
+    entry = next(entry for entry in props["usage_breakdown"] if entry["model"] == "m")
+    assert entry["cost_source"] == expected
 
 
 @pytest.mark.parametrize("from_span", [False, True])
@@ -270,6 +343,7 @@ def test_restores_shared_pending_usage_without_replaying_call_events(analytics, 
     if unpriced:
         fixture["snapshot"]["pending_calls"][0]["unpriced"] = True
         fixture["expected"].pop("total_cost_usd")
+        fixture["expected"].pop("total_cost_source")
     interaction = start_interaction(resume=fixture["snapshot"])
     assert analytics.events == []
     assert not interaction.record_call(provider="openai", model="m", response_id="late")
@@ -277,6 +351,7 @@ def test_restores_shared_pending_usage_without_replaying_call_events(analytics, 
     assert {key: last(analytics)[key] for key in fixture["expected"]} == fixture["expected"]
     if unpriced:
         assert "total_cost_usd" not in last(analytics)
+        assert "total_cost_source" not in last(analytics)
     assert analytics.named("ai_llm_response_received") == []
     assert last(analytics)["tool_call_count"] == 3
     assert last(analytics)["compaction_count"] == 1

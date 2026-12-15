@@ -542,6 +542,7 @@ def test_openrouter_reported_cost_and_requested_model_win_over_registered_price(
             "error_count": 0,
             "reasoning_tokens": 8,
             "cost_usd": 0.0123,
+            "cost_source": "reported",
         }
     ]
 

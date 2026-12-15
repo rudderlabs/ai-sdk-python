@@ -457,6 +457,7 @@ def test_track_classification_sends_every_field(analytics):
         "classifier_model": "claude-haiku-4-5",
         "classifier_duration_ms": 640,
         "classifier_cost_usd": 0.00042,
+        "classifier_cost_source": "reported",
     }
 
 

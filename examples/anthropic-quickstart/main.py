@@ -20,8 +20,7 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True)
-# No prices ship with rudderstack-ai. Register yours (USD per 1M tokens) to get
-# cost_usd and total_cost_usd; without them events carry tokens only.
+# Override the default list price (USD per 1M tokens).
 register_price(
     "claude-haiku-4-5",
     input_per_mtok=1,

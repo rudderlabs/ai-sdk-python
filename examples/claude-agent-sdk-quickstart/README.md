@@ -2,7 +2,7 @@
 
 Uses `tracked_query` as a drop-in for `claude_agent_sdk.query()`. It yields the same messages and emits events from the final `ResultMessage`.
 
-Cost and per-model usage come from the SDK, so no prices are needed. The agent gets the `lookup_order` tool on the local `orders` MCP server. `mcp_server.py` builds that server with the `mcp` package. Built-in Claude Code tools are disabled.
+Cost and per-model usage come from the Claude Agent SDK (`cost_source: reported`). When it doesn't supply a cost, the SDK uses matching registered or default prices. The agent gets the `lookup_order` tool on the local `orders` MCP server. `mcp_server.py` builds that server with the `mcp` package. Built-in Claude Code tools are disabled.
 
 ## Run
 

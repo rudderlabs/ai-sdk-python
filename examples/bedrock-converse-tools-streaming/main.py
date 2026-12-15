@@ -19,7 +19,7 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True, tool_breakdown=True)
-# No prices ship with rudderstack-ai. A base-model price also covers Bedrock model IDs and
+# Override the default list price. A base-model price also covers Bedrock model IDs and
 # inference profiles (us.anthropic.claude-sonnet-4-5-...). USD per 1M tokens.
 register_price(
     "claude-sonnet-4-5",

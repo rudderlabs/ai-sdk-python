@@ -21,8 +21,8 @@ rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # tool_breakdown adds per-tool counts (tool_breakdown) to ai_response_received.
 configure(analytics=rudder_analytics, capture_content=True, tool_breakdown=True)
 
-# No prices ship with rudderstack-ai. Register yours (USD per 1M tokens; Gemini bills thinking
-# tokens as output). Vertex AI (``google.vertex``) calls need their own price.
+# Override the Gemini API list price (USD per 1M tokens; thinking tokens are output).
+# Vertex AI (``google.vertex``) is priced separately.
 register_price("gemini-3.5-flash-lite", input_per_mtok=0.3, output_per_mtok=2.5, provider="gcp.gemini")
 
 base_url = os.getenv("GEMINI_BASE_URL")

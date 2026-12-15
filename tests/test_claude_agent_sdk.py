@@ -269,6 +269,7 @@ async def test_provider_form_model_usage_matches_observed_assistant_model(analyt
             "cache_write_tokens": 0,
             "error_count": 0,
             "cost_usd": 0.02,
+            "cost_source": "reported",
             "total_tokens": 15,
         }
     ]

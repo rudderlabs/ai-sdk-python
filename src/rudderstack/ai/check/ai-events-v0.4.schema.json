@@ -240,6 +240,13 @@
         "output_tokens",
         "total_tokens"
       ],
+      "dependentSchemas": {
+        "cost_source": {
+          "required": [
+            "cost_usd"
+          ]
+        }
+      },
       "properties": {
         "agent_name": {
           "type": "string"
@@ -323,7 +330,11 @@
         "cost_usd": {
           "type": "number",
           "minimum": 0,
-          "description": "Sum of the entry's priced calls, applying service tier and long-context pricing. Present only when every successful call in the entry was priced; failed and cancelled calls add no cost."
+          "description": "Sum of the entry's priced calls, each the cost its provider, gateway or framework reported, else a price the app registered, else the SDK's default price table, applying service tier and long-context pricing. Present only when every successful call in the entry was priced; failed and cancelled calls add no cost."
+        },
+        "cost_source": {
+          "enum": ["reported", "registered", "default"],
+          "description": "Since v0.4 (SDK-7666). Where cost_usd came from; with several calls, the least certain source among them (default, then registered, then reported). reported: the cost came from the calls themselves (provider, gateway or framework). registered: priced from a price the app registered. default: an estimate from the SDK's default list prices. Sent only with cost_usd."
         },
         "credits": {
           "type": "number",
@@ -433,6 +444,11 @@
         "response_status"
       ],
       "dependentSchemas": {
+        "total_cost_source": {
+          "required": [
+            "total_cost_usd"
+          ]
+        },
         "pause_reason": {
           "properties": {
             "response_status": {
@@ -577,7 +593,11 @@
         "total_cost_usd": {
           "type": "number",
           "minimum": 0,
-          "description": "Sum of the priced calls: each call's provider-, gateway- or framework-reported cost, else its registered price, applying service tier and long-context pricing and including server-tool fees. Present only when every successful call was priced; failed and cancelled calls add no cost. Never a placeholder 0."
+          "description": "Sum of the priced calls: each call's provider-, gateway- or framework-reported cost, else a price the app registered, else the SDK's default price table, applying service tier and long-context pricing and including server-tool fees. Present only when every successful call was priced; failed and cancelled calls add no cost. Never a placeholder 0."
+        },
+        "total_cost_source": {
+          "enum": ["reported", "registered", "default"],
+          "description": "Since v0.4 (SDK-7666). Where total_cost_usd came from: the least certain source among the calls it sums (default, then registered, then reported); see cost_source on ai_llm_response_received. Sent only with total_cost_usd."
         },
         "total_credits": {
           "type": "number",
@@ -754,6 +774,13 @@
         "input_tokens",
         "output_tokens"
       ],
+      "dependentSchemas": {
+        "cost_source": {
+          "required": [
+            "cost_usd"
+          ]
+        }
+      },
       "properties": {
         "call_index": {
           "type": "integer",
@@ -852,7 +879,11 @@
         "cost_usd": {
           "type": "number",
           "minimum": 0,
-          "description": "The provider's or gateway's reported cost, else the registered price, applying service tier and long-context pricing. Absent when the cost is unknown (unpriced, failed or cancelled call)."
+          "description": "The provider's, gateway's or framework's reported cost, else a price the app registered, else the SDK's default price table (list prices, so an estimate), applying service tier and long-context pricing and including server-tool fees. Absent when the cost is unknown (unpriced, failed or cancelled call)."
+        },
+        "cost_source": {
+          "enum": ["reported", "registered", "default"],
+          "description": "Since v0.4 (SDK-7666). Where cost_usd came from. reported: the call itself (provider, gateway or framework). registered: a price the app registered. default: the SDK's default list prices, an estimate that ignores negotiated discounts. Sent only with cost_usd."
         },
         "credits": {
           "type": "number",
@@ -906,6 +937,13 @@
         "outcome",
         "classifier"
       ],
+      "dependentSchemas": {
+        "classifier_cost_source": {
+          "required": [
+            "classifier_cost_usd"
+          ]
+        }
+      },
       "properties": {
         "trigger": {
           "enum": [
@@ -947,6 +985,10 @@
           "type": "number",
           "minimum": 0,
           "description": "Present only when priced. Never added to the interaction's total_cost_usd."
+        },
+        "classifier_cost_source": {
+          "enum": ["reported", "registered", "default"],
+          "description": "Since v0.4 (SDK-7666). Where classifier_cost_usd came from. reported: the app gave the cost. registered: priced from a price the app registered. default: priced from the SDK's default list prices. Sent only with classifier_cost_usd."
         }
       }
     },

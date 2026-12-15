@@ -371,7 +371,11 @@ def test_error_handler_exemption_does_not_cover_new_sdk_callbacks(analytics):
     interaction.end()
     assert [info["kind"] for info in errors] == ["user_callback", "pause_refused"]
     assert errors[1]["reason"] == "in_callback"
-    props = analytics.named("ai_response_received")[-1]["properties"]
-    assert props["llm_call_count"] == 2
-    assert "total_credits" not in props
-    assert any(row["model"] == "nested" and row.get("credits") == 10 for row in props["usage_breakdown"])
+    paused, final = [event["properties"] for event in analytics.named("ai_response_received")]
+    assert paused["llm_call_count"] == 0
+    assert "total_credits" not in paused
+    assert final["llm_call_count"] == 2 and "total_credits" not in final
+    assert [(row["model"], row.get("credits")) for row in final["usage_breakdown"]] == [
+        ("nested", 10),
+        ("outer", None),
+    ]

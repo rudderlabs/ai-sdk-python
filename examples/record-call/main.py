@@ -23,7 +23,7 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True)
-# No prices ship with rudderstack-ai: register yours (USD per 1M tokens) to get total_cost_usd.
+# Set the rate for this example in USD per 1M tokens.
 register_price(MODEL, **PRICE, provider="cohere")
 
 BASE_URL = os.getenv("COHERE_BASE_URL", "https://api.cohere.com")

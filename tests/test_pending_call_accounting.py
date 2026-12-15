@@ -19,7 +19,7 @@ def segments(analytics):
     return [e["properties"] for e in analytics.named("ai_response_received")]
 
 
-def test_credits_reentry_shares_per_call_retry_budget(analytics):
+def test_credits_reentry_shares_episode_retry_budget(analytics):
     armed = False
     attempts = 0
     call = dict(provider="openai", model="gpt-4o", response_id="budget", input_tokens=10, **WINDOW)

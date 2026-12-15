@@ -2,7 +2,7 @@
 
 Wraps `openai.OpenAI` with `wrap_openai(..., stream_usage=True)` for a plain and a streamed answer. `track_action` adds thumbs-up feedback.
 
-No prices are registered, so events carry tokens and no cost. See the [main README](../../docs/events.md#cost) for `register_price`.
+No prices are registered, so matching models use the bundled list prices (`cost_source: default`). See [Cost](../../docs/events.md#cost) for `register_price` overrides.
 
 ## Run
 

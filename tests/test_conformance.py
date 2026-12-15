@@ -33,6 +33,7 @@ from rudderstack.ai import (
     track_limit_reached,
     track_score,
 )
+from rudderstack.ai._pricing import _set_default_prices
 from rudderstack.ai._version import __version__
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.bedrock import wrap_bedrock
@@ -1046,6 +1047,7 @@ async def test_conformance(server, scenario):
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
     client = Client(write_key=write_key, host=server.url, sync_mode=True, max_retries=0)
     reset()
+    _set_default_prices(scenario.get("default_prices", []))
     config = scenario.get("config", {})
     rudderstack.ai.configure(
         analytics=client,
@@ -1056,6 +1058,7 @@ async def test_conformance(server, scenario):
         emit_task_started=config.get("emit_task_started", False),
         tool_breakdown=config.get("tool_breakdown", False),
         identity_from_cookies=config.get("identity_from_cookies", True),
+        default_prices=config.get("default_prices", True),
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
         classifier=classifier_config(config),

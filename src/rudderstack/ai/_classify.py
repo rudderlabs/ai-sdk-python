@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._errors import defer_reports, report, report_sdk
 from ._otel import suppress_instrumentation
-from ._pricing import estimate_cost, round_half_up
+from ._pricing import PriceSource, price_call, round_half_up
 from ._redact import has_sensitive
 
 if TYPE_CHECKING:
@@ -340,6 +340,7 @@ class Labels:
     model: str | None = None
     duration_ms: int = 0
     cost_usd: float | None = None
+    cost_source: PriceSource | None = None
 
 
 def parse_reply(text: str) -> dict[str, Any] | None:
@@ -470,9 +471,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         report_sdk("user_callback", "classifier", "the classifier reply is not a JSON object; no event")
         return None
     model = _field(reply, "model") or classifier.model
-    cost = None
-    if usage is not None:
-        cost = estimate_cost(provider, model, tokens[0], tokens[1], read, write, write_1h)
+    priced = price_call(provider, model, *tokens, read, write, write_1h) if usage is not None else None
     return Labels(
         parsed["intent"],
         parsed["outcome"],
@@ -480,7 +479,8 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         "model",
         model,
         _ms(started),
-        cost,
+        priced[0] if priced is not None else None,
+        priced[2] if priced is not None else None,
     )
 
 
@@ -604,6 +604,7 @@ def event_properties(
     props["classifier_duration_ms"] = labels.duration_ms
     if labels.cost_usd is not None:
         props["classifier_cost_usd"] = labels.cost_usd
+        props["classifier_cost_source"] = labels.cost_source
     return props
 
 

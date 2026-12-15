@@ -388,15 +388,27 @@ spec:
     - id: total_cost_usd
       name: total_cost_usd
       type: number
-      description: Cost of the answer in USD (decimal). Sent only when every successful call was priced.
+      description: Cost of the answer in USD (decimal), the sum of each call's reported cost, else its registered price, else the SDK's default price. Sent only when every successful call was priced.
       config:
         minimum: 0
+    - id: total_cost_source
+      name: total_cost_source
+      type: string
+      description: Where total_cost_usd came from, the least certain source among its calls (default, then registered, then reported). Sent only with total_cost_usd.
+      config:
+        enum: [reported, registered, default]
     - id: cost_usd
       name: cost_usd
       type: number
-      description: Cost of a call or usage_breakdown entry in USD (decimal), as the provider or gateway reported it, else from the registered price. Absent when unknown.
+      description: Cost of a call or usage_breakdown entry in USD (decimal), as the provider, gateway or framework reported it, else from a registered price, else from the SDK's default price table. Absent when unknown.
       config:
         minimum: 0
+    - id: cost_source
+      name: cost_source
+      type: string
+      description: Where cost_usd came from. reported is the call itself, registered a price the app registered, default the SDK's default list prices (an estimate). Sent only with cost_usd.
+      config:
+        enum: [reported, registered, default]
     - id: total_credits
       name: total_credits
       type: number
@@ -505,6 +517,12 @@ spec:
       description: Classifier call cost when priced. Never part of the interaction's total_cost_usd.
       config:
         minimum: 0
+    - id: classifier_cost_source
+      name: classifier_cost_source
+      type: string
+      description: Where classifier_cost_usd came from. reported is the app, registered a price the app registered, default the SDK's default list prices. Sent only with classifier_cost_usd.
+      config:
+        enum: [reported, registered, default]
 
     # Quality scores (ai_interaction_scored)
     - id: evaluation_name

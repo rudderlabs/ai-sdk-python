@@ -1,17 +1,21 @@
-"""Customer-supplied model prices, used when a framework doesn't report cost.
-
-Prices are customer-supplied USD per 1M tokens because rates vary and change.
-Without a registered price, events carry tokens only and omit ``total_cost_usd``.
-"""
+"""Registered and bundled model prices, used when a framework doesn't report cost."""
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from typing import Any
+from importlib.resources import files
+from typing import Any, Literal
+
+PriceSource = Literal["registered", "default"]
+CostSource = Literal["reported", "registered", "default"]
+
+logger = logging.getLogger("rudderstack.ai")
 
 SERVICE_TIERS = frozenset({"batch", "flex", "standard", "fast", "other"})
 """Spec ``service_tier`` values."""
@@ -83,6 +87,8 @@ _VERSION_SUFFIX = re.compile(
 )
 
 _PRICES: dict[tuple[str | None, str], Price] = {}
+_default_entries: Sequence[object] | None = None
+_default_table: dict[str, dict[tuple[str | None, str], Price]] | None = None
 # Azure deployment name -> registered model name, for price lookup only (configure(azure_deployment_models)).
 _AZURE_DEPLOYMENT_MODELS: dict[str, str] = {}
 _BEDROCK_PROFILE_PREFIXES = ("us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "in.", "global.")
@@ -174,6 +180,31 @@ def register_price(
     """
     if not model:
         raise ValueError("register_price: model must be a non-empty string")
+    price = _build_price(
+        input_per_mtok=input_per_mtok,
+        output_per_mtok=output_per_mtok,
+        cached_input_per_mtok=cached_input_per_mtok,
+        cache_write_per_mtok=cache_write_per_mtok,
+        cache_write_1h_per_mtok=cache_write_1h_per_mtok,
+        tier_multipliers=tier_multipliers,
+        long_context=long_context,
+        server_tool_per_call=server_tool_per_call,
+    )
+    with _lock:
+        _PRICES[((provider or "").lower() or None, model.lower())] = price
+
+
+def _build_price(
+    *,
+    input_per_mtok: float,
+    output_per_mtok: float,
+    cached_input_per_mtok: float | None = None,
+    cache_write_per_mtok: float | None = None,
+    cache_write_1h_per_mtok: float | None = None,
+    tier_multipliers: Mapping[str, float] | None = None,
+    long_context: LongContextPrice | Mapping[str, Any] | None = None,
+    server_tool_per_call: Mapping[str, float] | None = None,
+) -> Price:
     _check_rates(
         "",
         input_per_mtok=input_per_mtok,
@@ -199,8 +230,7 @@ def register_price(
             if not _valid(fee):
                 raise ValueError(f"register_price: server_tool_per_call.{kind} must be >= 0")
             fees[str(kind)] = float(fee)
-    key = ((provider or "").lower() or None, model.lower())
-    price = Price(
+    return Price(
         input_per_mtok,
         output_per_mtok,
         cached_input_per_mtok,
@@ -210,8 +240,6 @@ def register_price(
         long,
         fees,
     )
-    with _lock:
-        _PRICES[key] = price
 
 
 def register_prices(prices: Mapping[str, Mapping[str, Any] | Price]) -> None:
@@ -288,30 +316,111 @@ def _provider_rank(registered: str | None, provider: str) -> int | None:
     return None
 
 
-def lookup_price(provider: str | None, model: str | None) -> Price | None:
-    """Find the price for a call: the longest name matching it; on ties the provider, then its alias, wins."""
+def _set_default_prices(entries: Sequence[object] | None = None) -> None:
+    with _lock:
+        global _default_entries, _default_table
+        _default_entries = entries
+        _default_table = None
+
+
+_PRICE_FIELDS = frozenset(field.name for field in fields(Price))
+_CONTEXT_FIELDS = frozenset(field.name for field in fields(LongContextPrice))
+_TOKEN_RATE_FIELDS = _CONTEXT_FIELDS - {"threshold_tokens"}
+_VARIANT_TAG = re.compile(r":[a-z]")
+
+
+def _default_prices() -> dict[str, dict[tuple[str | None, str], Price]]:
+    global _default_table
+    if _default_table is None:
+        entries = _default_entries
+        if entries is None:
+            try:
+                resource = files(__package__).joinpath("model-prices-v1.json")
+                entries = json.loads(resource.read_bytes())["prices"]
+                if not isinstance(entries, list):
+                    raise ValueError("expected a list of model prices")
+            except (ImportError, KeyError, OSError, TypeError, ValueError) as exc:
+                _default_table = {}
+                logger.warning("Could not load bundled model prices: %s", exc)
+                return _default_table
+        table: dict[str, dict[tuple[str | None, str], Price]] = {}
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            provider, model = entry.get("provider"), entry.get("model")
+            if not (isinstance(provider, str) and provider and isinstance(model, str) and model):
+                continue
+            rates = {key: entry[key] for key in _PRICE_FIELDS if key in entry}
+            if any(rates[key] is None for key in _TOKEN_RATE_FIELDS & rates.keys()):
+                continue
+            if "long_context" in rates:
+                long = rates["long_context"]
+                if not isinstance(long, Mapping) or any(
+                    long[key] is None for key in _TOKEN_RATE_FIELDS & long.keys()
+                ):
+                    continue
+                rates["long_context"] = {key: long[key] for key in _CONTEXT_FIELDS if key in long}
+            try:
+                price = _build_price(**rates)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            provider = provider.lower()
+            table.setdefault(_service(provider), {})[provider, model.lower()] = price
+        _default_table = table
+    return _default_table
+
+
+def _best_price(
+    prices: Mapping[tuple[str | None, str], Price],
+    provider: str,
+    models: list[str],
+    *,
+    default: bool = False,
+) -> Price | None:
+    best: tuple[int, int, int] | None = None
+    result: Price | None = None
+    for position, candidate in enumerate(models):
+        tagged = default and _VARIANT_TAG.search(candidate) is not None
+        for (key_provider, key_model), price in prices.items():
+            rank = _provider_rank(key_provider, provider)
+            if rank is None:
+                continue
+            score = (len(key_model), rank, 0 if default else -position)
+            if (best is None or score > best) and (
+                candidate == key_model
+                or (
+                    not tagged
+                    and candidate.startswith(key_model)
+                    and _VERSION_SUFFIX.fullmatch(candidate[len(key_model) :])
+                )
+            ):
+                best, result = score, price
+    return result
+
+
+def _lookup_price(provider: str | None, model: str | None) -> tuple[Price, PriceSource] | None:
+    from ._core import _config
+
     if not model:
         return None
     model = model.lower()
     provider = (provider or "").lower()
     with _lock:
         models = _model_candidates(provider, model)
-        candidates = [
-            ((len(key_model), score, -position), price)
-            for (key_provider, key_model), price in _PRICES.items()
-            for position, candidate_model in enumerate(models)
-            if (score := _provider_rank(key_provider, provider)) is not None
-            and (
-                candidate_model == key_model
-                or (
-                    candidate_model.startswith(key_model)
-                    and _VERSION_SUFFIX.match(candidate_model[len(key_model) :])
-                )
-            )
-        ]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda c: c[0])[1]
+        registered = _best_price(_PRICES, provider, models)
+        if registered is not None:
+            return registered, "registered"
+        if not _config.default_prices:
+            return None
+        bucket = _default_prices().get(_service(provider))
+        default = _best_price(bucket, provider, models, default=True) if bucket else None
+        return (default, "default") if default is not None else None
+
+
+def lookup_price(provider: str | None, model: str | None) -> Price | None:
+    """Find the matching registered price, else the matching default list price if enabled."""
+    found = _lookup_price(provider, model)
+    return found[0] if found is not None else None
 
 
 def estimate_cost(
@@ -326,7 +435,7 @@ def estimate_cost(
     service_tier: str | None = None,
     server_tool_calls: Mapping[str, int] | None = None,
 ) -> float | None:
-    """Cost in USD, or ``None`` when the model has no registered price.
+    """Cost in USD from a registered price or, if enabled, a default price; ``None`` when unpriced.
 
     ``input_tokens`` includes cached and cache-write tokens; ``cache_write_1h_tokens`` are the one-hour
     part of ``cache_write_tokens``. Applies the price's long-context rates, the ``service_tier``'s
@@ -357,14 +466,15 @@ def price_call(
     *,
     service_tier: str | None = None,
     server_tool_calls: Mapping[str, int] | None = None,
-) -> tuple[float, float | None] | None:
-    """``(cost, server-tool fees)`` of a call; ``None`` for an unpriced model.
+) -> tuple[float, float | None, PriceSource] | None:
+    """``(cost, server-tool fees, source)`` of a call; ``None`` for an unpriced model.
 
     The fees are ``None`` when it made no server-tool call or one of a kind without a fee.
     """
-    price = lookup_price(provider, model)
-    if price is None:
+    found = _lookup_price(provider, model)
+    if found is None:
         return None
+    price, source = found
     long = price.long_context
     rates: Price | LongContextPrice = (
         long if long is not None and input_tokens > long.threshold_tokens else price
@@ -387,7 +497,7 @@ def price_call(
     fees: float | None = None
     if used and all(kind in fees_by_kind for kind in used):
         fees = round_cost(sum(n * fees_by_kind[kind] for kind, n in used.items()))
-    return round_cost(tokens * multiplier + (fees or 0.0)), fees
+    return round_cost(tokens * multiplier + (fees or 0.0)), fees, source
 
 
 @dataclass(frozen=True)
@@ -408,6 +518,7 @@ class CreditCall:
     call_purpose: str | None
     fallback_used: bool | None
     byok: bool | None
+    cost_source: CostSource | None = None
 
 
 CreditsFn = Callable[[CreditCall], float | None]

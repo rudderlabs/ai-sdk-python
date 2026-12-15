@@ -22,15 +22,23 @@ for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/a
   rudderstack/ai/litellm.py rudderstack/ai/middleware.py rudderstack/ai/_cookies.py \
   rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py rudderstack/ai/testing.py \
   rudderstack/ai/check/__main__.py rudderstack/ai/check/ai-events-v0.4.schema.json \
-  rudderstack/ai/check/ai-client-events-v0.2.schema.json; do
+  rudderstack/ai/check/ai-client-events-v0.2.schema.json rudderstack/ai/model-prices-v1.json; do
   grep -qE "^${required}[[:space:]]" <<<"$contents" || { echo "wheel is missing $required" >&2; exit 1; }
 done
+if ! grep -qE '\.dist-info/licenses/THIRD-PARTY-NOTICES[[:space:]]' <<<"$contents"; then
+  echo "wheel is missing THIRD-PARTY-NOTICES" >&2
+  exit 1
+fi
 if grep -qE '^rudderstack/__init__.py[[:space:]]' <<<"$contents"; then
   echo "wheel must not ship rudderstack/__init__.py: it would shadow rudder-sdk-python" >&2
   exit 1
 fi
 # Listing captured first: `grep -q` exiting early would SIGPIPE tar and, with pipefail, hide a match.
 sdist_contents=$(tar -tzf "$sdist")
+if ! grep -qE '/THIRD-PARTY-NOTICES$' <<<"$sdist_contents"; then
+  echo "sdist is missing THIRD-PARTY-NOTICES" >&2
+  exit 1
+fi
 if grep -qE '/src/rudderstack/__init__.py$' <<<"$sdist_contents"; then
   echo "sdist must not ship src/rudderstack/__init__.py" >&2
   exit 1

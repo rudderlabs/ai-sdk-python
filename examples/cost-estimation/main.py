@@ -1,6 +1,7 @@
-"""Cost: register your model prices once, and every ai_response_received carries total_cost_usd.
+"""Cost: override bundled prices with registered rates for ai_response_received.
 
 estimate_cost prices the same usage yourself, for budgets or a what-if on another model.
+The mock test uses example-unpriced-model to show what happens when neither price table matches.
 """
 
 import os
@@ -23,7 +24,7 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 configure(analytics=rudder_analytics)
 
-# No prices ship with the package: use your own (USD per million tokens). A name also prices its dated
+# Override the bundled list prices (USD per million tokens). A name also prices its dated
 # versions (gpt-4.1-mini prices gpt-4.1-mini-2025-04-14), never a longer model name.
 register_prices(
     {

@@ -58,6 +58,7 @@ from ._errors import (
 )
 from ._json_safe import Walked, app_map, client_safe
 from ._pricing import (
+    CostSource,
     CreditCall,
     CreditsFn,
     Price,
@@ -257,6 +258,7 @@ class _Config:
     emit_task_started: bool = False
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
+    default_prices: bool = True
     redact: Callable[[str], str] | bool = True
     tool_rules: dict[str, ToolRule] | None = None
     classifier: Classifier | None = None
@@ -330,6 +332,7 @@ def configure(
     *,
     analytics: AnalyticsClient | None = _UNSET,
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
+    default_prices: bool | None = _UNSET,
     credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool | CaptureContent = _UNSET,
@@ -357,10 +360,14 @@ def configure(
         credits: Price successful calls in app credits after USD pricing; None clears the hook.
             Must be side-effect free and idempotent: re-entrant enrichment inside the hook or
             concurrent enrichment from another thread can change usage/pricing metadata and run
-            it more than once per call. After 3 attempts credits are omitted and on_error receives
-            kind ``credits_unstable``, where ``credits``.
+            it more than once per call. Each unsettled pricing episode has 3 attempts; a twin
+            shares that budget only if it merges before the episode settles.
+            If the latest basis cannot be priced within that budget, credits are omitted and on_error
+            receives kind ``credits_unstable``, where ``credits``.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
-            "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
+            "cache_write_per_mtok": ..., "provider": ...}}``, added to the registry and used before defaults.
+        default_prices: Use bundled list prices when no registered price matches. On by default;
+            ``None`` restores the default.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
             are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
@@ -459,6 +466,8 @@ def configure(
         _config.credits = credits
     if prices:
         register_prices(prices)
+    if default_prices is not _UNSET:
+        _config.default_prices = True if default_prices is None else default_prices
     if deployments is not None:
         set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:
@@ -1533,6 +1542,7 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     cost_explicit: bool = False  # USD supplied by the report, not usage pricing
+    cost_source: CostSource | None = None
     raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
@@ -1551,11 +1561,13 @@ class _Call:
     answer_filtered: bool = False
     call_event_pending: bool = False
     pricing_revision: int = 0
-    pricing_active: bool = False
+    pricing_active: int | None = None
+    pricing_attempts: int = 0
+    pricing_twin: bool = False
     report_sequence: int = -1
     order: int = 0  # its stamp in the segment's order of model and tool calls
     credits: float | None = None
-    credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
+    credits_explicit: bool = False
     call_purpose: str | None = None
     fallback_used: bool | None = None
     byok: bool | None = None
@@ -1569,14 +1581,36 @@ class _Call:
     span_id: str | None = None
     content: CallContent | None = None  # masked input and output, until the call event is sent
 
+    def credit_basis(self) -> CreditCall:
+        return CreditCall(
+            provider=self.provider,
+            model=self.raw_model or self.model,
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+            cached_input_tokens=self.cached_input_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            service_tier=self.service_tier,
+            cost_usd=self.cost_usd,
+            cost_source=self.cost_source,
+            call_count=self.call_count,
+            agent_name=self.agent_name,
+            call_purpose=self.call_purpose,
+            fallback_used=self.fallback_used,
+            byok=self.byok,
+        )
+
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         # Capture provider amounts before authoritative usage replaces estimated twin pricing.
         adapter = self if later.from_span else later
         span = later if later.from_span else self
-        explicit_cost = next((c.cost_usd for c in (adapter, span) if c.cost_explicit), None)
-        explicit_credits = next((c.credits for c in (adapter, span) if c.credits_explicit), None)
+        reported = later if later.cost_source == "reported" else self
+        reported_cost = reported.cost_usd if reported.cost_source == "reported" else None
+        failed_cost = next((report.cost_usd for report in (adapter, span) if report.cost_explicit), None)
         self.pricing_revision += 1
+        self.pricing_active = None
+        self.pricing_twin = True
         self.matched = True
         self.span_id = self.span_id or later.span_id
         self.span_source = self.span_source or later.span_source
@@ -1584,27 +1618,37 @@ class _Call:
         # The adapter's view of the call wins; a span fills in what it lacks.
         self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
-        adapter = self if later.from_span else later
-        if later.usage_known and ((adapter is later and later.error_type is None) or not self.usage_known):
-            self._take_usage(later, later.cost_usd)
+        takes_usage = later.usage_known and (
+            (adapter is later and later.error_type is None) or not self.usage_known
+        )
+        if takes_usage:
+            self._take_usage(later)
         if self.cost_usd is None and self.error_type is None and not self.usage_known:
             self.cost_usd, self.cost_explicit = later.cost_usd, later.cost_explicit
+            self.cost_source = later.cost_source
         # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
         if later.error_type is not None or not later.from_span:
             self.error_type, self.error_count = later.error_type, later.error_count
         if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
             self.finish_reason = later.finish_reason
         if self.error_type is not None:
-            self.cost_usd, self.cost_explicit = explicit_cost, explicit_cost is not None
-            self.credits, self.credits_explicit = explicit_credits, explicit_credits is not None
+            self.cost_usd, self.cost_explicit = failed_cost, failed_cost is not None
+            self.cost_source = "reported" if failed_cost is not None else None
             self.server_tool_cost_usd = None
+            credit_owner = adapter
+        else:
+            credit_owner = later if takes_usage else self
+            if self.cost_source != "reported" and reported_cost is not None:
+                self.cost_usd, self.cost_explicit, self.cost_source = reported_cost, True, "reported"
+                self.server_tool_cost_usd = None
+        other = self if credit_owner is later else later
+        self.credits = next((c.credits for c in (credit_owner, other) if c.credits_explicit), None)
+        self.credits_explicit = self.credits is not None
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
-        if self.credits is None and self.error_type is None and not self.usage_known:
-            self.credits, self.credits_explicit = later.credits, later.credits_explicit
         for name in (
             "call_purpose",
             "fallback_used",
@@ -1618,18 +1662,19 @@ class _Call:
         tokens = [t for t in (self.answer_first_token_ns, later.answer_first_token_ns) if t is not None]
         self.answer_first_token_ns = min(tokens, default=None)
 
-    def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+    def _take_usage(self, other: _Call) -> None:
         self.cost_explicit = other.cost_explicit
+        self.cost_source = other.cost_source
         self.raw_model = other.raw_model or other.model
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
         self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
-        self.cache_write_tokens, self.cost_usd, self.usage_known = other.cache_write_tokens, cost_usd, True
+        self.cache_write_tokens = other.cache_write_tokens
+        self.cost_usd, self.usage_known = other.cost_usd, True
         self.cache_write_1h_tokens = other.cache_write_1h_tokens
         self.service_tier = other.service_tier or self.service_tier
         self.server_tool_call_count = other.server_tool_call_count
         self.server_tool_cost_usd = other.server_tool_cost_usd
-        self.credits, self.credits_explicit = other.credits, other.credits_explicit
 
     def twin_distance(self, later: _Call) -> int | None:
         """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
@@ -1682,7 +1727,9 @@ def _fold_call(into: _Call, call: _Call) -> None:
     )
     if fold.unpriced_ok:
         into.cost_usd = None
+        into.cost_source = None
     elif into.cost_usd is not None or call.cost_usd is not None:
+        into.cost_source = _least_certain_source((into, call))
         into.cost_usd = (into.cost_usd or 0.0) + (call.cost_usd or 0.0)
     if fold.uncredited_ok:
         into.credits = None
@@ -1777,7 +1824,8 @@ _PENDING_CALL_FIELDS = (
     ("cache_write_tokens", "cache_write_tokens", "i"),
     ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
     ("cost_usd", "cost_usd", "pf"),
-    ("cost_explicit", "cost_explicit", "b"),
+    ("cost_explicit", "cost_explicit", "pb"),
+    ("cost_source", "cost_source", "s"),
     ("finish_reason", "finish_reason", "s"),
     ("error_type", "error_type", "s"),
     ("response_id", "response_id", "s"),
@@ -1905,6 +1953,7 @@ _RESERVED_PROPERTIES = frozenset(
         "total_cached_input_tokens",
         "total_cache_write_tokens",
         "total_cost_usd",
+        "total_cost_source",
         "finish_reason",
         "error_type",
         "intent",
@@ -2997,6 +3046,7 @@ class Interaction:
         self._span_response_source: _Call | None = None
         self._answer_source: _Call | None = None
         self._calls: list[_Call] = []  # at most max_calls_per_interaction, then folded into _overflow
+        self._unadmitted_calls: dict[int, _Call] = {}
         self._overflow: dict[tuple[str | None, ...], _Call] = {}
         self._pending_overflow: dict[tuple[str | None, ...], _Call] = {}
         self._call_count = 0  # every call recorded, stored or folded
@@ -3270,6 +3320,7 @@ class Interaction:
             self._pending_prompt = props
             self._prompt_time = datetime.now(UTC)
 
+    @sdk_pricing
     def _add_agent(
         self, provider: str | None, model: str | None, response_id: str, agent_name: str | None
     ) -> None:
@@ -3351,7 +3402,7 @@ class Interaction:
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
             cache_write_1h_tokens: One-hour cache-write tokens (part of ``cache_write_tokens``), priced
                 at ``cache_write_1h_per_mtok``.
-            cost_usd: Cost reported by the framework. Wins over registered prices. A failed call
+            cost_usd: Cost reported by the framework. Wins over estimated costs. A failed call
                 without one stays unpriced.
             call_count: Number of calls this record stands for.
             error_count: Failed calls this aggregate represents. Defaults to ``call_count`` when
@@ -3376,7 +3427,7 @@ class Interaction:
                 under the same rule.
             integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
             service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
-                normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
+                normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Estimated costs
                 apply its multiplier.
             credits: App credits for this call; overrides the configured credit hook.
             call_purpose: App-set purpose; included in the usage grouping.
@@ -3507,21 +3558,22 @@ class Interaction:
             isinstance(new, bool) and old != new
             for old, new in ((seen.fallback_used, fallback), (seen.byok, own_byok))
         )
-        if not enriches:
+        priced = None if seen.error_type == "cancelled" else credits_of(credits)
+        explicit = priced is not None
+        if not enriches and not (
+            explicit and seen.matched and not seen.credits_explicit and seen.pricing_active is not None
+        ):
             return
         agent = seen.agent_name if seen.agent_name is not None else agent_name
         purpose = seen.call_purpose if seen.call_purpose is not None else purpose
         fallback = fallback if isinstance(fallback, bool) else seen.fallback_used
         own_byok = own_byok if isinstance(own_byok, bool) else seen.byok
-        priced = None if seen.error_type == "cancelled" else credits_of(credits)
-        explicit = priced is not None
         if (
             priced is None
             and seen.error_type is not None
             and (seen.error_type != "cancelled" or seen.credits_explicit)
         ):
             priced = seen.credits
-        hook = _config.credits
         metadata = (agent, purpose, fallback, own_byok)
         seen.pricing_revision += 1
         # Nested repeats must see this enrichment and price the combined metadata.
@@ -3529,65 +3581,15 @@ class Interaction:
         seen.agent_name, seen.call_purpose, seen.fallback_used, seen.byok = metadata
         if named:
             self._restamp_call(seen)
-        if (
-            priced is None
-            and not seen.credits_explicit
-            and not seen.pricing_active
-            and hook
-            and seen.error_type is None
-            and seen.usage_known
-        ):
-            for _attempt in range(3):
-                current = replace(seen)
-                if current.error_type is not None or not current.usage_known:
-                    priced = None
-                    break
-                if current.credits_explicit:
-                    return
-                revision = seen.pricing_revision
-                basis = CreditCall(
-                    provider=current.provider,
-                    model=current.raw_model or current.model,
-                    input_tokens=current.input_tokens,
-                    output_tokens=current.output_tokens,
-                    reasoning_tokens=current.reasoning_tokens,
-                    cached_input_tokens=current.cached_input_tokens,
-                    cache_write_tokens=current.cache_write_tokens,
-                    service_tier=current.service_tier,
-                    cost_usd=current.cost_usd,
-                    call_count=current.call_count,
-                    agent_name=current.agent_name,
-                    call_purpose=current.call_purpose,
-                    fallback_used=current.fallback_used,
-                    byok=current.byok,
-                )
-                seen.pricing_active = True
-                seen.credits = None
-                self._lock.release()
-                failed = False
-                try:
-                    raw = hook(basis)
-                    priced = credits_of(raw)
-                    if raw is not None and priced is None:
-                        raise ValueError("credits hook must return a finite nonnegative amount or None")
-                except Exception as exc:
-                    priced = None
-                    failed = True
-                    report("user_callback", "credits", exc)
-                finally:
-                    self._lock.acquire()
-                    seen.pricing_active = False
-                if failed or revision == seen.pricing_revision:
-                    break
-            else:
-                priced = None
-                notices.append(RuntimeError("pricing basis changed during three credits attempts"))
-        # A hook can close the segment. Its tombstone still deduplicates this repeat.
-        if self._ended or not any(call is seen for call in self._calls):
-            return
         if not seen.credits_explicit:
             seen.credits, seen.credits_explicit = priced, explicit
-        if self._paused_at is not None or self._pausing:
+            self._price_credits(seen, notices)
+        if (
+            self._ended
+            or self._paused_at is not None
+            or self._pausing
+            or not any(call is seen for call in self._calls)
+        ):
             return
         self._settle_pricing()
         self._lock.release()
@@ -3598,6 +3600,71 @@ class Interaction:
 
     def _pricing_lock(self) -> _PricingLock:
         return _PricingLock(self)
+
+    def _price_credits(self, call: _Call, notices: _PricingLock, *, unadmitted: bool = False) -> None:
+        """Price the current basis with the lock held between hook invocations."""
+        hook = _config.credits
+        if call.pricing_active is not None:
+            return
+        revision = call.pricing_active = call.pricing_revision
+        try:
+            if not hook:
+                return
+            while call.error_type is None and call.usage_known and not call.credits_explicit:
+                call.credits = None
+                if call.pricing_attempts >= 3:
+                    notices.append(RuntimeError("pricing basis changed during three credits attempts"))
+                    return
+                revision = call.pricing_active = call.pricing_revision
+                basis = call.credit_basis()
+                ended = self._ended
+                retained = self._calls
+                call.pricing_attempts += 1
+                self._lock.release()
+                try:
+                    raw = hook(basis)
+                    priced = credits_of(raw)
+                    if raw is not None and priced is None:
+                        raise ValueError("credits hook must return a finite nonnegative amount or None")
+                except Exception as exc:
+                    report("user_callback", "credits", exc)
+                    return
+                finally:
+                    self._lock.acquire()
+                if call.pricing_active != revision or (
+                    not unadmitted
+                    and (
+                        ended != self._ended
+                        or (self._ended and not self.accepts_span_calls)
+                        or (retained is not self._calls and not any(seen is call for seen in self._calls))
+                    )
+                ):
+                    return
+                if revision == call.pricing_revision:
+                    call.credits = priced
+                    return
+        finally:
+            if call.pricing_active == revision:
+                call.pricing_active = None
+                call.pricing_attempts = 0
+                call.pricing_twin = False
+
+    def _price_unadmitted(self, call: _Call, notices: _PricingLock, *, report_identity: int) -> None:
+        """Expose reports awaiting admission to twin matching, not to interaction accounting."""
+        self._unadmitted_calls[report_identity] = call
+        try:
+            self._price_credits(call, notices, unadmitted=True)
+        finally:
+            self._unadmitted_calls.pop(report_identity, None)
+
+    @staticmethod
+    def _closest_twin(call: _Call, candidates: Iterable[_Call]) -> _Call | None:
+        twins = (
+            (distance, candidate)
+            for candidate in candidates
+            if (distance := candidate.twin_distance(call)) is not None
+        )
+        return min(twins, key=lambda twin: twin[0], default=(0, None))[1]
 
     @sdk_pricing
     def _record(
@@ -3736,7 +3803,6 @@ class Interaction:
                             break
                     if duplicate is None:
                         return False
-            # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
                 isinstance(cost_usd, int | float)
                 and not isinstance(cost_usd, bool)
@@ -3764,6 +3830,7 @@ class Interaction:
                 _count(call_count if error_count is None and error_type else error_count or 0), call_count
             )
             cost_explicit = cost_usd is not None
+            cost_source: CostSource | None = "reported" if cost_explicit else None
             # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
             # (a warehouse types a column from its first value, and 0 makes it integer).
             if cost_usd is None and error_type is None and usage_known:
@@ -3779,7 +3846,7 @@ class Interaction:
                     server_tool_calls=server_tools,
                 )
                 if priced is not None:
-                    cost_usd, server_tool_cost = priced
+                    cost_usd, server_tool_cost, cost_source = priced
             details = _call_details.get() or {}
             call_purpose = _text_or_none(call_purpose) or _text_or_none(details.get("call_purpose"))
             fallback_used = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
@@ -3801,6 +3868,7 @@ class Interaction:
                 cache_write_tokens=cache_write_tokens,
                 cost_usd=cost_usd,
                 cost_explicit=cost_explicit,
+                cost_source=cost_source,
                 finish_reason=finish_reason,
                 error_type=error_type,
                 response_id=response_id,
@@ -3850,138 +3918,63 @@ class Interaction:
             # Match an unmatched counterpart by provider, compatible model, and closest overlapping window.
             cap = _limits().max_calls_per_interaction
             if duplicate is None:
-                twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
-                if twins:
-                    duplicate = min(twins, key=lambda t: t[0])[1]
+                duplicate = self._closest_twin(call, self._calls)
+            report_call = call
             reported_call_count = call_count
-            if duplicate is not None:
-                call_count = call.call_count = max(call.call_count, duplicate.call_count)
-            credit_source = (
-                duplicate
-                if duplicate is not None
-                and from_span
-                and duplicate.usage_known
-                and duplicate.call_count < call_count
-                else call
-            )
-            # A twin's explicit credits stand, unless this report's usage replaces the twin's.
-            replaces_twin = (
-                duplicate is not None
-                and usage_known
-                and error_type is None
-                and (not from_span or not duplicate.usage_known)
-            )
-            explicit_source = duplicate is not None and duplicate.credits_explicit and not replaces_twin
-            credits_hook = _config.credits
-            if (
-                credits is None
-                and credits_hook
-                and error_type is None
-                and (usage_known or credit_source is not call)
-                and not explicit_source
-                and not (duplicate is not None and duplicate.pricing_active)
-            ):
-
-                def price(source: _Call) -> float | None:
-                    """Retry a changed pricing version, taking each snapshot under the lock."""
-                    for _attempt in range(3):
-                        version = duplicate.pricing_revision if duplicate is not None else None
-                        current = source
-                        if duplicate is not None and any(seen is duplicate for seen in self._calls):
-                            current = replace(duplicate)
-                            if not duplicate.matched:
-                                current.merge_twin(call)
-                        if current.error_type is not None or not current.usage_known:
-                            return None
-                        basis = CreditCall(
-                            provider=current.provider,
-                            model=current.raw_model or current.model,
-                            input_tokens=current.input_tokens,
-                            output_tokens=current.output_tokens,
-                            reasoning_tokens=current.reasoning_tokens,
-                            cached_input_tokens=current.cached_input_tokens,
-                            cache_write_tokens=current.cache_write_tokens,
-                            service_tier=current.service_tier,
-                            cost_usd=current.cost_usd,
-                            call_count=current.call_count,
-                            agent_name=current.agent_name,
-                            call_purpose=current.call_purpose,
-                            fallback_used=current.fallback_used,
-                            byok=current.byok,
-                        )
-                        if duplicate is not None:
-                            duplicate.pricing_active = True
-                        self._lock.release()
-                        try:
-                            raw = credits_hook(basis)
-                            priced = credits_of(raw)
-                            if raw is not None and priced is None:
-                                raise ValueError(
-                                    "credits hook must return a finite nonnegative amount or None"
-                                )
-                        except Exception as exc:
-                            report("user_callback", "credits", exc)
-                            return None
-                        finally:
-                            self._lock.acquire()
-                            if duplicate is not None:
-                                duplicate.pricing_active = False
-                        if duplicate is None or version == duplicate.pricing_revision:
-                            return priced
-                    notices.append(RuntimeError("pricing basis changed during three credits attempts"))
-                    return None
-
-                segment_calls = self._calls
-                priced_target = duplicate
-                credits = price(credit_source)
-                if self.ended and not (from_span and self.accepts_span_calls):
-                    return False
-                if (
-                    key is not None
-                    and key in self._seen_response_ids
-                    and (
-                        segment_calls is self._calls
-                        or any((seen.provider or "", seen.response_id) == key for seen in self._calls)
-                    )
-                ):
-                    # The other source may have reported the call while the hook ran unlocked.
-                    duplicate = next(
-                        (
-                            seen
-                            for seen in self._calls
-                            if (seen.provider or "", seen.response_id) == key
-                            and seen.from_span != from_span
-                            and not seen.matched
-                        ),
-                        None,
-                    )
-                    if duplicate is None:
-                        # Re-entry may have matched the selected twin and enriched it again.
-                        # The successful retry priced that retained basis, not this older report.
-                        retained = next(
-                            (seen for seen in self._calls if (seen.provider or "", seen.response_id) == key),
-                            None,
-                        )
-                        if (
-                            retained is not None
-                            and retained is priced_target
-                            and not retained.credits_explicit
-                        ):
-                            retained.credits = credits
-                        if agent_name:
-                            for seen in self._calls:
-                                if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
-                                    seen.agent_name = agent_name
-                                    self._restamp_call(seen)
-                        return False
-            call.credits = credits
-            if credit_source is not call and not explicit_source:
-                credit_source.credits = credits
-            # A reentrant credits hook may have added the counterpart while the lock was released.
+            price_target = None
+            consumed = False
             if duplicate is None:
-                twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
-                if twins:
-                    duplicate = min(twins, key=lambda t: t[0])[1]
+                unadmitted = self._unadmitted_calls.values()
+                provisional = next(
+                    (
+                        seen
+                        for seen in unadmitted
+                        if key == (seen.provider or "", seen.response_id)
+                        and seen.from_span != from_span
+                        and not seen.matched
+                    ),
+                    None,
+                ) or self._closest_twin(call, unadmitted)
+                if provisional is not None:
+                    self._unadmitted_calls.pop(id(provisional))
+                    provisional.merge_twin(call)
+                    call = provisional
+                    if len(self._calls) < cap:
+                        price_target = call
+                if price_target is None:
+                    segment_calls = self._calls
+                    self._price_unadmitted(call, notices, report_identity=id(report_call))
+                    consumed = call.matched and (provisional is None or call.report_sequence >= 0)
+                    if not consumed:
+                        if self._ended and not (from_span and self.accepts_span_calls):
+                            return False
+                        if key is not None and key in self._seen_response_ids:
+                            retained_match = next(
+                                (
+                                    seen
+                                    for seen in self._calls
+                                    if (seen.provider or "", seen.response_id) == key
+                                ),
+                                None,
+                            )
+                            if (
+                                retained_match is not None
+                                and retained_match.from_span != from_span
+                                and not retained_match.matched
+                                and not call.matched
+                            ):
+                                duplicate = retained_match
+                            elif retained_match is not None or segment_calls is self._calls:
+                                if (
+                                    retained_match is not None
+                                    and agent_name
+                                    and retained_match.agent_name is None
+                                ):
+                                    retained_match.agent_name = agent_name
+                                    self._restamp_call(retained_match)
+                                return False
+                        if duplicate is None and not call.matched:
+                            duplicate = self._closest_twin(call, self._calls)
             if duplicate is not None:
                 # A twin standing for more calls moves the sequence on by the extra.
                 self._call_seq += max(0, reported_call_count - duplicate.call_count)
@@ -3999,58 +3992,64 @@ class Interaction:
                 ):
                     self._outcome_hint = None
                 self._note_call_outcome(duplicate, merged=True)
+                price_target = duplicate
                 if duplicate.response_id and len(self._seen_response_ids) < cap:
                     self._seen_response_ids.add((duplicate.provider or "", duplicate.response_id))
-            else:
+            elif not consumed:
                 # Only a new call resumes; a counterpart merged above adds nothing.
                 self._resume_span(started) if from_span else self.resume()
-                if key is not None and len(self._seen_response_ids) < cap:
-                    self._seen_response_ids.add(key)
-                self._call_count += 1
-                self._stamp_call(call)
-                call.report_sequence = self._call_count - 1
-                call.call_index = self._call_seq + 1
-                self._call_seq += call.call_count
-                self._note_call_outcome(call)
-                if len(self._calls) < cap:
-                    self._calls.append(call)
-                else:
-                    if call.answer_first_token_ns is not None:
-                        # A call past the cap is never merged again: its first token is settled now.
-                        self._first_token = self._earlier_token(self._first_token, call.answer_first_token_ns)
-                        call.answer_first_token_ns = None
-                    call.span_id = None
-                    call.answer_text = None
-                    call.content = None  # calls past the cap only keep totals
-                    self._fold(call, cap)
-                    if _config.emit_llm_calls:
-                        overflow_key = _breakdown_key(call)
-                        pending = self._pending_overflow.get(overflow_key)
-                        if pending is None:
-                            self._pending_overflow[overflow_key] = replace(
-                                call,
-                                matched=True,
-                                call_event_pending=True,
-                                span_source=None,
-                                answer_text=None,
-                                fold=_Fold(
-                                    call.error_type is None,
-                                    call.error_type is None and call.cost_usd is None,
-                                    bool(call.server_tool_call_count and call.server_tool_cost_usd is None),
-                                    call.error_type is None and call.credits is None,
-                                ),
-                            )
-                        else:
-                            _fold_call(pending, call)
-                call.call_event_pending = _config.emit_llm_calls
+                self._admit_call(call, cap)
             if publish is not None:  # before any callback below can pause or end
                 publish(duplicate if duplicate is not None else call, output_text)
+            if price_target is not None:
+                self._price_credits(price_target, notices)
         from ._span import finish_wrapper
 
-        finish_wrapper(handle, self, call, content)
+        finish_wrapper(handle, self, report_call, content)
         self._emit_pending_calls(ready_only=True)
         self._report_cap()
         return True
+
+    def _admit_call(self, call: _Call, cap: int) -> None:
+        if call.response_id and len(self._seen_response_ids) < cap:
+            self._seen_response_ids.add((call.provider or "", call.response_id))
+        self._call_count += 1
+        self._stamp_call(call)
+        call.report_sequence = self._call_count - 1
+        call.call_index = self._call_seq + 1
+        self._call_seq += call.call_count
+        self._note_call_outcome(call)
+        if len(self._calls) < cap:
+            self._calls.append(call)
+        else:
+            if call.answer_first_token_ns is not None:
+                # A call past the cap is never merged again: its first token is settled now.
+                self._first_token = self._earlier_token(self._first_token, call.answer_first_token_ns)
+                call.answer_first_token_ns = None
+            call.span_id = None
+            call.answer_text = None
+            call.content = None  # calls past the cap only keep totals
+            self._fold(call, cap)
+            if _config.emit_llm_calls:
+                overflow_key = _breakdown_key(call)
+                pending = self._pending_overflow.get(overflow_key)
+                if pending is None:
+                    self._pending_overflow[overflow_key] = replace(
+                        call,
+                        matched=True,
+                        call_event_pending=True,
+                        span_source=None,
+                        answer_text=None,
+                        fold=_Fold(
+                            call.error_type is None,
+                            call.error_type is None and call.cost_usd is None,
+                            bool(call.server_tool_call_count and call.server_tool_cost_usd is None),
+                            call.error_type is None and call.credits is None,
+                        ),
+                    )
+                else:
+                    _fold_call(pending, call)
+        call.call_event_pending = _config.emit_llm_calls
 
     def _earlier_token(self, earliest: float | None, first_token_ns: int) -> float | None:
         """``earliest`` or a call's first token, whichever is first; one before the segment is not its own."""
@@ -4242,11 +4241,12 @@ class Interaction:
                 if not ready_only:
                     self._filter_span_calls()
                 pending = []
+                overflow = None
                 for call in self._calls:
                     if not call.call_event_pending:
                         continue
                     if ready_only and (
-                        call.pricing_active
+                        call.pricing_active is not None
                         or (
                             not call.matched
                             and (call.from_span or not call.usage_known)
@@ -4258,17 +4258,31 @@ class Interaction:
                         break
                     pending.append(call)
                 else:
-                    pending.extend(self._pending_overflow.values())
-                    self._pending_overflow.clear()
+                    if self._pending_overflow:
+                        overflow, self._pending_overflow = self._pending_overflow, {}
+                        pending.extend(overflow.values())
                 if not pending:
                     return
             for call in pending:
                 with self._lock:
                     if not call.call_event_pending:
                         continue
+                    if ready_only and call.pricing_twin and call.pricing_active is not None:
+                        if overflow is not None:
+                            for key, later in self._pending_overflow.items():
+                                if key in overflow:
+                                    _fold_call(overflow[key], later)
+                                else:
+                                    overflow[key] = later
+                            self._pending_overflow = overflow
+                        return
                     call.call_event_pending = False
                     call.call_event_emitted = True
-                self._emit_llm_call(call, call.response_id)
+                    props = self._llm_call_properties(call, call.response_id)
+                    content, call.content = call.content, None
+                if content:
+                    props.update(content)
+                self._send("ai_llm_response_received", props)
 
     def _fold(self, call: _Call, cap: int) -> None:
         """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""
@@ -4320,13 +4334,6 @@ class Interaction:
         """End an interaction the app left open (TTL, shutdown): ``incomplete`` with ``end_reason``."""
         self._end_safely("incomplete", sdk_reason=reason)
 
-    def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
-        props = self._llm_call_properties(call, response_id)
-        content, call.content = call.content, None
-        if content:
-            props.update(content)
-        self._send("ai_llm_response_received", props)
-
     def _llm_call_properties(self, call: _Call, response_id: str | None) -> dict[str, Any]:
         """The call event's properties without its content; reads the call, changes nothing."""
         props = self._base_properties()
@@ -4349,6 +4356,7 @@ class Interaction:
             "server_tool_call_count": call.server_tool_call_count or None,
             "server_tool_cost_usd": call.server_tool_cost_usd,
             "cost_usd": call.cost_usd,
+            "cost_source": (call.cost_source or "registered") if call.cost_usd is not None else None,
             "credits": call.credits,
             "call_purpose": call.call_purpose,
             "fallback_used": call.fallback_used,
@@ -5482,10 +5490,10 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
-            if "cost_explicit" not in p:
-                restored["cost_explicit"] = (
-                    restored["cost_usd"] is not None and restored["error_type"] is not None
-                )
+            if restored["cost_explicit"] is None:
+                restored["cost_explicit"] = bool(restored["error_type"]) and restored["cost_usd"] is not None
+            if restored["error_type"] and not restored["cost_explicit"]:
+                restored["cost_usd"] = None
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
@@ -5512,6 +5520,10 @@ class Interaction:
                     )
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
+            if call.cost_usd is None:
+                call.cost_source = None
+            elif call.cost_source not in ("reported", "registered", "default"):
+                call.cost_source = "reported" if call.cost_explicit else "registered"
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
             if p.get("uncredited") is True:  # legacy Go partial-credits flag
@@ -5918,6 +5930,11 @@ class Interaction:
                     self._tool_calls_by_id = {
                         k: c for k, c in self._tool_calls_by_id.items() if id(c) not in unrun
                     }
+                cap = _limits().max_calls_per_interaction
+                for pending_call in self._unadmitted_calls.values():
+                    if pending_call.matched:
+                        pending_call.pricing_active = None
+                        self._admit_call(pending_call, cap)
         if finalizer_pause:
             if trace_id:
                 self.trace_id = trace_id
@@ -6153,6 +6170,7 @@ class Interaction:
         total_cost = _priced_total(calls)
         if total_cost is not None:
             props["total_cost_usd"] = total_cost
+            props["total_cost_source"] = _least_certain_source(calls)
         if last_ok is not None and last_ok[0].finish_reason:
             props["finish_reason"] = last_ok[0].finish_reason
         if status not in ("success", "blocked") and error_type:
@@ -6193,6 +6211,18 @@ def _priced_total(calls: list[_Call]) -> float | None:
     if not priced or any(c.error_type is None and c.cost_usd is None for c in calls):
         return None
     return round_cost(sum(priced))
+
+
+def _least_certain_source(calls: Iterable[_Call]) -> CostSource:
+    source: CostSource = "reported"
+    for call in calls:
+        if call.cost_usd is None:
+            continue
+        if call.cost_source == "default":
+            return "default"
+        if call.cost_source != "reported":
+            source = "registered"
+    return source
 
 
 def _credited_total(calls: list[_Call]) -> float | None:
@@ -6261,6 +6291,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
         cost = _priced_total(members[group])
         if cost is not None:
             entry["cost_usd"] = cost
+            entry["cost_source"] = _least_certain_source(members[group])
         # Fees only when every call that used server tools had them priced.
         used = [c for c in members[group] if c.server_tool_call_count]
         if used and all(c.server_tool_cost_usd is not None for c in used):
@@ -7569,6 +7600,7 @@ def track_classification(
         if classifier_cost_usd is not None:
             if _non_negative_number(classifier_cost_usd):
                 props["classifier_cost_usd"] = classifier_cost_usd
+                props["classifier_cost_source"] = "reported"
             else:
                 _classify.warn_once(
                     "track_classification.cost",

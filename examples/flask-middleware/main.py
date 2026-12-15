@@ -28,7 +28,7 @@ rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True)
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-# No prices ship with rudderstack-ai: register yours (USD per 1M tokens) to get total_cost_usd.
+# Override the default list price (USD per 1M tokens).
 register_price(MODEL, input_per_mtok=0.15, output_per_mtok=0.6, cached_input_per_mtok=0.075)
 client = wrap_openai(OpenAI())  # reads OPENAI_API_KEY, and OPENAI_BASE_URL when set
 atexit.register(flush)  # deliver queued events when the server stops

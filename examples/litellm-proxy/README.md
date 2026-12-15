@@ -6,7 +6,7 @@ The proxy runs the fallback, so the app makes one request and one call is report
 
 - `model` is the deployment that served it (the `x-litellm-model-name` header; the body's `model` is the group the app asked for), and `provider` its vendor prefix (`openai/qwen3:1.7b` -> `openai`);
 - `requested_model` (on `usage_breakdown`) is the group the app asked for;
-- `cost_usd` is the proxy's `x-litellm-response-cost` (or `usage.cost` in a stream), ahead of any registered price.
+- `cost_usd` uses the proxy's `x-litellm-response-cost` (or `usage.cost` in a stream) before registered or default prices.
 
 For the LiteLLM SDK in-process (`litellm.completion`), see [`litellm-quickstart`](../litellm-quickstart).
 
