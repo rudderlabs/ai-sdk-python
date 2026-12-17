@@ -17,6 +17,7 @@ from typing import Any
 
 from ._errors import report
 from .mcp import (
+    _WANTED,
     _cap,
     _header,
     _InitializeReceipt,
@@ -284,6 +285,9 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
         except BaseException as exc:
             failure = exc
             raise
+        capture = _response.get()
+        if capture is not None and capture.handler is _WANTED:
+            capture.handler = getattr(served, "root", served)
         wired = _wire(getattr(served, "root", served))
         return wired
 

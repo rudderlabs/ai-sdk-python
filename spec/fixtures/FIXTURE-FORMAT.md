@@ -793,3 +793,57 @@ Python JSON restoration of a pending tool deliberately omits its arguments:
 the L3 Python override expects the base callback's null after JSON restore;
 in-process resume retains the original value. Restore must still roundtrip JSON,
 check the snapshot omissions and invoke no serializer while restoring.
+
+## tool-rule-properties-v0.1.json (SDK-7553, SDK-7692, SDK-7696)
+
+Shared byte for byte by Node, Python and Go. A tool-rule property is the value
+the SDK captured for it under the normal capture rules (report-time copies,
+delivered MCP copies, serializer reuse, stripping and masking), minus the
+object keys the rule deleted from the value it returned. The SDK never adds a
+key or changes a value after capture, so a property never holds more than the
+capture would. On an observed MCP write, a handler value with no delivered
+counterpart is left out.
+
+Top level: `version: "0.1"`, `description`, `cases`. Each case has `id`,
+`group` (`A` deletions, `B` content policy, `M` MCP delivery, `S` size),
+`title`, `applies_to`, `not_applicable`, `config`, `setup` and `expect`, with
+the rules of `serializer-capture-v0.1.json` for unknown ids, applicability and
+reasons. Each case starts with a fresh interaction and recorder. When `config`
+has no `capture_content`, run the case twice, with `capture_content` true and
+false; both runs must meet `expect`. `emit_spans` is off unless `config` says
+otherwise.
+
+The rule is installed for tool `lookup` and sends event `looked_up`. It has no
+`when`. Its `properties` callback applies `setup.edits` in order to its live
+inputs, then returns `setup.returns`.
+
+- `direct_report` records one `lookup` call with `setup.arguments` through the
+  SDK's direct tool report API, with `setup.result` as its result when given,
+  and ends the interaction.
+- `mcp_observed` serves `lookup` on the adapters and observed transports the
+  driver's `mcp_delivered` scenario uses. The handler returns a result whose
+  structured content is `setup.handler` (one materialization, kept for the
+  `handler` root) and whose content is one text block with its JSON.
+  Middleware replaces the structured content with `setup.delivered`, and the
+  text with its JSON, before delivery.
+
+Descriptors, materialized before use: `{ "$bytes": <base64> }` is native bytes;
+`{ "$string": { "repeat", "count" } }` is `repeat` repeated `count` times;
+`{ "$same": "arguments" }` as `setup.result` is the arguments object itself.
+
+References: `{ "$ref": "<root>.<path>" }` is the live object at that path,
+where `root` is `arguments` (the callback's arguments), `result` (the
+structured content of the callback's result argument) or `handler` (the
+handler's returned structured content, reached by closure). Path segments are
+separated by dots; a numeric segment is a list index. `{ "$copy": <ref path>,
+"without": [<key>] }` is a new shallow copy of that object without the keys.
+
+Edits mutate the referenced live object in place: `delete` removes `key`;
+`set` sets `key` to `value` (materialized); `remove_index` removes item `index`
+from the list; `replace_items` overwrites every item of the list with the
+items of `value`, which has the same length.
+
+`expect.properties` is the exact set of rule properties on the decoded
+`looked_up` event: every listed key with an equal value, and no other key from
+`setup.returns`. A missing key means the property is left out. In every case,
+no emitted event or span may contain the string `PRIVATE_CANARY`.

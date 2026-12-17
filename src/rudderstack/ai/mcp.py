@@ -1338,6 +1338,7 @@ class _ResponseCapture:
     successful: bool = False
     wire: Mapping[str, Any] | None = None
     delivered: Mapping[str, Any] | None = None  # the result the client received, while result jobs run
+    handler: Any = None  # _WANTED until the adapter leaves the tool handler's own result here
     input_keys: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
@@ -2013,6 +2014,15 @@ def _rule_result(result: Mapping[str, Any]) -> Any:
 
 
 _SAME: Any = object()  # the delivered result is the handler's: nothing to swap
+_WANTED: Any = object()  # asks the adapter for the handler's own result: a rule's properties may pick from it
+
+
+def _handler_structured(handler: Any) -> Any:
+    """The structured content a tool handler returned, read without running its serializer."""
+    state = handler if type(handler) is dict else getattr(handler, "__dict__", None)
+    if type(state) is not dict:
+        return None
+    return state.get("structuredContent", state.get("structured_content"))
 
 
 def _method(request: Any) -> Any:
@@ -2709,11 +2719,19 @@ class _Middleware:
             raise
         self._watch_elicitation(ctx, req, call.event_name)
         registered = self._watch_input_keys(req, call.name)
+        capture = _response.get()
+        rule = safe_call(self._rule, call.name)
+        if capture is not None and rule is not None and rule.properties is not None:
+            capture.handler = _WANTED
         try:
             result = await call_next(ctx)
         except BaseException as exc:
             safe_call(self._tool_failed, req, call, exc)
             raise
+        finally:
+            handler = None
+            if capture is not None:
+                handler, capture.handler = capture.handler, None
         completed = getattr(ctx, "handler_completed", None)
         completed = _now() if completed is None else completed
         mapped = _mapping(result)
@@ -2729,7 +2747,6 @@ class _Middleware:
             )
             return result
         self._ended(req, completed)
-        capture = _response.get()
         if capture is None:
             safe_call(self._tool_done, req, call, result, completed=completed)
         else:
@@ -2751,6 +2768,7 @@ class _Middleware:
                             capture_result=successful,
                             completed=completed,
                             delivered=capture.delivered,
+                            handler=handler,
                         )
                     )
             if closed:
@@ -2837,13 +2855,20 @@ class _Middleware:
         capture_result: bool = True,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
+        handler: Any = None,
     ) -> None:
         from ._core import current_interaction
 
         interaction = current_interaction()
         with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
             self._capture_tool_done(
-                req, call, result, capture_result=capture_result, completed=completed, delivered=delivered
+                req,
+                call,
+                result,
+                capture_result=capture_result,
+                completed=completed,
+                delivered=delivered,
+                handler=handler,
             )
 
     def _capture_tool_done(
@@ -2855,6 +2880,7 @@ class _Middleware:
         capture_result: bool,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
+        handler: Any = None,
     ) -> None:
         from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
 
@@ -2907,6 +2933,7 @@ class _Middleware:
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
             if shown is not None
             else _SAME,
+            handler=handler,
             timestamp=stamp,
         )
 
@@ -3005,6 +3032,10 @@ class _Middleware:
             return None
         return _cut_unexposed(masked, max_chars)
 
+    def _rule(self, name: str) -> ToolRule | None:
+        rules = self.rules if not self.use_global_rules else _config.tool_rules
+        return (rules or {}).get(name)
+
     def _declared_event(
         self,
         req: _Request,
@@ -3015,10 +3046,10 @@ class _Middleware:
         capture: Any = None,
         capture_result: bool = True,
         delivered: Any = None,
+        handler: Any = None,
         timestamp: datetime | None = None,
     ) -> None:
-        rules = self.rules if not self.use_global_rules else _config.tool_rules
-        rule = (rules or {}).get(call.name)
+        rule = self._rule(call.name)
         if rule is None or call.schema is None:  # only a registered tool fires a declared event
             return
         if rule.when is not None:
@@ -3028,22 +3059,37 @@ class _Middleware:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 return
+        from ._call_content import _DICTS, _Pass, byte_free, pair_copies, prune_deleted, reaches_unplaced
+
         custom: Mapping[str, Any] = {}
+        shared = capture or _Pass()
+        had: dict[int, tuple[Any, frozenset[str]]] = {}
+        placed: bool | None = None  # None: nothing was delivered apart from the handler's result
         if rule.properties is not None:
+            if capture_result and delivered is not _SAME and result is not None:
+                # What the rule saw as the handler's result is captured as the client received it. So
+                # are the objects under it and under what the handler itself returned, placed before
+                # the rule can edit them; one with no place in the delivered result is left out.
+                target = shared.resolve(delivered())
+                shared.memo[id(result)] = (result, target)
+                roots = [(result, target)]
+                structured = _handler_structured(handler)
+                if type(structured) in (dict, list) and structured is not result:
+                    shared.memo[id(structured)] = (structured, target)
+                    roots.append((structured, target))
+                placed = pair_copies(shared, roots, had, withhold=True)
             try:
                 returned = rule.properties(dict(call.args), result)
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        from ._call_content import _Pass, byte_free
-
         detached: Any = {}
         if capture_result:
-            shared = capture or _Pass()
-            if delivered is not _SAME and result is not None:
-                # What the rule saw as the handler's result is captured as the client received it.
-                shared.memo[id(result)] = (result, shared.resolve(delivered()))
+            if placed is not None and type(custom) in _DICTS:
+                custom = {k: v for k, v in custom.items() if not reaches_unplaced(shared, v, placed)}
             detached = byte_free(shared.resolve(custom))
+            if isinstance(detached, Mapping):
+                prune_deleted(detached, custom, had)
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v

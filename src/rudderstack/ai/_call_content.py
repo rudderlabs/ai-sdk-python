@@ -13,7 +13,8 @@ import json
 import logging
 import re
 import types
-from collections.abc import Callable, Mapping, Sequence
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -381,12 +382,17 @@ def capture_properties(
     *,
     arguments: Any = _DROP,
     captured_arguments: Any = None,
+    own_arguments: bool = False,
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
 ) -> tuple[Any, int | None]:
-    """Detach a rule's output and measure its result using the same pass."""
+    """Detach a rule's output and measure its result using the same pass.
+
+    ``own_arguments``: ``captured_arguments`` is the arguments' own copy, not another object's view.
+    """
     capture = _Pass()
-    if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
+    seeded = arguments is not _DROP and arguments is not None and (not has_result or arguments is not result)
+    if seeded:
         capture.memo[id(arguments)] = (arguments, captured_arguments)
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
@@ -395,12 +401,17 @@ def capture_properties(
     cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
+    returned = properties
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
     if type(properties) is dict and arguments is result and has_result:
         properties = {
             k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
             for k, v in properties.items()
         }
+    prunable = type(returned) in _DICTS  # else no deletion could be seen in a report-time copy
+    if seeded and own_arguments and prunable:
+        # After the result, which is read as main reads it: an object it resolved stays as resolved.
+        pair_copies(capture, [(arguments, captured_arguments)])
     custom = capture.resolve(properties)
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
@@ -423,7 +434,193 @@ def capture_properties(
     if stored_result is not _DROP:
         size = stored_result[1]
     detached = byte_free(custom)
-    return detached if isinstance(detached, Mapping) else {}, size
+    if not isinstance(detached, Mapping):
+        return {}, size
+    if not prunable:
+        return detached, size
+    # A projected or stored copy is another object's view: the live object's keys say nothing about it.
+    views = set()
+    if not own_arguments:
+        views.add(id(arguments))
+    if projected_result is not _DROP or stored_result is not _DROP:
+        views.add(id(result))
+    prune_deleted(detached, returned, stop=views)
+    return detached, size
+
+
+_LEAVES = (str, bool, int, float, *_BYTES, datetime, date, time, Decimal)
+_DICTS = (dict, OrderedDict, defaultdict)  # their items are read without app code
+# What makes main read an object through more than its attribute dict.
+_NOT_OWN = frozenset(
+    (
+        "__getattr__",
+        "__getattribute__",
+        "__slots__",
+        "__call__",
+        "__dataclass_fields__",
+        "__fields__",
+        "model_dump",
+    )
+)
+
+
+def _own_state(value: Any) -> dict[Any, Any] | None:
+    """A dict, or the attribute dict of an object main reads only through it; ``None`` for anything else.
+
+    Found without running app code: no serializer, ``__getattr__``, descriptor or slot is asked.
+    """
+    cls = type(value)
+    if cls in _DICTS:
+        return value if isinstance(value, dict) else None
+    if type(cls) is not type:
+        return None
+    slot = None
+    for base in cls.__mro__[:-1]:
+        names = vars(base)
+        if not _NOT_OWN.isdisjoint(names):
+            return None
+        slot = slot or names.get("__dict__")
+    if not isinstance(slot, types.GetSetDescriptorType | types.MemberDescriptorType):
+        return None
+    state = slot.__get__(value)
+    return state if type(state) is dict and "model_dump" not in state else None
+
+
+def _entries(value: Any) -> dict[str, Any] | None:
+    """:func:`_own_state` under the keys the capture gives it; ``None`` when a key may run app code."""
+    state = _own_state(value)
+    if state is None:
+        return None
+    out: dict[str, Any] = {}
+    for k, v in state.items():
+        if type(k) is str:
+            out[k] = v
+        elif type(k) in (int, float, bool):
+            out[str(_key(k))] = v
+        elif k is not None:
+            return None
+    return out
+
+
+def pair_copies(
+    capture: _Pass,
+    roots: Sequence[tuple[Any, Any]],
+    had: dict[int, tuple[Any, frozenset[str]]] | None = None,
+    *,
+    withhold: bool = False,
+) -> bool:
+    """Seed ``capture`` so the objects under each live root resolve to their places in the root's copy.
+
+    Dict keys and plain-object attributes pair by name, list items by index when both lists are as long;
+    no app code runs, and an object the pass already holds keeps its copy. ``had`` gets each paired
+    object's keys. With ``withhold``, an object with no place in the copy, and what only it reaches, is
+    seeded as left out; otherwise it resolves as before. ``False`` once a root's budget ran out.
+    """
+    memo = capture.memo
+    withheld: list[Any] = []
+    complete = True
+    for root in roots:
+        budget = _Budget()
+        pending = [root]
+        while pending and not budget.cut:
+            live, captured = pending.pop()
+            pairs: Any
+            if type(live) in (list, tuple):
+                matched = type(captured) is list and len(captured) == len(live)
+                pairs = zip(live, captured, strict=True) if matched else ((item, _DROP) for item in live)
+            else:
+                entries = _entries(live)
+                if entries is None:
+                    continue
+                if had is not None:
+                    had[id(live)] = (live, frozenset(entries))
+                placed = captured if type(captured) is dict else {}  # copies are plain dicts and lists
+                pairs = ((v, placed.get(k, _DROP)) for k, v in entries.items())
+            for child, place in pairs:
+                if not budget.take():
+                    break
+                if child is None or isinstance(child, _LEAVES) or id(child) in memo:
+                    continue
+                if place is _DROP:
+                    if withhold:
+                        withheld.append(child)
+                else:
+                    memo[id(child)] = (child, place)
+                    pending.append((child, place))
+        complete = complete and not budget.cut
+    budget = _Budget()
+    while withheld and not budget.cut:
+        live = withheld.pop()
+        if id(live) in memo:
+            continue  # placed by another path
+        memo[id(live)] = (live, _DROP)
+        children = live if type(live) in (list, tuple) else (_entries(live) or {}).values()
+        for child in children:
+            if not budget.take():
+                break
+            if child is not None and not isinstance(child, _LEAVES):
+                withheld.append(child)
+    return complete and not budget.cut
+
+
+def reaches_unplaced(capture: _Pass, value: Any, complete: bool) -> bool:
+    """Whether a rule property is, or reaches without app code, an object :func:`pair_copies` left out.
+
+    Once pairing ran out of budget (``complete`` false), an object it didn't place counts too.
+    """
+    budget, seen = _Budget(), set()
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if value is None or isinstance(value, _LEAVES) or id(value) in seen:
+            continue
+        placed = capture.memo.get(id(value))
+        if placed is not None:
+            if placed[1] is _DROP:
+                return True
+            continue
+        if not complete:
+            return True
+        seen.add(id(value))
+        children = value if type(value) in (list, tuple) else (_entries(value) or {}).values()
+        for child in children:
+            if not budget.take():
+                return False  # past the budget nothing is sent; the seeds leave out what was reached
+            pending.append(child)
+    return False
+
+
+def prune_deleted(
+    captured: Any,
+    live: Any,
+    had: Mapping[int, tuple[Any, frozenset[str]]] | None = None,
+    stop: Collection[int] = (),
+) -> None:
+    """Remove from ``captured``, a rule's detached properties, the keys the rule deleted from ``live``.
+
+    ``captured`` is a tree, so each of its objects is pruned once, against the live object at its path:
+    dicts and plain objects by key, lists by index when both are as long. Serializer output, models and
+    the objects in ``stop`` stay as captured. ``had`` limits a paired object to the keys it had when it
+    was paired, so a key only its copy has stays.
+    """
+    pending = [(captured, live)]
+    while pending:
+        captured, live = pending.pop()
+        if id(live) in stop:
+            continue
+        if type(captured) is list:
+            if type(live) in (list, tuple) and len(live) == len(captured):
+                pending.extend(zip(captured, live, strict=True))
+            continue
+        entries = _entries(live) if type(captured) is dict else None
+        if entries is None:
+            continue
+        known = had.get(id(live)) if had else None
+        for key in [k for k in captured if k not in entries and (known is None or k in known[1])]:
+            del captured[key]
+        pending.extend(
+            (v, entries[k]) for k, v in captured.items() if k in entries and type(v) in (dict, list)
+        )
 
 
 def null_values(value: Any, budget: _Budget | None = None) -> Any:

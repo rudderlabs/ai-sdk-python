@@ -1810,6 +1810,7 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
+    own_args: bool = False  # captured_args is args' own copy, not a provider response's view of them
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
@@ -4576,6 +4577,7 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
+                        seen.own_args = i < len(capture_args) and capture_args[i] is arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent
@@ -4596,6 +4598,7 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
+                    own_args=i < len(capture_args) and capture_args[i] is arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
                     parent_tool=parent,
@@ -4858,6 +4861,7 @@ class Interaction:
             call.has_result,
             arguments=call.args,
             captured_arguments=call.captured_args,
+            own_arguments=call.own_args,
             **capture_options,
         )
         outcome: dict[str, Any] = {
