@@ -10,7 +10,7 @@ from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -235,11 +235,57 @@ def test_a_deleted_key_is_not_sent_whatever_mapping_the_rule_returns(analytics, 
     report(properties, {"user": {"name": "Ada", "ssn": "123-45-6789"}})
     properties = analytics.one("looked_up")["properties"]
     assert properties["person"] == {"name": "Ada"}
-    # A mapping whose items only app code can read is captured as on main: no report-time copies below
-    # the arguments, so nothing a deletion would have to be matched to.
-    assert properties["input"] == {
-        "user": {"name": "Ada", **({"ssn": "123-45-6789"} if returned is MappingProxyType else {})}
-    }
+    assert properties["input"] == {"user": {"name": "Ada"}}
+
+
+def test_a_replaced_argument_slot_is_captured_by_its_own_identity(analytics):
+    def properties(args, result):
+        args["slot"] = {"mime_type": "image/png", "data": "new"}
+        return {"slot": args["slot"]}
+
+    report(properties, {"slot": {"data": CANARY}})
+    assert analytics.one("looked_up")["properties"]["slot"] == {"mime_type": "image/png"}
+
+
+def test_reported_argument_objects_stay_alive_after_removal(analytics):
+    def properties(args, result):
+        del args["slot"]
+        assert old() is not None
+        return {"fresh": Plain(data="new")}
+
+    args = {"slot": Plain(data=CANARY)}
+    old = weakref.ref(args["slot"])
+    report(properties, args)
+    assert analytics.one("looked_up")["properties"]["fresh"] == {"data": "new"}
+
+
+def test_a_partially_captured_argument_object_keeps_its_report_copy(analytics, monkeypatch):
+    budget = _call_content._Budget
+    monkeypatch.setattr(_call_content, "_Budget", lambda values=MAX_NODES: budget(min(values, 16)))
+    slot = {"mime_type": "image/png", "data": CANARY, "label": "old", **dict.fromkeys(map(str, range(20)), 0)}
+
+    def properties(args, result):
+        args["slot"].clear()
+        args["slot"].update(label="new", data=CANARY)
+        return {"slot": args["slot"]}
+
+    report(properties, {"slot": slot})
+    assert analytics.one("looked_up")["properties"]["slot"] == {"label": "old"}
+
+
+@pytest.mark.parametrize("properties", [None, lambda args, result: {}])
+def test_argument_pairing_does_not_run_without_properties(analytics, monkeypatch, properties):
+    reads = []
+    own_state = _call_content._own_state
+
+    def when(args, result):
+        monkeypatch.setattr(
+            _call_content, "_own_state", lambda value: reads.append(value) or own_state(value)
+        )
+        return True
+
+    report(properties, {"node": {"key": "value"}}, when=when)
+    assert analytics.named("looked_up") and not reads
 
 
 def test_a_result_without_a_report_time_copy_is_sent_as_the_rule_left_it(analytics):
@@ -302,7 +348,7 @@ def test_a_shared_graph_is_pruned_in_linear_work(monkeypatch):
     for _ in range(20):
         child = {"a": child, "b": child}
     args = {"drop": CANARY, "tree": child}
-    captured = _call_content.capture_value({"value": args})["value"]
+    captured, copies = _call_content.capture_arguments(args, _call_content._Pass(), keep_identities=True)
     visits = []
     own_state = _call_content._own_state
     monkeypatch.setattr(_call_content, "_own_state", lambda value: visits.append(1) or own_state(value))
@@ -314,6 +360,7 @@ def test_a_shared_graph_is_pruned_in_linear_work(monkeypatch):
         arguments=args,
         captured_arguments=captured,
         own_arguments=True,
+        argument_copies=copies,
     )
     assert "drop" not in custom["input"] and custom["input"]["tree"]["a"]
     # Each live object pairs once; the pruned copy is the tree main already built, within its budget.
@@ -447,6 +494,93 @@ def test_mcp_an_object_on_a_paired_and_a_withheld_path_is_paired(analytics, monk
     properties = analytics.one("looked_up")["properties"]
     assert properties["shared"] == {"id": "s-delivered"} and "gone" not in properties
     assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("field", ["secret", "_private"])
+def test_mcp_withholds_a_serializer_nodes_original_fields(analytics, monkeypatch, field):
+    dumps, getters = [], []
+
+    class Node(BaseModel):
+        secret: dict
+        _private: dict = PrivateAttr(default_factory=lambda: {"note": CANARY})
+
+        @property
+        def __class__(self):
+            getters.append(1)
+            return type(self)
+
+        def model_dump(self, **kwargs):
+            dumps.append(1)
+            return {"public": "ok"}
+
+    secret = {"note": CANARY}
+    structured = {"node": Node(secret=secret)}
+    secret = getattr(structured["node"], field)
+    rule = ToolRule("looked_up", properties=lambda a, r: {"picked": secret, "built": {"count": 1}})
+    serve_observed("python_mcp_v2", monkeypatch, rule, structured, {"node": {"public": "ok"}})
+    properties = analytics.one("looked_up")["properties"]
+    assert "picked" not in properties and properties["built"] == {"count": 1}
+    assert not dumps and not getters
+
+
+def test_mcp_pairing_does_not_read_class_getters():
+    reads = []
+
+    class Node:
+        @property
+        def __class__(self):
+            reads.append(1)
+            return type(self)
+
+    _call_content.pair_copies(_call_content._Pass(), [({"node": Node()}, {"node": {}}, {"node": {}})])
+    assert not reads
+
+
+def test_mcp_v1_reads_the_handler_root_only_once_before_when(analytics, monkeypatch):
+    import serializer_capture_mcp as driver
+
+    reads = []
+    result = driver._served(True, mcp_wire({"safe": "ok"}))
+
+    class Envelope:
+        @property
+        def root(self):
+            reads.append("root")
+            return result
+
+    def when(args, result):
+        reads.append("when")
+        return False
+
+    async def handler(request):
+        return Envelope()
+
+    rule = ToolRule("looked_up", when=when, properties=lambda a, r: {"value": r})
+    middleware = driver._middleware(monkeypatch, True, rule)
+    asyncio.run(driver.serve(middleware, True, 1, handler, mcp_wire({"safe": "ok"}), lambda: None))
+    assert reads == ["root", "when"]
+    assert not analytics.named("looked_up")
+
+
+def test_mcp_pairing_checks_the_budget_before_copying_entries(monkeypatch):
+    reads = []
+    key = _call_content._key
+    monkeypatch.setattr(_call_content, "_key", lambda value: reads.append(value) or key(value))
+    handler = dict.fromkeys(range(400_000), 1)
+    assert not _call_content.pair_copies(_call_content._Pass(), [(handler, {}, {})])
+    assert len(reads) <= MAX_NODES
+
+
+def test_mcp_shared_property_graph_is_scanned_once(analytics, monkeypatch):
+    withheld = {"note": CANARY}
+    graph = {"withheld": withheld, **{str(index): {} for index in range(3000)}}
+    visits = []
+    own_state = _call_content._own_state
+    monkeypatch.setattr(_call_content, "_own_state", lambda value: visits.append(1) or own_state(value))
+    rule = ToolRule("looked_up", properties=lambda a, r: {f"pick{index}": graph for index in range(100)})
+    serve_observed("python_mcp_v2", monkeypatch, rule, {"gone": withheld}, {"safe": "ok"})
+    assert len(visits) < 4000
+    assert "pick0" not in analytics.one("looked_up")["properties"]
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)

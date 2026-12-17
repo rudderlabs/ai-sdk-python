@@ -4,6 +4,7 @@ import contextlib
 import copy
 import importlib
 import json
+from collections import OrderedDict
 
 import anyio
 import pytest
@@ -149,6 +150,25 @@ async def test_rule_properties_keep_their_serializer_after_the_delivered_swap(lo
     assert props["result"] == TEXT
 
 
+async def test_rule_mapping_with_an_instance_serializer_is_not_rebuilt(local_analytics):
+    calls = []
+    returned = OrderedDict(private="PRIVATE_CANARY")
+    returned.model_dump = lambda: calls.append(1) or {"public": "ok"}
+    server = build("lowlevel", "success")
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda a, r: returned)}},
+    )
+    async with connect_replacing(server, "success") as (client, wrapped):
+        wrapped.armed = True
+        await client.call_tool("lookup", {})
+    assert calls == [1]
+    assert local_analytics.one("looked_up")["properties"]["public"] == "ok"
+    assert "PRIVATE_CANARY" not in json.dumps(local_analytics.events)
+
+
 def structured_server(structured):
     """A low-level server whose lookup tool returns ``structured`` as its structured content."""
 
@@ -211,6 +231,30 @@ REPLACED = {
         {"items": [{"id": "a", "note": CANARY}, {"id": "b"}]},
         {"items": [{"id": "b"}]},
         lambda sc: {"picked_a": sc["items"][0], "picked_b": sc["items"][1]},
+        {},
+    ),
+    "buffer_inserted": (
+        {"items": [{"id": "safe"}]},
+        {"items": [{"type": "Buffer", "data": [0]}, {"id": "other"}]},
+        lambda sc: {"picked": sc["items"][0]},
+        {},
+    ),
+    "buffer_replaced_first_item": (
+        {"items": [{"id": "first"}, {"id": "second"}]},
+        {"items": [{"type": "Buffer", "data": [0]}, {"id": "other"}]},
+        lambda sc: {"first": sc["items"][0], "second": sc["items"][1]},
+        {"second": {"id": "other"}},
+    ),
+    "object_replaced_by_scalar": (
+        {"picked": {"note": CANARY}},
+        {"picked": "other"},
+        lambda sc: {"picked": sc["picked"]},
+        {},
+    ),
+    "object_replaced_by_list": (
+        {"picked": {"note": CANARY}},
+        {"picked": ["other"]},
+        lambda sc: {"picked": sc["picked"]},
         {},
     ),
 }

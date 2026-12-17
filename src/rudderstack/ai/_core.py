@@ -1811,6 +1811,7 @@ class _ToolCall:
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
     own_args: bool = False  # captured_args is args' own copy, not a provider response's view of them
+    argument_copies: dict[int, tuple[Any, Any]] | None = None
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
@@ -4499,13 +4500,21 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import _Pass, capture_value
+        from ._call_content import _Pass, capture_arguments
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
         capture = _Pass()  # one report: each call's arguments are their own captured value
+        rules_with_properties = any(
+            rule.properties is not None for rule in (_config.tool_rules or {}).values()
+        )
         captured_args = (
-            [capture_value({"value": arg}, capture=capture) for arg in capture_args]
+            [
+                capture_arguments(
+                    arg, capture, keep_identities=rules_with_properties and i < len(args) and args[i] is arg
+                )
+                for i, arg in enumerate(capture_args)
+            ]
             if _config.tool_rules
             else []
         )
@@ -4576,7 +4585,9 @@ class Interaction:
                     seen.raw_name = seen.raw_name or raw_name
                     if _replace_args or seen.args is None:
                         seen.args = arg
-                        seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
+                        seen.captured_args, seen.argument_copies = (
+                            captured_args[i] if i < len(captured_args) else (None, None)
+                        )
                         seen.own_args = i < len(capture_args) and capture_args[i] is arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
@@ -4597,7 +4608,8 @@ class Interaction:
                     raw_name=raw_name,
                     call_id=provider_id,
                     args=arg,
-                    captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
+                    captured_args=captured_args[i][0] if i < len(captured_args) else None,
+                    argument_copies=captured_args[i][1] if i < len(captured_args) else None,
                     own_args=i < len(capture_args) and capture_args[i] is arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
@@ -4680,6 +4692,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
+            group.argument_copies = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4827,6 +4840,7 @@ class Interaction:
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
+        argument_copies, call.argument_copies = call.argument_copies, None
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
@@ -4862,6 +4876,7 @@ class Interaction:
             arguments=call.args,
             captured_arguments=call.captured_args,
             own_arguments=call.own_args,
+            argument_copies=argument_copies,
             **capture_options,
         )
         outcome: dict[str, Any] = {

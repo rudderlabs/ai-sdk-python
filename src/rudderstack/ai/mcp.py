@@ -2019,7 +2019,9 @@ _WANTED: Any = object()  # asks the adapter for the handler's own result: a rule
 
 def _handler_structured(handler: Any) -> Any:
     """The structured content a tool handler returned, read without running its serializer."""
-    state = handler if type(handler) is dict else getattr(handler, "__dict__", None)
+    from ._call_content import _instance_state
+
+    state = handler if type(handler) is dict else _instance_state(handler)
     if type(state) is not dict:
         return None
     return state.get("structuredContent", state.get("structured_content"))
@@ -2930,7 +2932,12 @@ class _Middleware:
             capture=capture,
             capture_result=capture_result,
             # Only a rule's properties read this, so main's full copy is made only when a rule runs.
-            delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
+            delivered=(
+                lambda: (
+                    _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached),
+                    _rule_result(_mapping(whole)),
+                )
+            )
             if shown is not None
             else _SAME,
             handler=handler,
@@ -3059,7 +3066,7 @@ class _Middleware:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 return
-        from ._call_content import _DICTS, _Pass, byte_free, pair_copies, prune_deleted, reaches_unplaced
+        from ._call_content import _Pass, byte_free, omit_unplaced, pair_copies, prune_deleted
 
         custom: Mapping[str, Any] = {}
         shared = capture or _Pass()
@@ -3070,23 +3077,22 @@ class _Middleware:
                 # What the rule saw as the handler's result is captured as the client received it. So
                 # are the objects under it and under what the handler itself returned, placed before
                 # the rule can edit them; one with no place in the delivered result is left out.
-                target = shared.resolve(delivered())
-                shared.memo[id(result)] = (result, target)
-                roots = [(result, target)]
+                detached_target, wire = delivered()
+                target = shared.resolve(detached_target)
+                roots = [(result, target, wire)]
                 structured = _handler_structured(handler)
-                if type(structured) in (dict, list) and structured is not result:
-                    shared.memo[id(structured)] = (structured, target)
-                    roots.append((structured, target))
-                placed = pair_copies(shared, roots, had, withhold=True)
+                if (type(structured) is dict or type(structured) is list) and structured is not result:
+                    roots.append((structured, target, wire))
+                placed = pair_copies(shared, roots, had)
             try:
                 returned = rule.properties(dict(call.args), result)
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
         detached: Any = {}
-        if capture_result:
-            if placed is not None and type(custom) in _DICTS:
-                custom = {k: v for k, v in custom.items() if not reaches_unplaced(shared, v, placed)}
+        if capture_result and rule.properties is not None:
+            if placed is not None:
+                custom = omit_unplaced(shared, custom, placed)
             detached = byte_free(shared.resolve(custom))
             if isinstance(detached, Mapping):
                 prune_deleted(detached, custom, had)

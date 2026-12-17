@@ -286,9 +286,10 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
             failure = exc
             raise
         capture = _response.get()
+        root = getattr(served, "root", served)
         if capture is not None and capture.handler is _WANTED:
-            capture.handler = getattr(served, "root", served)
-        wired = _wire(getattr(served, "root", served))
+            capture.handler = root
+        wired = _wire(root)
         return wired
 
     try:
