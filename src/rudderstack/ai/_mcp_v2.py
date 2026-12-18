@@ -16,7 +16,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
-from .mcp import _observe_elicitation_write, _response, _ResponseCapture, delivering
+from .mcp import _WANTED, _observe_elicitation_write, _response, _ResponseCapture, delivering
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -39,6 +39,10 @@ def install() -> None:
         _install_modern()
     except Exception:
         logger.debug("rudderstack.ai: cannot observe MCP responses on modern HTTP", exc_info=True)
+    try:
+        _install_handler_result()
+    except Exception:
+        logger.debug("rudderstack.ai: cannot read MCP tool handler results", exc_info=True)
 
 
 def _missing(where: str, *names: str) -> None:
@@ -103,6 +107,24 @@ def _install_stream() -> None:
     setattr(observed_write, _PATCHED, True)
     dispatcher._handle_request = observed_request
     dispatcher._write = observed_write
+
+
+def _install_handler_result() -> None:
+    """Leave a tool handler's own result on the capture that asked for it, before it is serialized."""
+    runner = importlib.import_module("mcp.server.runner").ServerRunner
+    serialize = runner._serialize
+    if getattr(serialize, _PATCHED, False):
+        return
+
+    @functools.wraps(serialize)
+    def observed_serialize(self: Any, *args: Any, **kwargs: Any) -> Any:
+        capture = _response.get()
+        if capture is not None and not capture.closed and capture.handler is _WANTED:
+            capture.handler = args[2] if len(args) > 2 else kwargs.get("result")
+        return serialize(self, *args, **kwargs)
+
+    setattr(observed_serialize, _PATCHED, True)
+    runner._serialize = observed_serialize
 
 
 def _dispatch_of(coro: Any) -> Any:

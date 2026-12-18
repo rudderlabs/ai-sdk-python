@@ -411,7 +411,14 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 `args` is the call's arguments as the integration saw them (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
 
-Known limit: a value `properties` returns from reported `args` or `result` may be sent as its report-time copy, so fields the rule deletes can still be sent. Build a fresh object with only the fields you intend to send.
+A value `properties` returns from reported `args` or `result` is sent as captured, without the keys the rule deleted from it. Known limits:
+
+- A scalar the rule changes, a child object it replaces, or a reported list it refills in place is sent as captured. Return a new object or a copy instead.
+- A returned list is sent as captured, even if the rule removed an item or deleted a key from one.
+- Deletions inside an app serializer's output are not seen.
+- On an observed MCP response write, a scalar the rule changes in an object the tool handler returned is sent as delivered.
+- On an observed MCP response write, lists of the same length pair with what was delivered item by item in list order. A scalar taken out of a handler value is sent as the handler holds it, without delivery masking. An object a high-level MCP tool returns before the SDK converts it to a `CallToolResult` is not matched to what was delivered.
+- Unobserved or custom MCP transports send the handler's value.
 
 | Property | Value |
 | --- | --- |

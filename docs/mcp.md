@@ -267,7 +267,14 @@ A high-level `MCPServer` (2.x) or `FastMCP` (1.x) tool that already has a `reque
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
-Known limit: a value `properties` returns from reported `args` or `result` may be sent as its report-time copy, so fields the rule deletes can still be sent. Build a fresh object with only the fields you intend to send.
+A value `properties` returns from reported `args` or `result` is sent as captured, without the keys the rule deleted from it. Known limits:
+
+- A scalar the rule changes, a child object it replaces, or a reported list it refills in place is sent as captured. Return a new object or a copy instead.
+- A returned list is sent as captured, even if the rule removed an item or deleted a key from one.
+- Deletions inside an app serializer's output are not seen.
+- On an observed MCP response write, a scalar the rule changes in an object the tool handler returned is sent as delivered.
+- On an observed MCP response write, lists of the same length pair with what was delivered item by item in list order. A scalar taken out of a handler value is sent as the handler holds it, without delivery masking. An object a high-level MCP tool returns before the SDK converts it to a `CallToolResult` is not matched to what was delivered.
+- Unobserved or custom MCP transports send the handler's value.
 
 ## Feedback: submit_feedback
 
