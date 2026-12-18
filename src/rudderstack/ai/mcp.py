@@ -2722,15 +2722,10 @@ class _Middleware:
         self._watch_elicitation(ctx, req, call.event_name)
         registered = self._watch_input_keys(req, call.name)
         capture = _response.get()
-        rule = safe_call(self._rule, call.name)
-        if (
-            capture is not None
-            and not capture.closed
-            and call.schema is not None
-            and rule is not None
-            and rule.properties is not None
-        ):
-            capture.handler = _WANTED
+        if capture is not None and not capture.closed and call.schema is not None:
+            rule = safe_call(self._rule, call.name)
+            if rule is not None and rule.properties is not None:
+                capture.handler = _WANTED
         try:
             result = await call_next(ctx)
         except BaseException as exc:
@@ -2897,12 +2892,13 @@ class _Middleware:
         capture = _Pass(aliases=v1)
         # Callbacks and rules keep the handler's result; what is captured is what the client received.
         shown = delivered if capture_result and delivered else None
-        edges: _WireEdges = {}
+        rule = self._rule(call.name) if shown is not None and call.schema is not None else None
+        edges: _WireEdges | None = {} if rule is not None and rule.properties is not None else None
         if capture_result:
             resolved = capture.resolve(result if shown is None else shown)
             original = _mapping(_wire(result)) if v1 else _mapping(result)
             copied = _Budget()
-            detached = _mapping(byte_free(resolved, copied, edges=edges if shown is not None else None))
+            detached = _mapping(byte_free(resolved, copied, edges=edges))
             cut = bool(capture.cut) or copied.cut  # the resolve pass or the copy left something out
             whole = _uncut(capture, result if shown is None else shown) if cut else resolved
             # Signals aren't captured content: once cut, main's view of just the fields they read.
@@ -2932,14 +2928,19 @@ class _Middleware:
         stamp = self._stamp(completed)
         self._send("mcp_tool_called", req, props, timestamp=stamp)
 
-        def delivered_result() -> tuple[Any, _WireEdges]:
-            if cut:
-                edges.clear()
-            mapped = _mapping(byte_free(whole, whole_budget(), edges=edges)) if cut else detached
-            target = _rule_result(mapped)
-            if mapped.get("structuredContent") is None:
-                target = byte_free(capture.resolve(target), edges=edges)
-            return target, edges
+        delivered_copy = _SAME
+        if edges is not None:
+
+            def delivered_result() -> tuple[Any, _WireEdges]:
+                if cut:
+                    edges.clear()
+                mapped = _mapping(byte_free(whole, whole_budget(), edges=edges)) if cut else detached
+                target = _rule_result(mapped)
+                if mapped.get("structuredContent") is None:
+                    target = byte_free(capture.resolve(target), edges=edges)
+                return target, edges
+
+            delivered_copy = delivered_result
 
         self._declared_event(
             req,
@@ -2949,7 +2950,7 @@ class _Middleware:
             capture=capture,
             capture_result=capture_result,
             # Only a rule's properties read this, so main's full copy is made only when a rule runs.
-            delivered=delivered_result if shown is not None else _SAME,
+            delivered=delivered_copy,
             handler=handler,
             timestamp=stamp,
         )
@@ -3079,8 +3080,9 @@ class _Middleware:
         from ._call_content import _Pass, byte_free, pair_copies
 
         custom: Mapping[str, Any] = {}
-        shared = capture or _Pass()
+        detached: Any = {}
         if rule.properties is not None:
+            shared = capture or _Pass()
             if capture_result and delivered is not _SAME and result is not None:
                 target, edges = delivered()
                 roots = [(result, target)]
@@ -3093,9 +3095,8 @@ class _Middleware:
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        detached: Any = {}
-        if capture_result and rule.properties is not None:
-            detached = byte_free(shared.resolve_rule(custom, report_copies=delivered is _SAME))
+            if capture_result:
+                detached = byte_free(shared.resolve_rule(custom, report_copies=delivered is _SAME))
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v

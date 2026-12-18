@@ -163,6 +163,14 @@ _running: contextvars.ContextVar[tuple[_RunningSerializer, ...]] = contextvars.C
 class _Pass:
     """Identity memo owned by one report, including a provider call's handoff and completion."""
 
+    origins: _Origins | None = None
+    seeds: _Seeds | None = None
+    report_copies: dict[int, tuple[Any, Any]] | None = None
+    rule_root: int | None = None
+    unplaced = False
+    pruned: dict[tuple[int, int], Any] | None = None
+    live_entries: dict[int, dict[str, Any] | None] | None = None
+
     def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
         self.aliases = aliases
         self.portable = portable
@@ -174,13 +182,6 @@ class _Pass:
         self.nesting = 0
         self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
-        self.origins: _Origins | None = None
-        self.seeds: _Seeds = {}
-        self.report_copies: dict[int, tuple[Any, Any]] = {}
-        self.rule_root: int | None = None
-        self.unplaced = False
-        self.pruned: dict[tuple[int, int], Any] = {}
-        self.live_entries: dict[int, dict[str, Any] | None] = {}
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
@@ -225,8 +226,12 @@ class _Pass:
         key = id(value)
         if key in self.memo:
             return self.memo[key][1]
-        seed = self.seeds.get(key)
-        if seed is None and (report_copy := self.report_copies.get(key)) is not None:
+        seed = self.seeds.get(key) if self.seeds is not None else None
+        if (
+            seed is None
+            and self.report_copies is not None
+            and (report_copy := self.report_copies.get(key)) is not None
+        ):
             seed = (*report_copy, None)
         if seed is not None:
             source, captured, _ = seed
@@ -271,7 +276,9 @@ class _Pass:
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))
-                origins, self.origins = self.origins, None
+                origins = self.origins
+                if origins is not None:
+                    self.origins = None
                 try:
                     options: dict[str, Any] = {"by_alias": True, "exclude_none": True} if self.aliases else {}
                     if key in self.dumped:
@@ -297,7 +304,8 @@ class _Pass:
                 except BaseException:
                     resolved = _NULL
                 finally:
-                    self.origins = origins
+                    if origins is not None:
+                        self.origins = origins
                     marker.active = False
                     _running.reset(token)
             elif isinstance(value, Mapping):
@@ -363,6 +371,8 @@ class _Pass:
         """Prune a report copy, preserving a replaced scalar rather than sending its live value."""
         if type(captured) is not dict:
             return captured
+        if self.pruned is None or self.live_entries is None:
+            self.pruned, self.live_entries = {}, {}
         identity = (id(captured), id(live))
         if identity in self.pruned:
             return self.pruned[identity]
@@ -376,7 +386,8 @@ class _Pass:
             self.live_entries[live_id] = entries
         entries = self.live_entries[live_id]
         if entries is not None:
-            keys = self.seeds[live_id][2] if live_id in self.seeds else None
+            seed = self.seeds.get(live_id) if self.seeds is not None else None
+            keys = seed[2] if seed is not None else None
             media = _is_media(entries)
             out = {}
             for name, item in captured.items():
@@ -536,6 +547,8 @@ def capture_properties(
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
         size = stored_result[1]
+    if properties is None:
+        return {}, size
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
     if type(properties) is dict and arguments is result and has_result:
         seed = (argument_copies or {}).get(id(arguments))
@@ -640,6 +653,8 @@ def pair_copies(
     edges: _WireEdges,
 ) -> bool:
     """Pair handler containers with their delivered copies, using wire indices before stripping."""
+    if capture.seeds is None:
+        capture.seeds = {}
     seeds = capture.seeds
     budget = _Budget()
     pending: deque[tuple[Any, Any]] = deque()
@@ -890,7 +905,7 @@ def _plain(
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
-        positions: list[int] = []
+        positions: list[int] | None = [] if wire else None
         for index, item in enumerate(value):
             if not budget.take():
                 break
@@ -903,10 +918,10 @@ def _plain(
                 out_list.append(None)
             else:
                 continue
-            if wire:
+            if positions is not None:
                 positions.append(index)
         if trace is not None:
-            edge = (len(value), positions) if wire and len(out_list) != len(value) else None
+            edge = (len(value), positions) if positions is not None and len(out_list) != len(value) else None
             trace[id(out_list)] = (id(value), edge)
         return out_list
     state = _object_state(value)
@@ -1149,6 +1164,28 @@ def _is_bytes(v: Any) -> bool:
     return False
 
 
+def _strip_binary(value: Any, walk: Callable[[Any], Any] | None = None) -> Any:
+    if value is _NULL:
+        return None
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if isinstance(value, list):
+        walk = walk or _strip_binary
+        return [walk(item) for item in value if not _is_bytes(item)]
+    if isinstance(value, dict):
+        walk = walk or _strip_binary
+        media = any(k in _MEDIA_KEYS for k in value) or (
+            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
+        )
+        return {
+            k: walk(item)
+            for k, item in value.items()
+            if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
+        }
+    return value
+
+
 def byte_free(
     value: Any,
     budget: _Budget | None = None,
@@ -1158,46 +1195,27 @@ def byte_free(
     edges: _WireEdges | None = None,
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
-    trace: dict[int, tuple[int, _WireEdge | None]] | None = (
-        {} if origins is not None or edges is not None else None
-    )
+    if origins is None and edges is None:
+        return _strip_binary(_plain_or_none(value, budget))
+    trace: dict[int, tuple[int, _WireEdge | None]] = {}
     strings: dict[int, str] = {}
     recorded: set[int] = set()
 
-    def strip(v: Any) -> Any:
-        if v is _NULL:
-            return None
-        if isinstance(v, str):
-            if id(v) in strings:
-                return strings[id(v)]
-            uri = _DATA_URI.match(v)
-            text = f"data:{uri[1] or ''}" if uri else v
-            if origins is not None:
-                strings[id(v)] = text
-            return text
-        if isinstance(v, list):
-            if edges is None or trace is None:
-                return [walk(item) for item in v if not _is_bytes(item)]
+    def walk(v: Any) -> Any:
+        if origins is not None and isinstance(v, str):
+            identity = id(v)
+            if identity not in strings:
+                strings[identity] = _strip_binary(v)
+            detached: Any = strings[identity]
+        elif edges is not None and isinstance(v, list):
             length, positions = trace.get(id(v), (0, None))[1] or (len(v), range(len(v)))
             kept = [index for index, item in enumerate(v) if not _is_bytes(item)]
             detached = [walk(v[index]) for index in kept]
             if len(detached) != length:
                 edges[id(detached)] = (length, [positions[index] for index in kept])
-            return detached
-        if isinstance(v, dict):
-            media = any(k in _MEDIA_KEYS for k in v) or (
-                isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES
-            )
-            return {
-                k: walk(item)
-                for k, item in v.items()
-                if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
-            }
-        return v
-
-    def walk(v: Any) -> Any:
-        detached = strip(v)
-        if origins is not None and seeds is not None and trace is not None:
+        else:
+            detached = _strip_binary(v, walk)
+        if origins is not None and seeds is not None:
             identity = trace.get(id(v), (id(v), None))[0]
             if identity in origins and identity not in recorded:
                 recorded.add(identity)
