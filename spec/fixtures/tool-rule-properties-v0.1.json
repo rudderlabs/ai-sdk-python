@@ -124,7 +124,7 @@
         "edits": [{ "op": "delete", "ref": "arguments.images.0", "key": "mime_type" }],
         "returns": { "pictures": { "$ref": "arguments.images" } }
       },
-      "expect": { "properties": { "pictures": [{}] } }
+      "expect": { "properties": { "pictures": [{ "mime_type": "image/png" }] } }
     },
     {
       "id": "B2-marker-added-data-replaced",

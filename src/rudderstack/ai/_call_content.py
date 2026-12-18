@@ -21,6 +21,7 @@ from contextlib import suppress
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import PurePath
 from typing import Any, cast
 
 from ._redact import MAX_CHARS, mask_builtin, mask_value
@@ -85,6 +86,7 @@ class _Budget:
         self.left = values - 1
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
+        self.stripped: set[int] | None = None
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -95,7 +97,10 @@ class _Budget:
             self.buffers = {}
         if id(data) not in self.buffers:
             self.buffers[id(data)] = all(_is_byte(n) for n in data)
-        return self.buffers[id(data)]
+        binary = self.buffers[id(data)]
+        if binary and self.stripped is not None:
+            self.stripped.add(id(v))
+        return binary
 
     def take(self, values: int = 1) -> bool:
         """Count more values; ``False`` once they don't fit, so the walk stops and leaves the rest out."""
@@ -285,7 +290,7 @@ class _Pass:
                     else:
                         state = value.dict(**options)
                     resolved = self.resolve(state, depth)
-                    if key in self.cut:
+                    if self.whole or key in self.cut:
                         self.dumped[key] = (value, state)
                     if resolved is _DROP or resolved is None:
                         resolved = _NULL
@@ -356,42 +361,35 @@ class _Pass:
 
     def _prune_seed(self, captured: Any, live: Any, budget: _Budget) -> Any:
         """Prune a report copy, preserving a replaced scalar rather than sending its live value."""
-        if type(captured) not in (dict, list):
+        if type(captured) is not dict:
             return captured
         identity = (id(captured), id(live))
         if identity in self.pruned:
             return self.pruned[identity]
         out = captured
-        if type(captured) is list and _sequence(live) and len(captured) == len(live):
-            if not budget.take(len(live)):
+        live_id = id(live)
+        if live_id not in self.live_entries:
+            state = _own_state(live)
+            entries = _entries(state, budget) if state is not None else None
+            if budget.cut:
                 return _WITHHELD
-            out = [self._prune_seed(item, child, budget) for item, child in zip(captured, live, strict=True)]
-            if any(item is _WITHHELD for item in out):
-                return _WITHHELD
-        elif type(captured) is dict:
-            live_id = id(live)
-            if live_id not in self.live_entries:
-                state = _own_state(live)
-                entries = _entries(state, budget) if state is not None else None
-                if budget.cut:
+            self.live_entries[live_id] = entries
+        entries = self.live_entries[live_id]
+        if entries is not None:
+            keys = self.seeds[live_id][2] if live_id in self.seeds else None
+            media = _is_media(entries)
+            out = {}
+            for name, item in captured.items():
+                current = entries.get(name, _DROP)
+                if current is _DROP and (keys is None or name in keys):
+                    continue
+                replaced = type(item) is str and type(current) is str and item != current
+                if media and name in _PAYLOAD_KEYS and (not replaced or current[:5].lower() == "data:"):
+                    continue
+                child = item if current is _DROP else self._prune_seed(item, current, budget)
+                if child is _WITHHELD:
                     return _WITHHELD
-                self.live_entries[live_id] = entries
-            entries = self.live_entries[live_id]
-            if entries is not None:
-                keys = self.seeds[live_id][2] if live_id in self.seeds else None
-                media = _is_media(entries)
-                out = {}
-                for name, item in captured.items():
-                    current = entries.get(name, _DROP)
-                    if current is _DROP and (keys is None or name in keys):
-                        continue
-                    replaced = type(item) is str and type(current) is str and item != current
-                    if media and name in _PAYLOAD_KEYS and (not replaced or current[:5].lower() == "data:"):
-                        continue
-                    child = item if current is _DROP else self._prune_seed(item, current, budget)
-                    if child is _WITHHELD:
-                        return _WITHHELD
-                    out[name] = child
+                out[name] = child
         self.pruned[identity] = out
         return out
 
@@ -416,13 +414,13 @@ def _uncut(capture: _Pass, value: Any) -> Any:
 
 
 def _whole_result(capture: _Pass, source: Any, result: Any) -> Any:
-    """The result as main resolved it, for its size, with the projection seed for ``result`` set aside."""
-    seeded = capture.memo.pop(id(result), None)
+    """Measure the whole result without seeding rule properties from the sizing walk."""
+    memo, capture.memo = capture.memo, capture.memo.copy()
+    capture.memo.pop(id(result), None)
     try:
         return _uncut(capture, source)
     finally:
-        if seeded is not None:
-            capture.memo[id(result)] = seeded
+        capture.memo = memo
 
 
 def whole_budget() -> _Budget:
@@ -485,7 +483,12 @@ def capture_arguments(value: Any, capture: _Pass, *, keep_identities: bool) -> t
     copies: _Seeds = {}
     wrapper = {"value": value}
     resolved = capture.resolve(wrapper)
-    detached = byte_free(resolved, origins=capture.origins, seeds=copies)
+    budget = _Budget()
+    budget.stripped = set()
+    detached = byte_free(resolved, budget, origins=capture.origins, seeds=copies)
+    for identity in budget.stripped & capture.origins.keys():
+        for key, live, _ in capture.origins[identity][1]:
+            copies.setdefault(key, (live, _WITHHELD, None))
     copies.pop(id(wrapper), None)
     return detached.get("value"), copies
 
@@ -513,17 +516,6 @@ def capture_properties(
     cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
-    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
-    if type(properties) is dict and arguments is result and has_result:
-        seed = (argument_copies or {}).get(id(arguments))
-        input_copy = capture._prune_seed(seed[1], arguments, _Budget()) if seed else captured_arguments
-        properties = {
-            k: input_copy if v is arguments and k in {"input", "arguments", "tool_input"} else v
-            for k, v in properties.items()
-        }
-    if seeded and argument_copies:
-        capture.seeds = argument_copies
-    custom = capture.resolve_rule(properties)
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
@@ -544,13 +536,21 @@ def capture_properties(
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
         size = stored_result[1]
-    detached = byte_free(custom)
-    if not isinstance(detached, Mapping):
-        return {}, size
-    return detached, size
+    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
+    if type(properties) is dict and arguments is result and has_result:
+        seed = (argument_copies or {}).get(id(arguments))
+        input_copy = capture._prune_seed(seed[1], arguments, _Budget()) if seed else captured_arguments
+        properties = {
+            k: input_copy if v is arguments and k in {"input", "arguments", "tool_input"} else v
+            for k, v in properties.items()
+        }
+    if seeded and argument_copies:
+        capture.seeds = argument_copies
+    detached = byte_free(capture.resolve_rule(properties))
+    return detached if isinstance(detached, Mapping) else {}, size
 
 
-_LEAVES = (str, bool, int, float, *_BYTES, datetime, date, time, Decimal)
+_LEAVES = (str, bool, int, float, *_BYTES, datetime, date, time, Decimal, PurePath)
 # What makes main read an object through more than its attribute dict.
 _NOT_OWN = frozenset(
     (
@@ -558,7 +558,6 @@ _NOT_OWN = frozenset(
         "__getattribute__",
         "__slots__",
         "__call__",
-        "__dataclass_fields__",
         "__fields__",
         "model_dump",
     )

@@ -6,6 +6,7 @@ import gc
 import json
 import weakref
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
@@ -224,6 +225,61 @@ def test_a_deleted_attribute_of_a_reported_object_is_not_sent(analytics):
     properties = analytics.one("looked_up")["properties"]
     assert properties["input"] == {"user": {"name": "Ada"}}
     assert properties["person"] == {"name": "Ada"}
+
+
+def test_a_deleted_required_dataclass_field_does_not_send_its_captured_value(analytics):
+    @dataclass
+    class Person:
+        name: str
+        private: str
+
+    def properties(args, result):
+        person = args["person"]
+        delattr(person, "private")
+        return {"person": person}
+
+    report(properties, {"person": Person("Ada", CANARY)})
+    assert analytics.one("looked_up")["properties"]["person"] in (None, {"name": "Ada"})
+
+
+@pytest.mark.parametrize(
+    ("key", "sibling", "size"),
+    [("sibling", "x" * 200, 233), ("large_list", [0] * 100_005, 200_045)],
+    ids=["grown-string", "over-budget-list"],
+)
+def test_result_size_of_an_echo_uses_the_reported_siblings(analytics, monkeypatch, key, sibling, size):
+    dumps = []
+
+    class Serialized:
+        def model_dump(self, **kwargs):
+            dumps.append(1)
+            return {"ok": 10}
+
+    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda a, r: {"input": a})}})
+    echo = {"nested": Serialized(), key: "x" if isinstance(sibling, str) else sibling.copy()}
+    args = {"echo": echo}
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if isinstance(sibling, str):
+        budget = _call_content._Budget
+        monkeypatch.setattr(
+            _call_content, "_Budget", lambda values=MAX_NODES: budget(3 if values == MAX_NODES else values)
+        )
+    echo[key] = sibling
+    interaction.record_tool_result("t", result=echo)
+    interaction.end()
+    assert analytics.one("looked_up")["properties"].get("result_size_bytes") == size
+    assert len(dumps) == 2
+
+
+def test_a_buffer_whose_marker_the_rule_deletes_stays_stripped(analytics):
+    def properties(args, result):
+        buffer = args["buffer"]
+        del buffer["type"]
+        return {"picked": buffer}
+
+    report(properties, {"buffer": {"type": "Buffer", "data": [1, 2, 3]}})
+    assert "picked" not in analytics.one("looked_up")["properties"]
 
 
 @pytest.mark.parametrize("returned", [OrderedDict, MappingProxyType], ids=lambda kind: kind.__name__)
@@ -450,6 +506,14 @@ def test_mcp_an_object_past_the_pairing_budget_is_left_out(analytics, monkeypatc
     properties = analytics.one("looked_up")["properties"]
     assert "late" not in properties and properties["count"] == 1
     assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_a_path_does_not_prevent_an_independent_rule_property(analytics, monkeypatch, adapter):
+    structured = {"path": Path("example.txt")}
+    rule = ToolRule("looked_up", properties=lambda a, r: {"built": {"count": 1}})
+    serve_observed(adapter, monkeypatch, rule, structured, {"path": "example.txt"})
+    assert analytics.one("looked_up")["properties"].get("built") == {"count": 1}
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)

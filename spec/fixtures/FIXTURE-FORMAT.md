@@ -799,10 +799,10 @@ check the snapshot omissions and invoke no serializer while restoring.
 Shared byte for byte by Node, Python and Go. A tool-rule property is the value
 the SDK captured for it under the normal capture rules (report-time copies,
 delivered MCP copies, serializer reuse, stripping and masking), minus the
-object keys the rule deleted from the value it returned. The SDK never adds a
+object keys the rule deleted from objects outside lists. The SDK never adds a
 key or changes a value after capture, so a property never holds more than the
-capture would. On an observed MCP write, a handler value with no delivered
-counterpart is left out.
+capture would. On an observed MCP write, a handler object or list with no
+delivered counterpart is left out.
 
 Top level: `version: "0.1"`, `description`, `cases`. Each case has `id`,
 `group` (`A` deletions, `B` content policy, `M` MCP delivery, `S` size),
