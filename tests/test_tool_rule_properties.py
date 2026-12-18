@@ -180,6 +180,29 @@ def test_every_fixture_case_runs_or_says_why():
 # ------------------------------------------------------------------ Python-only rows
 
 
+@pytest.mark.parametrize("capture", [True, False], ids=["capture_on", "capture_off"])
+@pytest.mark.parametrize("adapter", [None, *MCP_ADAPTERS], ids=["direct", *MCP_ADAPTERS])
+def test_added_media_marker_strips_unchanged_payload_from_captured_list(
+    analytics, monkeypatch, capture, adapter
+):
+    configure(capture_content=capture)
+    content = {"items": [{"data": "aGVsbG8=", "label": "captured", "keep": True}]}
+    root = "result" if adapter else "arguments"
+    setup = {
+        "edits": [
+            {"op": "set", "ref": f"{root}.items.0", "key": "mime_type", "value": "image/png"},
+            {"op": "set", "ref": f"{root}.items.0", "key": "label", "value": "live"},
+            {"op": "delete", "ref": f"{root}.items.0", "key": "keep"},
+        ],
+        "returns": {"items": {"$ref": f"{root}.items"}},
+    }
+    if adapter:
+        mcp_observed({**setup, "handler": content, "delivered": content}, adapter, monkeypatch)
+    else:
+        direct_report({**setup, "arguments": content})
+    assert analytics.one("looked_up")["properties"]["items"] == [{"label": "captured", "keep": True}]
+
+
 def report(properties, args, result=None, *, when=None, **reported):
     """One direct tool report of ``lookup``; the rule's event is ``looked_up``."""
     configure(

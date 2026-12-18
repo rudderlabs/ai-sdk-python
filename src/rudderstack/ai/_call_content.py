@@ -168,7 +168,7 @@ class _Pass:
     report_copies: dict[int, tuple[Any, Any]] | None = None
     rule_root: int | None = None
     unplaced = False
-    pruned: dict[tuple[int, int], Any] | None = None
+    pruned: dict[tuple[int, int, bool], Any] | None = None
     live_entries: dict[int, dict[str, Any] | None] | None = None
 
     def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
@@ -367,13 +367,23 @@ class _Pass:
         finally:
             self.path.remove(key)
 
-    def _prune_seed(self, captured: Any, live: Any, budget: _Budget) -> Any:
-        """Prune a report copy, preserving a replaced scalar rather than sending its live value."""
+    def _prune_seed(self, captured: Any, live: Any, budget: _Budget, *, deletions: bool = True) -> Any:
+        """Filter a report copy without adopting live values. Key deletions stop at lists."""
+        if type(captured) is list:
+            if not _sequence(live) or len(captured) != len(live):
+                return captured
+            if not budget.take(len(captured)):
+                return _WITHHELD
+            items = [
+                self._prune_seed(item, current, budget, deletions=False)
+                for item, current in zip(captured, live, strict=True)
+            ]
+            return _WITHHELD if any(item is _WITHHELD for item in items) else items
         if type(captured) is not dict:
             return captured
         if self.pruned is None or self.live_entries is None:
             self.pruned, self.live_entries = {}, {}
-        identity = (id(captured), id(live))
+        identity = (id(captured), id(live), deletions)
         if identity in self.pruned:
             return self.pruned[identity]
         out = captured
@@ -392,12 +402,14 @@ class _Pass:
             out = {}
             for name, item in captured.items():
                 current = entries.get(name, _DROP)
-                if current is _DROP and (keys is None or name in keys):
+                if deletions and current is _DROP and (keys is None or name in keys):
                     continue
                 replaced = type(item) is str and type(current) is str and item != current
                 if media and name in _PAYLOAD_KEYS and (not replaced or current[:5].lower() == "data:"):
                     continue
-                child = item if current is _DROP else self._prune_seed(item, current, budget)
+                child = (
+                    item if current is _DROP else self._prune_seed(item, current, budget, deletions=deletions)
+                )
                 if child is _WITHHELD:
                     return _WITHHELD
                 out[name] = child
