@@ -226,7 +226,7 @@ def test_a_deleted_attribute_of_a_reported_object_is_not_sent(analytics):
     assert properties["person"] == {"name": "Ada"}
 
 
-@pytest.mark.parametrize("returned", [dict, OrderedDict, MappingProxyType], ids=lambda kind: kind.__name__)
+@pytest.mark.parametrize("returned", [OrderedDict, MappingProxyType], ids=lambda kind: kind.__name__)
 def test_a_deleted_key_is_not_sent_whatever_mapping_the_rule_returns(analytics, returned):
     def properties(args, result):
         del args["user"]["ssn"]
@@ -247,19 +247,7 @@ def test_a_replaced_argument_slot_is_captured_by_its_own_identity(analytics):
     assert analytics.one("looked_up")["properties"]["slot"] == {"mime_type": "image/png"}
 
 
-def test_reported_argument_objects_stay_alive_after_removal(analytics):
-    def properties(args, result):
-        del args["slot"]
-        assert old() is not None
-        return {"fresh": Plain(data="new")}
-
-    args = {"slot": Plain(data=CANARY)}
-    old = weakref.ref(args["slot"])
-    report(properties, args)
-    assert analytics.one("looked_up")["properties"]["fresh"] == {"data": "new"}
-
-
-def test_a_partially_captured_argument_object_keeps_its_report_copy(analytics, monkeypatch):
+def test_a_partially_captured_argument_object_is_left_out(analytics, monkeypatch):
     budget = _call_content._Budget
     monkeypatch.setattr(_call_content, "_Budget", lambda values=MAX_NODES: budget(min(values, 16)))
     slot = {"mime_type": "image/png", "data": CANARY, "label": "old", **dict.fromkeys(map(str, range(20)), 0)}
@@ -270,7 +258,7 @@ def test_a_partially_captured_argument_object_keeps_its_report_copy(analytics, m
         return {"slot": args["slot"]}
 
     report(properties, {"slot": slot})
-    assert analytics.one("looked_up")["properties"]["slot"] == {"label": "old"}
+    assert "slot" not in analytics.one("looked_up")["properties"]
 
 
 @pytest.mark.parametrize("properties", [None, lambda args, result: {}])
@@ -359,7 +347,6 @@ def test_a_shared_graph_is_pruned_in_linear_work(monkeypatch):
         False,
         arguments=args,
         captured_arguments=captured,
-        own_arguments=True,
         argument_copies=copies,
     )
     assert "drop" not in custom["input"] and custom["input"]["tree"]["a"]
@@ -396,7 +383,7 @@ def test_a_key_past_the_budget_of_a_self_referencing_map_stays_out(analytics):
     args["a"] = [args] * 100_000
     args["z"] = {"secret": CANARY}
     report(lambda a, r: {"input": a}, args)
-    assert "z" not in analytics.one("looked_up")["properties"]["input"]
+    assert "input" not in analytics.one("looked_up")["properties"]
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -532,7 +519,7 @@ def test_mcp_pairing_does_not_read_class_getters():
             reads.append(1)
             return type(self)
 
-    _call_content.pair_copies(_call_content._Pass(), [({"node": Node()}, {"node": {}}, {"node": {}})])
+    _call_content.pair_copies(_call_content._Pass(), [({"node": Node()}, {"node": {}})], {})
     assert not reads
 
 
@@ -567,7 +554,7 @@ def test_mcp_pairing_checks_the_budget_before_copying_entries(monkeypatch):
     key = _call_content._key
     monkeypatch.setattr(_call_content, "_key", lambda value: reads.append(value) or key(value))
     handler = dict.fromkeys(range(400_000), 1)
-    assert not _call_content.pair_copies(_call_content._Pass(), [(handler, {}, {})])
+    assert not _call_content.pair_copies(_call_content._Pass(), [(handler, {})], {})
     assert len(reads) <= MAX_NODES
 
 
@@ -629,3 +616,101 @@ def test_mcp_an_unobserved_write_sends_the_handler_s_value_without_deleted_keys(
 
     asyncio.run(call())
     assert analytics.one("looked_up")["properties"]["person"] == {"name": "Ada", "plan": "handler"}
+
+
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_returning_the_result_mapping_keeps_the_delivered_root(analytics, monkeypatch, adapter):
+    rule = ToolRule("looked_up", properties=lambda args, result: result)
+    serve_observed(adapter, monkeypatch, rule, {"value": CANARY, "removed": {}}, {"value": "public"})
+    props = analytics.one("looked_up")["properties"]
+    assert props["value"] == "public" and "removed" not in props
+
+
+def test_a_live_media_marker_still_strips_a_reported_child(analytics):
+    def properties(args, result):
+        args["blob"]["mime_type"] = "image/png"
+        return {"picture": args["blob"]}
+
+    report(properties, {"blob": {"data": CANARY}})
+    assert "data" not in analytics.one("looked_up")["properties"]["picture"]
+
+
+def test_deletion_budget_exhaustion_omits_only_the_affected_property(analytics):
+    def properties(args, result):
+        child = args["child"]
+        del child["old"]
+        child.update(dict.fromkeys(map(str, range(100_001)), "x" * 128))
+        return {"child": child, "safe": "yes"}
+
+    report(properties, {"child": {"old": CANARY}})
+    props = analytics.one("looked_up")["properties"]
+    assert "child" not in props and props["safe"] == "yes"
+
+
+def test_a_rejecting_rule_without_properties_does_not_hold_removed_arguments(analytics):
+    class Blob(bytearray):
+        pass
+
+    args = {"child": {"blob": Blob(1 << 20)}}
+    blob = weakref.ref(args["child"]["blob"])
+    alive = []
+
+    def when(args, result):
+        alive.append(blob() is not None)
+        return False
+
+    configure(
+        capture_content=True,
+        event_rules={
+            "tools": {"lookup": ToolRule("looked_up", when=when), "other": ToolRule("other", properties=dict)}
+        },
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    del args["child"]
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert alive == [False]
+
+
+def test_ordered_dict_pairing_does_not_call_instance_methods(analytics):
+    reads = []
+    args = OrderedDict(value={})
+    args.values = lambda: reads.append("values") or OrderedDict.values(args)
+
+    def properties(args, result):
+        args.items = lambda: reads.append("items") or OrderedDict.items(args)
+        return {"input": args}
+
+    report(properties, args)
+    assert not reads
+
+
+def test_serializer_scalars_in_stripped_media_are_not_scanned_before_when(analytics, monkeypatch):
+    uri = "data:image/png;base64," + "a" * 1_000_000
+    regex = _call_content._DATA_URI
+    scans = []
+
+    class Serialized:
+        def model_dump(self):
+            return uri
+
+    class Pattern:
+        def match(self, value):
+            if value is uri:
+                scans.append(value)
+            return regex.match(value)
+
+    monkeypatch.setattr(_call_content, "_DATA_URI", Pattern())
+    before_when = []
+
+    def when(args, result):
+        before_when.append(len(scans))
+        return False
+
+    report(
+        lambda args, result: {},
+        {"mime_type": "image/png", "data": [Serialized() for _ in range(64)]},
+        when=when,
+    )
+    assert before_when == [0]

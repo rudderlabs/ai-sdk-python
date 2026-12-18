@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
-from ._call_content import CallContent, capture_call_content, trim_input_messages
+from ._call_content import CallContent, _Seeds, capture_call_content, trim_input_messages
 from ._callbacks import callback_sequence, caller, in_error_handler, sdk_callback, sdk_pricing
 from ._capture import (
     NO_CAPTURE,
@@ -1809,9 +1809,7 @@ class _ToolCall:
     duration_ms: float | None = None  # None: not measured
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
-    captured_args: Any = None  # detached output of the argument report, never used by rules
-    own_args: bool = False  # captured_args is args' own copy, not a provider response's view of them
-    argument_copies: dict[int, tuple[Any, Any]] | None = None
+    captured_args: tuple[Any, _Seeds | None] = (None, None)
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
@@ -4504,24 +4502,23 @@ class Interaction:
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
+        names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
         capture = _Pass()  # one report: each call's arguments are their own captured value
-        rules_with_properties = any(
-            rule.properties is not None for rule in (_config.tool_rules or {}).values()
-        )
-        captured_args = (
-            [
-                capture_arguments(
-                    arg, capture, keep_identities=rules_with_properties and i < len(args) and args[i] is arg
+        rules = _config.tool_rules or {}
+        captured_args: list[tuple[Any, _Seeds | None]] = []
+        if rules:
+            for index, arg in enumerate(capture_args):
+                rule = rules.get(names[index] or "") if index < len(names) else None
+                keep = (
+                    index < len(args)
+                    and args[index] is arg
+                    and rule is not None
+                    and rule.properties is not None
                 )
-                for i, arg in enumerate(capture_args)
-            ]
-            if _config.tool_rules
-            else []
-        )
+                captured_args.append(capture_arguments(arg, capture, keep_identities=keep))
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
-            names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             servers = [_text_or_none(s) for s in mcp_servers] if mcp_servers is not None else []
             parents = [_text_or_none(p) for p in parent_tools] if parent_tools is not None else []
             parent_tool = _text_or_none(parent_tool)
@@ -4536,6 +4533,7 @@ class Interaction:
                 server = servers[i] if i < len(servers) and servers[i] else None
                 name, server = _normalise_tool(raw_name, server)
                 arg = args[i] if i < len(args) else None
+                captured = captured_args[i] if i < len(captured_args) else (None, None)
                 parent = parents[i] if i < len(parents) and parents[i] else parent_tool or None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
                 if (
@@ -4585,10 +4583,7 @@ class Interaction:
                     seen.raw_name = seen.raw_name or raw_name
                     if _replace_args or seen.args is None:
                         seen.args = arg
-                        seen.captured_args, seen.argument_copies = (
-                            captured_args[i] if i < len(captured_args) else (None, None)
-                        )
-                        seen.own_args = i < len(capture_args) and capture_args[i] is arg
+                        seen.captured_args = captured
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent
@@ -4608,9 +4603,7 @@ class Interaction:
                     raw_name=raw_name,
                     call_id=provider_id,
                     args=arg,
-                    captured_args=captured_args[i][0] if i < len(captured_args) else None,
-                    argument_copies=captured_args[i][1] if i < len(captured_args) else None,
-                    own_args=i < len(capture_args) and capture_args[i] is arg,
+                    captured_args=captured,
                     agent_name=agent_name or None,
                     mcp_server=server,
                     parent_tool=parent,
@@ -4691,8 +4684,8 @@ class Interaction:
         group = self._tool_overflow.get(key)
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
-            group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
-            group.argument_copies = None
+            group.args = group.error = group.error_type = group.duration_ms = None
+            group.captured_args = (None, None)
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4840,7 +4833,10 @@ class Interaction:
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
-        argument_copies, call.argument_copies = call.argument_copies, None
+        captured_args, argument_copies = call.captured_args
+        call.captured_args = (captured_args, None)
+        if rule.properties is None:
+            argument_copies = None
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
@@ -4874,8 +4870,7 @@ class Interaction:
             call.result,
             call.has_result,
             arguments=call.args,
-            captured_arguments=call.captured_args,
-            own_arguments=call.own_args,
+            captured_arguments=captured_args,
             argument_copies=argument_copies,
             **capture_options,
         )

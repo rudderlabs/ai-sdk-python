@@ -15,13 +15,13 @@ import logging
 import re
 import types
 import weakref
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from ._redact import MAX_CHARS, mask_builtin, mask_value
 
@@ -55,6 +55,11 @@ def _bytes(value: Any) -> int:
 
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
+_WITHHELD: Any = object()
+_Seeds = dict[int, tuple[Any, Any, frozenset[str] | None]]
+_Origins = dict[int, tuple[Any, list[tuple[int, Any, bool]]]]
+_WireEdge = tuple[int, list[int]]
+_WireEdges = dict[int, _WireEdge]
 MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
@@ -164,7 +169,13 @@ class _Pass:
         self.nesting = 0
         self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
-        self.argument_cuts: dict[int, tuple[Any, Any]] | None = None
+        self.origins: _Origins | None = None
+        self.seeds: _Seeds = {}
+        self.report_copies: dict[int, tuple[Any, Any]] = {}
+        self.rule_root: int | None = None
+        self.unplaced = False
+        self.pruned: dict[tuple[int, int], Any] = {}
+        self.live_entries: dict[int, dict[str, Any] | None] = {}
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
 
@@ -189,15 +200,38 @@ class _Pass:
             report("internal", "content.capture", exc)
             self.serialized.add(id(value))
             self.memo[id(value)] = (value, _NULL)
+            if self.origins is not None:
+                self._origin(value, _NULL, True)
             return _NULL
         finally:
             self.nesting -= 1
 
+    def _origin(self, value: Any, resolved: Any, serialized: bool) -> None:
+        if self.origins is None or resolved is _DROP:
+            return
+        key = id(value)
+        with suppress(TypeError):
+            source = weakref.ref(value) if serialized else value
+            self.origins.setdefault(id(resolved), (resolved, []))[1].append((key, source, key in self.cut))
+
     def _resolve(self, value: Any, depth: int = 0) -> Any:
-        if value is _NULL:
-            return _NULL
-        if id(value) in self.memo:
-            return self.memo[id(value)][1]
+        if value is _NULL or value is _WITHHELD:
+            return value
+        key = id(value)
+        if key in self.memo:
+            return self.memo[key][1]
+        seed = self.seeds.get(key)
+        if seed is None and (report_copy := self.report_copies.get(key)) is not None:
+            seed = (*report_copy, None)
+        if seed is not None:
+            source, captured, _ = seed
+            live = source() if type(source) is weakref.ReferenceType else source
+            if live is value:
+                pruned = captured if live is not source else self._prune_seed(captured, value, _Budget())
+                self.memo[key] = (value, pruned)
+                return pruned
+        if self.unplaced and key != self.rule_root and not _leaf(value):
+            return _WITHHELD
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
@@ -218,13 +252,10 @@ class _Pass:
             return value
         if isinstance(value, datetime | date | time | Decimal):
             return value
-        key = id(value)
         if any(marker.key == key and marker.active for marker in _running.get()):
             return _NULL
         if key in self.path or depth >= MAX_DEPTH:
             return _DROP
-        if key in self.memo:
-            return self.memo[key][1]
         if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
             return _DROP
         self.path.add(key)
@@ -235,6 +266,7 @@ class _Pass:
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))
+                origins, self.origins = self.origins, None
                 try:
                     options: dict[str, Any] = {"by_alias": True, "exclude_none": True} if self.aliases else {}
                     if key in self.dumped:
@@ -260,6 +292,7 @@ class _Pass:
                 except BaseException:
                     resolved = _NULL
                 finally:
+                    self.origins = origins
                     marker.active = False
                     _running.reset(token)
             elif isinstance(value, Mapping):
@@ -274,9 +307,14 @@ class _Pass:
                     if key_text is None:
                         continue
                     item = self.resolve(v, depth + 1)
+                    if item is _WITHHELD:
+                        if key == self.rule_root:
+                            continue
+                        resolved = _WITHHELD
+                        break
                     if item is not _DROP:
                         resolved[key_text] = item
-                if key in self.cut and _is_media(value):
+                if resolved is not _WITHHELD and key in self.cut and _is_media(value):
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
             elif isinstance(value, Sequence | set | frozenset):
@@ -286,6 +324,9 @@ class _Pass:
                         self.cut.update(self.path)
                         break
                     item = self.resolve(v, depth + 1)
+                    if item is _WITHHELD:
+                        resolved = _WITHHELD
+                        break
                     if item is not _DROP:
                         resolved.append(item)
                     elif (
@@ -298,13 +339,67 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
+                if (
+                    self.origins is not None
+                    and (source := self.origins.get(id(resolved)))
+                    and source[1]
+                    and source[1][-1][0] == id(state)
+                ):
+                    source[1].pop()
             if key not in self.cut:
                 self.memo[key] = (value, resolved)
-            elif self.argument_cuts is not None:
-                self.argument_cuts[key] = (value, resolved)
+            if self.origins is not None:
+                self._origin(value, resolved, callable(dump) or legacy)
             return resolved
         finally:
             self.path.remove(key)
+
+    def _prune_seed(self, captured: Any, live: Any, budget: _Budget) -> Any:
+        """Prune a report copy, preserving a replaced scalar rather than sending its live value."""
+        if type(captured) not in (dict, list):
+            return captured
+        identity = (id(captured), id(live))
+        if identity in self.pruned:
+            return self.pruned[identity]
+        out = captured
+        if type(captured) is list and _sequence(live) and len(captured) == len(live):
+            if not budget.take(len(live)):
+                return _WITHHELD
+            out = [self._prune_seed(item, child, budget) for item, child in zip(captured, live, strict=True)]
+            if any(item is _WITHHELD for item in out):
+                return _WITHHELD
+        elif type(captured) is dict:
+            live_id = id(live)
+            if live_id not in self.live_entries:
+                state = _own_state(live)
+                entries = _entries(state, budget) if state is not None else None
+                if budget.cut:
+                    return _WITHHELD
+                self.live_entries[live_id] = entries
+            entries = self.live_entries[live_id]
+            if entries is not None:
+                keys = self.seeds[live_id][2] if live_id in self.seeds else None
+                media = _is_media(entries)
+                out = {}
+                for name, item in captured.items():
+                    current = entries.get(name, _DROP)
+                    if current is _DROP and (keys is None or name in keys):
+                        continue
+                    replaced = type(item) is str and type(current) is str and item != current
+                    if media and name in _PAYLOAD_KEYS and (not replaced or current[:5].lower() == "data:"):
+                        continue
+                    child = item if current is _DROP else self._prune_seed(item, current, budget)
+                    if child is _WITHHELD:
+                        return _WITHHELD
+                    out[name] = child
+        self.pruned[identity] = out
+        return out
+
+    def resolve_rule(self, properties: Any, *, report_copies: bool = False) -> Any:
+        if report_copies:
+            self.report_copies, self.memo = self.memo, {}
+        self.rule_root = id(properties)
+        return self.resolve(properties)
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
@@ -381,45 +476,18 @@ def projected_fields(value: Any, project: Callable[[Any], Mapping[str, Any]]) ->
     return {key: field(key) for key in ("output_text", "output_tool_calls")}
 
 
-def capture_arguments(
-    value: Any, capture: _Pass, *, keep_identities: bool
-) -> tuple[Any, dict[int, tuple[Any, Any]] | None]:
+def capture_arguments(value: Any, capture: _Pass, *, keep_identities: bool) -> tuple[Any, _Seeds | None]:
     """Keep report-time copies keyed by their original containers, not by a later live path."""
     if not keep_identities:
         return capture_value({"value": value}, capture=capture).get("value"), None
-    cuts: dict[int, tuple[Any, Any]] = {}
-    capture.argument_cuts = cuts
-    try:
-        resolved = capture.resolve({"value": value})
-    finally:
-        capture.argument_cuts = None
-    copies = _ArgumentCopies()
-    budget = _Budget()
-    pending = [iter((value,))]
-    seen = set()
-    while pending:
-        live = next(pending[-1], _DROP)
-        if live is _DROP:
-            pending.pop()
-            continue
-        if not budget.take():
-            break
-        key = id(live)
-        if key in seen or _leaf(live):
-            continue
-        seen.add(key)
-        entry = capture.memo.get(key) or cuts.get(key)
-        children = _children(live)
-        if entry is not None:
-            if children is not None and type(entry[1]) in (dict, list):
-                copies.add(live, entry[1], live)
-            elif _has_serializer(live):
-                with suppress(TypeError):
-                    copies.add(live, entry[1], weakref.ref(live))
-        if children and len(pending) < MAX_DEPTH:
-            pending.append(iter(children))
-    detached = byte_free(resolved, copies=copies)
-    return detached.get("value"), copies.kept
+    if capture.origins is None:
+        capture.origins = {}
+    copies: _Seeds = {}
+    wrapper = {"value": value}
+    resolved = capture.resolve(wrapper)
+    detached = byte_free(resolved, origins=capture.origins, seeds=copies)
+    copies.pop(id(wrapper), None)
+    return detached.get("value"), copies
 
 
 def capture_properties(
@@ -429,18 +497,14 @@ def capture_properties(
     *,
     arguments: Any = _DROP,
     captured_arguments: Any = None,
-    own_arguments: bool = False,
-    argument_copies: Mapping[int, tuple[Any, Any]] | None = None,
+    argument_copies: _Seeds | None = None,
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
 ) -> tuple[Any, int | None]:
-    """Detach a rule's output and measure its result using the same pass.
-
-    ``own_arguments``: ``captured_arguments`` is the arguments' own copy, not another object's view.
-    """
+    """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
     seeded = arguments is not _DROP and arguments is not None and (not has_result or arguments is not result)
-    if seeded:
+    if seeded and (not argument_copies or id(arguments) not in argument_copies):
         capture.memo[id(arguments)] = (arguments, captured_arguments)
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
@@ -449,20 +513,17 @@ def capture_properties(
     cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
-    returned = properties
     # Named tool input is a sink of the argument report, even when a tool returns its argument object.
     if type(properties) is dict and arguments is result and has_result:
+        seed = (argument_copies or {}).get(id(arguments))
+        input_copy = capture._prune_seed(seed[1], arguments, _Budget()) if seed else captured_arguments
         properties = {
-            k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
+            k: input_copy if v is arguments and k in {"input", "arguments", "tool_input"} else v
             for k, v in properties.items()
         }
-    state = _rule_state(returned) if not (type(returned) is dict and not returned) else None
-    if seeded and state and argument_copies:
-        for key, (origin, detached) in argument_copies.items():
-            live = origin() if type(origin) is weakref.ReferenceType else origin
-            if live is not None:
-                capture.memo.setdefault(key, (live, detached))
-    custom = capture.resolve(properties)
+    if seeded and argument_copies:
+        capture.seeds = argument_copies
+    custom = capture.resolve_rule(properties)
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
@@ -486,20 +547,10 @@ def capture_properties(
     detached = byte_free(custom)
     if not isinstance(detached, Mapping):
         return {}, size
-    if not state:
-        return detached, size
-    # A projected or stored copy is another object's view: the live object's keys say nothing about it.
-    views = set()
-    if not own_arguments:
-        views.add(id(arguments))
-    if projected_result is not _DROP or stored_result is not _DROP:
-        views.add(id(result))
-    prune_deleted(detached, returned, stop=views)
     return detached, size
 
 
 _LEAVES = (str, bool, int, float, *_BYTES, datetime, date, time, Decimal)
-_DICTS = (dict, OrderedDict, defaultdict, types.MappingProxyType)
 # What makes main read an object through more than its attribute dict.
 _NOT_OWN = frozenset(
     (
@@ -535,17 +586,7 @@ def _instance_state(value: Any) -> dict[Any, Any] | None:
     return None
 
 
-def _has_serializer(value: Any) -> bool:
-    cls = type(value)
-    if type(cls) is type and cls in (dict, list, tuple, defaultdict, types.MappingProxyType):
-        return False
-    state = _instance_state(value)
-    return (state is not None and "model_dump" in state) or any(
-        "model_dump" in names or "__fields__" in names for names in _class_dicts(cls)
-    )
-
-
-def _own_state(value: Any) -> Mapping[Any, Any] | None:
+def _own_state(value: Any) -> dict[Any, Any] | None:
     """A dict, or the attribute dict of an object main reads only through it; ``None`` for anything else.
 
     Found without running app code: no serializer, ``__getattr__``, descriptor or slot is asked.
@@ -556,17 +597,14 @@ def _own_state(value: Any) -> Mapping[Any, Any] | None:
     if cls is types.MappingProxyType:
         referents = gc.get_referents(value)
         return referents[0] if len(referents) == 1 and type(referents[0]) is dict else None
-    if cls in _DICTS:
-        return None if _has_serializer(value) else value
+    if cls is dict or cls is defaultdict:
+        return cast("dict[Any, Any]", value)
+    if cls is OrderedDict:
+        return None if "model_dump" in vars(value) else value
     if any(not _NOT_OWN.isdisjoint(names) for names in _class_dicts(cls)):
         return None
     state = _instance_state(value)
     return state if state is not None and "model_dump" not in state else None
-
-
-def _rule_state(value: Any) -> Mapping[Any, Any] | None:
-    cls = type(value)
-    return _own_state(value) if type(cls) is type and cls in _DICTS else None
 
 
 def _sequence(value: Any) -> bool:
@@ -577,13 +615,15 @@ def _children(value: Any) -> Collection[Any] | None:
     if type(value) is list or type(value) is tuple:
         return value
     state = _own_state(value)
-    return state.values() if state is not None else None
+    if type(state) is OrderedDict:
+        return OrderedDict.values(state)
+    return dict.values(state) if state is not None else None
 
 
-def _entries(state: Mapping[Any, Any], budget: _Budget) -> dict[str, Any] | None:
+def _entries(state: dict[Any, Any], budget: _Budget) -> dict[str, Any] | None:
     """:func:`_own_state` under the keys the capture gives it; ``None`` when a key may run app code."""
     out: dict[str, Any] = {}
-    for k, v in state.items():
+    for k, v in OrderedDict.items(state) if type(state) is OrderedDict else dict.items(state):
         if not budget.take():
             break
         if type(k) is str:
@@ -597,26 +637,25 @@ def _entries(state: Mapping[Any, Any], budget: _Budget) -> dict[str, Any] | None
 
 def pair_copies(
     capture: _Pass,
-    roots: Sequence[tuple[Any, Any, Any]],
-    had: dict[int, tuple[Any, frozenset[str]]] | None = None,
+    roots: Sequence[tuple[Any, Any]],
+    edges: _WireEdges,
 ) -> bool:
     """Pair handler containers with their delivered copies, using wire indices before stripping."""
-    memo = capture.memo
+    seeds = capture.seeds
     budget = _Budget()
-    pending: list[tuple[Any, Any, Any]] = []
-    paired: set[int] = set()
+    pending: deque[tuple[Any, Any]] = deque()
     withheld: list[Any] = []
     complete = True
 
-    def place(live: Any, captured: Any, wire: Any) -> None:
+    def place(live: Any, captured: Any) -> None:
         key = id(live)
-        if key in paired:
+        if key in seeds:
             return
         kind = list if _sequence(live) else dict
-        if type(captured) is kind and type(wire) is kind:
-            paired.add(key)
-            memo[key] = (live, captured)
-            pending.append((live, captured, wire))
+        if type(captured) is kind:
+            capture.memo.pop(key, None)
+            seeds[key] = (live, captured, None)
+            pending.append((live, captured))
         else:
             withheld.append(live)
 
@@ -627,16 +666,6 @@ def pair_copies(
             if not _leaf(child):
                 withheld.append(child)
 
-    def wire_buffer(value: Any) -> bool | None:
-        if type(value) is not dict:
-            return issubclass(type(value), _BYTES)
-        data = value.get("data") if value.get("type") == "Buffer" else None
-        if type(data) is not list:
-            return False
-        if id(data) not in (budget.buffers or ()) and not budget.take(len(data)):
-            return None
-        return budget.is_bytes(value)
-
     def withhold_children(live: Any) -> None:
         nonlocal complete
         if type(live) is set or type(live) is frozenset:
@@ -646,13 +675,16 @@ def pair_copies(
         if children is not None:
             withhold_values(children)
             return
-        if not _has_serializer(live):
+        state = _instance_state(live)
+        namespaces = tuple(_class_dicts(type(live)))
+        if not (state is not None and "model_dump" in state) and not any(
+            "model_dump" in names or "__fields__" in names for names in namespaces
+        ):
             complete = False
             return
-        state = _instance_state(live)
         if state is not None:
             withhold_values(state.values())
-        for names in _class_dicts(type(live)):
+        for names in namespaces:
             if "__slots__" not in names:
                 continue
             for slot in names.values():
@@ -664,28 +696,24 @@ def pair_copies(
                         if not _leaf(child):
                             withheld.append(child)
 
-    for live, captured, wire in roots:
+    for live, captured in roots:
         if _leaf(live):
-            memo[id(live)] = (live, captured)
+            capture.memo[id(live)] = (live, captured)
         else:
-            place(live, captured, wire)
+            place(live, captured)
     while pending and not budget.cut:
-        live, captured, wire = pending.pop()
+        live, captured = pending.popleft()
         if _sequence(live):
-            if len(wire) != len(live):
+            edge = edges.get(id(captured))
+            if (edge[0] if edge else len(captured)) != len(live):
                 withhold_children(live)
                 continue
-            copies = iter(captured)
-            stripped = len(wire) != len(captured)
-            for child, sent in zip(live, wire, strict=True):
+            copies = dict(zip(edge[1], captured, strict=True)) if edge else None
+            for index, child in enumerate(live):
                 if not budget.take():
                     break
-                buffer = wire_buffer(sent) if stripped else False
-                if buffer is None:
-                    break
-                copied = _DROP if buffer else next(copies, _DROP)
                 if not _leaf(child):
-                    place(child, copied, sent)
+                    place(child, captured[index] if copies is None else copies.get(index, _WITHHELD))
             continue
         state = _own_state(live)
         if state is None:
@@ -695,118 +723,20 @@ def pair_copies(
         if entries is None:
             complete = False
             continue
-        if had is not None:
-            had[id(live)] = (live, frozenset(entries))
+        seeds[id(live)] = (live, captured, frozenset(entries))
         for key, child in entries.items():
             if not _leaf(child):
-                place(child, captured.get(key, _DROP), wire.get(key, _DROP))
+                place(child, captured.get(key, _WITHHELD))
     while withheld and not budget.cut:
         live = withheld.pop()
         identity = id(live)
-        if identity not in paired:
-            paired.add(identity)
-            memo[identity] = (live, _DROP)
+        if identity not in seeds:
+            capture.memo.pop(identity, None)
+            seeds[identity] = (live, _WITHHELD, None)
             withhold_children(live)
+    for live, _ in pending:
+        del seeds[id(live)]
     return complete and not budget.cut
-
-
-def omit_unplaced(capture: _Pass, properties: Mapping[Any, Any], complete: bool) -> Mapping[Any, Any]:
-    """Scan the whole rule once and propagate withheld descendants back to the properties reaching them."""
-    state = _rule_state(properties)
-    if not state:
-        return properties
-    budget = _Budget()
-    parents: dict[int, list[int]] = {}
-    omitted: set[int] = set()
-    pending = []
-    for value in state.values():
-        if not budget.take():
-            break
-        if not _leaf(value):
-            pending.append(value)
-
-    seen = set()
-    while pending and not budget.cut:
-        value = pending.pop()
-        key = id(value)
-        if key in seen:
-            continue
-        seen.add(key)
-        placed = capture.memo.get(key)
-        if placed is not None:
-            if placed[1] is _DROP:
-                omitted.add(key)
-            continue
-        if not complete:
-            omitted.add(key)
-            continue
-        for child in _children(value) or ():
-            if not budget.take():
-                break
-            if not _leaf(child):
-                parents.setdefault(id(child), []).append(key)
-                pending.append(child)
-
-    affected = list(omitted)
-    while affected:
-        for parent in parents.get(affected.pop(), ()):
-            if parent not in omitted:
-                omitted.add(parent)
-                affected.append(parent)
-    if not omitted and not budget.cut:
-        return properties
-    kept = {}
-    for index, (key, value) in enumerate(state.items()):
-        if index >= MAX_NODES - 1:
-            break
-        placed = capture.memo.get(id(value))
-        if id(value) not in omitted and (
-            not budget.cut or _leaf(value) or (placed is not None and placed[1] is not _DROP)
-        ):
-            kept[key] = value
-    return kept
-
-
-def prune_deleted(
-    captured: Any,
-    live: Any,
-    had: Mapping[int, tuple[Any, frozenset[str]]] | None = None,
-    stop: Collection[int] = (),
-) -> None:
-    """Remove from ``captured``, a rule's detached properties, the keys the rule deleted from ``live``.
-
-    ``captured`` is a tree, so each of its objects is pruned once, against the live object at its path:
-    dicts and plain objects by key, lists by index when both are as long. Serializer output, models and
-    the objects in ``stop`` stay as captured. ``had`` limits a paired object to the keys it had when it
-    was paired, so a key only its copy has stays.
-    """
-    pending = [(captured, live)]
-    budget = _Budget()
-    by_identity: dict[int, dict[str, Any] | None] = {}
-    while pending:
-        captured, live = pending.pop()
-        if id(live) in stop:
-            continue
-        if type(captured) is list:
-            if _sequence(live) and len(live) == len(captured):
-                pending.extend(zip(captured, live, strict=True))
-            continue
-        if type(captured) is not dict:
-            continue
-        identity = id(live)
-        if identity not in by_identity:
-            state = _own_state(live)
-            known_entries = _entries(state, budget) if state is not None and not budget.cut else None
-            by_identity[identity] = None if budget.cut else known_entries
-        entries = by_identity[identity]
-        if entries is None:
-            continue
-        known = had.get(id(live)) if had else None
-        for key in [k for k in captured if k not in entries and (known is None or k in known[1])]:
-            del captured[key]
-        pending.extend(
-            (v, entries[k]) for k, v in captured.items() if k in entries and type(v) in (dict, list)
-        )
 
 
 def null_values(value: Any, budget: _Budget | None = None) -> Any:
@@ -917,50 +847,27 @@ def _object_state(value: Any) -> Any:
     return state if state or hasattr(value, "__dict__") or slots else _DROP
 
 
-class _ArgumentCopies:
-    """Match original containers to the copies that actually survive both stripping passes."""
-
-    def __init__(self) -> None:
-        self.sources: dict[int, dict[int, Any]] = {}
-        self.origins: dict[int, tuple[Any, dict[int, Any]]] = {}
-        self.kept: dict[int, tuple[Any, Any]] = {}
-
-    def add(self, live: Any, resolved: Any, origin: Any) -> None:
-        if type(resolved) in (dict, list):
-            self.sources.setdefault(id(resolved), {})[id(live)] = origin
-        else:
-            self.kept[id(live)] = (origin, byte_free(resolved))
-
-    def mark(self, source: Any, plain: Any) -> None:
-        sources = self.sources.get(id(source))
-        if sources is not None:
-            self.origins[id(plain)] = (plain, sources)
-
-    def keep(self, plain: Any, detached: Any) -> None:
-        origin = self.origins.get(id(plain))
-        if origin is not None:
-            sources = origin[1]
-            for key, live in sources.items():
-                self.kept[key] = (live, detached)
-            sources.clear()
-
-
 def _plain(
     value: Any,
     budget: _Budget,
     path: frozenset[int] = frozenset(),
     depth: int = 0,
-    copies: _ArgumentCopies | None = None,
+    trace: dict[int, tuple[int, _WireEdge | None]] | None = None,
+    wire: bool = False,
 ) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
-        return None
+        return _NULL if trace is not None else None
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, datetime | date | time):
         if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
-            return value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
-        return value.isoformat()
+            text = value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
+        else:
+            text = value.isoformat()
+        if trace is not None:
+            trace[id(text)] = (id(value), None)
+        return text
     if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     inner = path | {id(value)}
@@ -976,26 +883,32 @@ def _plain(
             key = _key(k)
             if key is None:
                 continue
-            plain = _plain(v, budget, inner, depth + 1, copies)
+            plain = _plain(v, budget, inner, depth + 1, trace, wire)
             if plain is not _DROP:
                 out[key] = plain
-        if copies is not None:
-            copies.mark(value, out)
+        if trace is not None:
+            trace[id(out)] = (id(value), None)
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
-        for item in value:
+        positions: list[int] = []
+        for index, item in enumerate(value):
             if not budget.take():
                 break
             if budget.is_bytes(item) or id(item) in inner:
                 continue
-            plain = _plain(item, budget, inner, depth + 1, copies)
+            plain = _plain(item, budget, inner, depth + 1, trace, wire)
             if plain is not _DROP:
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
-        if copies is not None:
-            copies.mark(value, out_list)
+            else:
+                continue
+            if wire:
+                positions.append(index)
+        if trace is not None:
+            edge = (len(value), positions) if wire and len(out_list) != len(value) else None
+            trace[id(out_list)] = (id(value), edge)
         return out_list
     state = _object_state(value)
     return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
@@ -1237,33 +1150,63 @@ def _is_bytes(v: Any) -> bool:
     return False
 
 
-def byte_free(value: Any, budget: _Budget | None = None, *, copies: _ArgumentCopies | None = None) -> Any:
+def byte_free(
+    value: Any,
+    budget: _Budget | None = None,
+    *,
+    origins: _Origins | None = None,
+    seeds: _Seeds | None = None,
+    edges: _WireEdges | None = None,
+) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
+    trace: dict[int, tuple[int, _WireEdge | None]] | None = (
+        {} if origins is not None or edges is not None else None
+    )
+    strings: dict[int, str] = {}
+    recorded: set[int] = set()
 
-    def walk(v: Any) -> Any:
+    def strip(v: Any) -> Any:
+        if v is _NULL:
+            return None
         if isinstance(v, str):
+            if id(v) in strings:
+                return strings[id(v)]
             uri = _DATA_URI.match(v)
-            return f"data:{uri[1] or ''}" if uri else v
+            text = f"data:{uri[1] or ''}" if uri else v
+            if origins is not None:
+                strings[id(v)] = text
+            return text
         if isinstance(v, list):
-            detached_list = [walk(item) for item in v if not _is_bytes(item)]
-            if copies is not None:
-                copies.keep(v, detached_list)
-            return detached_list
+            if edges is None or trace is None:
+                return [walk(item) for item in v if not _is_bytes(item)]
+            length, positions = trace.get(id(v), (0, None))[1] or (len(v), range(len(v)))
+            kept = [index for index, item in enumerate(v) if not _is_bytes(item)]
+            detached = [walk(v[index]) for index in kept]
+            if len(detached) != length:
+                edges[id(detached)] = (length, [positions[index] for index in kept])
+            return detached
         if isinstance(v, dict):
             media = any(k in _MEDIA_KEYS for k in v) or (
                 isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES
             )
-            detached = {
+            return {
                 k: walk(item)
                 for k, item in v.items()
                 if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
             }
-            if copies is not None:
-                copies.keep(v, detached)
-            return detached
         return v
 
-    plain = _plain(value, budget or _Budget(), copies=copies)
+    def walk(v: Any) -> Any:
+        detached = strip(v)
+        if origins is not None and seeds is not None and trace is not None:
+            identity = trace.get(id(v), (id(v), None))[0]
+            if identity in origins and identity not in recorded:
+                recorded.add(identity)
+                for key, live, cut in origins[identity][1]:
+                    seeds.setdefault(key, (live, _WITHHELD if cut else detached, None))
+        return detached
+
+    plain = _plain(value, budget or _Budget(), trace=trace, wire=edges is not None)
     return walk(None if plain is _DROP else plain)
 
 

@@ -111,21 +111,15 @@ def _install_stream() -> None:
 
 def _install_handler_result() -> None:
     """Leave a tool handler's own result on the capture that asked for it, before it is serialized."""
-    runner = getattr(importlib.import_module("mcp.server.runner"), "ServerRunner", None)
-    serialize = getattr(runner, "_serialize", None)
-    if runner is None or not callable(serialize):
-        logger.debug(
-            "rudderstack.ai: mcp.server.runner lacks ServerRunner._serialize; "
-            "a rule's picks from a tool handler's own objects are not matched to the response"
-        )
-        return
+    runner = importlib.import_module("mcp.server.runner").ServerRunner
+    serialize = runner._serialize
     if getattr(serialize, _PATCHED, False):
         return
 
     @functools.wraps(serialize)
     def observed_serialize(self: Any, *args: Any, **kwargs: Any) -> Any:
         capture = _response.get()
-        if capture is not None and capture.handler is _WANTED:
+        if capture is not None and not capture.closed and capture.handler is _WANTED:
             capture.handler = args[2] if len(args) > 2 else kwargs.get("result")
         return serialize(self, *args, **kwargs)
 
