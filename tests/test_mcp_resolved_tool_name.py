@@ -28,7 +28,7 @@ def test_pattern_matches_shared_fixture():
     assert rmcp._RESOLVED_TOOL_NAME.flags == re.UNICODE  # no flags beyond the str default
 
 
-async def post(local_analytics, name, arguments, *, tools=(), **options):
+async def post(local_analytics, name, arguments, *, tools=(), tracked=True, **options):
     server = build(local_analytics, **options)
     for tool in tools:
         server.tool()(tool)
@@ -48,7 +48,7 @@ async def post(local_analytics, name, arguments, *, tools=(), **options):
         async with httpx.AsyncClient(base_url=url, headers=headers) as http:
             response = await http.post("/mcp", json=body)
             assert response.status_code == 200
-    return local_analytics.one("mcp_tool_called")["properties"]
+    return local_analytics.one("mcp_tool_called")["properties"] if tracked else None
 
 
 async def test_names_the_tool_behind_a_run_tool(local_analytics):
@@ -78,14 +78,15 @@ async def test_not_called_for_a_call_without_a_name(local_analytics):
         return a
 
     seen = []
-    props = await post(
+    await post(
         local_analytics,
         None,
         {"a": 1},
         tools=[unknown],
+        tracked=False,  # mcp 1.x rejects the call before the middleware sees it
         resolve_tool_name=lambda name, arguments: seen.append(name) or "x",
     )
-    assert seen == [] and "resolved_tool_name" not in props
+    assert seen == [] and "resolved_tool_name" not in str(local_analytics.events)
 
 
 @pytest.mark.parametrize("error", [ValueError("private text"), asyncio.CancelledError("private text")])
