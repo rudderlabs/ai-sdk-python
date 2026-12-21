@@ -1442,7 +1442,7 @@
       }
     },
     "mcp_tool_called": {
-      "description": "A tools/call request completed or failed. Never tool arguments or results.",
+      "description": "A tools/call request completed or failed. Never tool arguments or results, bar the opt-in resolved_tool_name the app's callback returns.",
       "allOf": [
         {
           "$ref": "#/$defs/mcp_fields"

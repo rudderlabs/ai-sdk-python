@@ -24,6 +24,7 @@ import asyncio
 import atexit
 import contextlib
 import contextvars
+import copy
 import functools
 import hashlib
 import importlib
@@ -2799,7 +2800,7 @@ class _Middleware:
         resolved = None
         if self.resolve_tool_name is not None and schema is not None:
             try:
-                resolved = _resolved_tool_name(self.resolve_tool_name(name, dict(args)))
+                resolved = _resolved_tool_name(self.resolve_tool_name(name, copy.deepcopy(args)))
             except Exception as exc:
                 report("user_callback", "mcp.resolve_tool_name", exc)
         return ctx, _ToolCall(name, args, context, schema, position, continuation, resolved)
@@ -3876,7 +3877,8 @@ def wrap_mcp_server[S](
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.
         resolve_tool_name: ``(tool_name, arguments) -> real_tool_name | None``, called once per call of a
-            registered tool, for servers whose tools run other tools. Sent as ``resolved_tool_name``.
+            registered tool with a copy of the call's arguments as sent, for servers whose tools run other
+            tools. Must be synchronous. Sent as ``resolved_tool_name``.
         event_rules: Declared tool events, ``{"tools": {tool_name: rule}}`` as in
             ``configure(event_rules=...)``. ``properties(args, result)`` and ``when(args, result)`` get
             the tool's arguments (without injected ``request_context``) and its structured content, else

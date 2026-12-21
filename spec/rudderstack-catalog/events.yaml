@@ -44,7 +44,7 @@ spec:
     - id: mcp_tool_called
       name: mcp_tool_called
       event_type: track
-      description: An MCP tools/call request completed or failed. Never tool arguments or results.
+      description: An MCP tools/call request completed or failed. Never tool arguments or results, bar the opt-in resolved_tool_name the app's callback returns.
     - id: mcp_elicitation_completed
       name: mcp_elicitation_completed
       event_type: track
