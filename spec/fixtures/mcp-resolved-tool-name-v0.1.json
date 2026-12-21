@@ -1,0 +1,43 @@
+{
+  "fixture_version": 1,
+  "description": "resolved_tool_name on mcp_tool_called: what the app's resolveToolName callback returned for a registered tool. `returned` is the callback's return value; `expected` is the property's value, or null when it is absent. A non-string or empty string sends nothing. Any other string is sent as written when the whole string matches `pattern` (no flags, no trimming; a `$` that also matches before a final newline, as in Python and .NET, is not enough) and the built-in rules of `redaction-v0.1.json` would not change it; otherwise unknown. The SDK never reads argument values itself, and never calls the callback for an unregistered tool, whose tool_name is unknown.",
+  "pattern": "^[A-Za-z0-9_./-]{1,128}$",
+  "cases": [
+    { "name": "plain", "returned": "calibrate_start", "expected": "calibrate_start" },
+    {
+      "name": "namespaced",
+      "returned": "jira.issues/search-v2",
+      "expected": "jira.issues/search-v2"
+    },
+    {
+      "name": "max_length",
+      "returned": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "over_max_length",
+      "returned": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "unknown"
+    },
+    { "name": "unknown_passes", "returned": "unknown", "expected": "unknown" },
+    { "name": "none", "returned": null, "expected": null },
+    { "name": "empty", "returned": "", "expected": null },
+    { "name": "number", "returned": 42, "expected": null },
+    { "name": "object", "returned": { "name": "calibrate_start" }, "expected": null },
+    { "name": "space", "returned": "calibrate start", "expected": "unknown" },
+    { "name": "untrimmed", "returned": " calibrate_start", "expected": "unknown" },
+    { "name": "newline", "returned": "calibrate_start\n", "expected": "unknown" },
+    { "name": "colon", "returned": "ns:calibrate_start", "expected": "unknown" },
+    { "name": "non_ascii", "returned": "café_lookup", "expected": "unknown" },
+    { "name": "email", "returned": "jane.doe@example.com", "expected": "unknown" },
+    { "name": "api_key", "returned": "sk-abcdefghijklmnopqrstuvwx", "expected": "unknown" },
+    { "name": "ssn", "returned": "123-45-6789", "expected": "unknown" },
+    { "name": "ipv4", "returned": "10.0.0.1", "expected": "unknown" },
+    { "name": "card", "returned": "4111111111111111", "expected": "unknown" },
+    {
+      "name": "github_token",
+      "returned": "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "expected": "unknown"
+    }
+  ]
+}

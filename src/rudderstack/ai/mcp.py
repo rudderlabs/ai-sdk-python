@@ -612,6 +612,16 @@ def _client_version(value: Any) -> str | None:
     return cleaned
 
 
+_RESOLVED_TOOL_NAME = re.compile(r"^[A-Za-z0-9_./-]{1,128}$")
+
+
+def _resolved_tool_name(value: Any) -> str | None:
+    """``resolved_tool_name`` from the app's callback (shared fixture): as written, else ``unknown``."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value if _RESOLVED_TOOL_NAME.fullmatch(value) and not has_sensitive(value) else "unknown"
+
+
 def _client_result(found: Any) -> dict[str, Any]:
     """A client callback's name and version, read at once: a raising getter drops the whole result."""
     value = _mapping(found)
@@ -2033,6 +2043,7 @@ class _ToolCall:
     schema: Mapping[str, Any] | None
     position: _Position | None
     continuation: bool
+    resolved_tool_name: str | None = None
 
     @property
     def event_name(self) -> str:
@@ -2054,6 +2065,7 @@ class _Middleware:
         resolve_client: Callable[[Any], ClientInfo | None] | None,
         client_info_fallback: Callable[[Any], ClientInfo | None] | None,
         classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None,
+        resolve_tool_name: Callable[[str, Mapping[str, Any]], str | None] | None,
         event_rules: dict[str, ToolRule] | None,
         use_global_rules: bool,
         request_context: _RequestContextOptions | None,
@@ -2070,6 +2082,7 @@ class _Middleware:
         self.resolve_client = resolve_client
         self.client_info_fallback = client_info_fallback
         self.classify_tool_error = classify_tool_error
+        self.resolve_tool_name = resolve_tool_name
         self.rules = event_rules
         self.use_global_rules = use_global_rules
         self.rc = request_context
@@ -2783,7 +2796,13 @@ class _Middleware:
         position = self._answered(req, name, event_name) if continuation else None
         if position is None:
             position = self._position(req, name, args, count_retry=not continuation)
-        return ctx, _ToolCall(name, args, context, schema, position, continuation)
+        resolved = None
+        if self.resolve_tool_name is not None and schema is not None:
+            try:
+                resolved = _resolved_tool_name(self.resolve_tool_name(name, dict(args)))
+            except Exception as exc:
+                report("user_callback", "mcp.resolve_tool_name", exc)
+        return ctx, _ToolCall(name, args, context, schema, position, continuation, resolved)
 
     @staticmethod
     def _scope(req: _Request) -> tuple[str, str] | None:
@@ -2974,6 +2993,7 @@ class _Middleware:
             _put(props, "ms_since_previous_call", call.position.ms_since_previous_call)
         props["progress_requested"] = req.progress_requested
         props.update(req.caller_model)
+        _put(props, "resolved_tool_name", call.resolved_tool_name)
         props.update(self._context_fields(call.context))
         return props
 
@@ -3814,6 +3834,7 @@ def wrap_mcp_server[S](
     resolve_client: Callable[[Any], ClientInfo | None] | None = None,
     client_info_fallback: Callable[[Any], ClientInfo | None] | None = None,
     classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None = None,
+    resolve_tool_name: Callable[[str, Mapping[str, Any]], str | None] | None = None,
     event_rules: Mapping[str, Any] | None = None,
     request_context: Mapping[str, Any] | bool | None = None,
     client_seen_window: timedelta = timedelta(hours=24),
@@ -3854,6 +3875,8 @@ def wrap_mcp_server[S](
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.
+        resolve_tool_name: ``(tool_name, arguments) -> real_tool_name | None``, called once per call of a
+            registered tool, for servers whose tools run other tools. Sent as ``resolved_tool_name``.
         event_rules: Declared tool events, ``{"tools": {tool_name: rule}}`` as in
             ``configure(event_rules=...)``. ``properties(args, result)`` and ``when(args, result)`` get
             the tool's arguments (without injected ``request_context``) and its structured content, else
@@ -3917,6 +3940,7 @@ def wrap_mcp_server[S](
         ("resolve_client", resolve_client),
         ("client_info_fallback", client_info_fallback),
         ("classify_tool_error", classify_tool_error),
+        ("resolve_tool_name", resolve_tool_name),
     ):
         if callback is not None and not callable(callback):
             raise TypeError(f"{name} must be callable")
@@ -3933,6 +3957,7 @@ def wrap_mcp_server[S](
         "resolve_client": resolve_client,
         "client_info_fallback": client_info_fallback,
         "classify_tool_error": classify_tool_error,
+        "resolve_tool_name": resolve_tool_name,
         "event_rules": rules,
         "use_global_rules": event_rules is None,
         "request_context": _request_context_options(request_context),

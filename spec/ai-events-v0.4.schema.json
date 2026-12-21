@@ -1473,6 +1473,11 @@
           "minLength": 1,
           "description": "Name only."
         },
+        "resolved_tool_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_./-]{1,128}$",
+          "description": "Opt-in: the tool a gateway or run tool dispatched to, as the app's resolveToolName callback returned it for a registered tool_name. Kept only when it matches the pattern and the built-in masking rules leave it unchanged; otherwise unknown. Absent when there is no callback or it returns nothing (spec/fixtures/mcp-resolved-tool-name-v0.1.json)."
+        },
         "tool_status": {
           "enum": [
             "success",
