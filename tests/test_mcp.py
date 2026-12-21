@@ -929,10 +929,8 @@ async def test_tool_with_its_own_request_context_is_left_alone(local_analytics, 
     async with client(server, "legacy") as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         result = await c.call_tool("own_context", {"request_context": "mine"})
-    assert tools["own_context"].input_schema["properties"]["request_context"] == {
-        "title": "Request Context",
-        "type": "string",
-    }
+    own = tools["own_context"].input_schema["properties"]["request_context"]
+    assert {k: v for k, v in own.items() if k != "title"} == {"type": "string"}  # mcp 2.4 drops titles
     assert ("request_context" in tools["add"].input_schema["properties"]) == bool(options)
     assert result.structured_content == {"result": "mine"}
     call = props(local_analytics, "mcp_tool_called")[0]
