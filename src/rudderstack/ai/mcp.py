@@ -2798,10 +2798,15 @@ class _Middleware:
         if position is None:
             position = self._position(req, name, args, count_retry=not continuation)
         resolved = None
-        if self.resolve_tool_name is not None and schema is not None:
+        # A call without a name can match a tool registered as "unknown"; it names nothing to resolve.
+        if (
+            self.resolve_tool_name is not None
+            and schema is not None
+            and isinstance(req.params.get("name"), str)
+        ):
             try:
                 resolved = _resolved_tool_name(self.resolve_tool_name(name, copy.deepcopy(args)))
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.resolve_tool_name", exc)
         return ctx, _ToolCall(name, args, context, schema, position, continuation, resolved)
 

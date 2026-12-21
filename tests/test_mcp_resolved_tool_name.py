@@ -1,5 +1,6 @@
 """Shared resolved_tool_name fixture and resolve_tool_name on mcp_tool_called."""
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -27,8 +28,10 @@ def test_pattern_matches_shared_fixture():
     assert rmcp._RESOLVED_TOOL_NAME.flags == re.UNICODE  # no flags beyond the str default
 
 
-async def post(local_analytics, name, arguments, **options):
+async def post(local_analytics, name, arguments, *, tools=(), **options):
     server = build(local_analytics, **options)
+    for tool in tools:
+        server.tool()(tool)
     app = (
         server.streamable_http_app()
         if V1
@@ -39,7 +42,7 @@ async def post(local_analytics, name, arguments, **options):
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
+        "params": {"arguments": arguments} if name is None else {"name": name, "arguments": arguments},
     }
     with serve_http(app) as url:
         async with httpx.AsyncClient(base_url=url, headers=headers) as http:
@@ -70,9 +73,25 @@ async def test_not_called_for_an_unregistered_tool(local_analytics):
     assert props["tool_name"] == "unknown" and "resolved_tool_name" not in props
 
 
-async def test_a_raising_callback_sends_nothing_and_the_call_succeeds(local_analytics):
+async def test_not_called_for_a_call_without_a_name(local_analytics):
+    def unknown(a: int) -> int:
+        return a
+
+    seen = []
+    props = await post(
+        local_analytics,
+        None,
+        {"a": 1},
+        tools=[unknown],
+        resolve_tool_name=lambda name, arguments: seen.append(name) or "x",
+    )
+    assert seen == [] and "resolved_tool_name" not in props
+
+
+@pytest.mark.parametrize("error", [ValueError("private text"), asyncio.CancelledError("private text")])
+async def test_a_raising_callback_sends_nothing_and_the_call_succeeds(local_analytics, error):
     def resolve(name, arguments):
-        raise ValueError("private text")
+        raise error
 
     props = await post(local_analytics, "add", {"a": 1, "b": 2}, resolve_tool_name=resolve)
     assert "resolved_tool_name" not in props and props["tool_status"] == "success"
