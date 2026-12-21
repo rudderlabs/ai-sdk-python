@@ -682,6 +682,7 @@ jobs:
             tests/test_mcp_resource_templates.py \
             tests/test_mcp_client_user_agent.py \
             tests/test_mcp_caller_model.py \
+            tests/test_mcp_resolved_tool_name.py \
             tests/test_mcp_error_message.py \
             tests/test_serializer_mcp_v1.py \
             tests/test_serializer_mcp_delivery.py \

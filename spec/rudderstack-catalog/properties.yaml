@@ -457,6 +457,12 @@ spec:
       description: Tool name only, never inputs or outputs. unknown for calls reported without a name.
       config:
         min_length: 1
+    - id: resolved_tool_name
+      name: resolved_tool_name
+      type: string
+      description: "Opt-in. The tool a gateway or run tool dispatched to, from the app's resolveToolName callback. Kept only when it matches ^[A-Za-z0-9_./-]{1,128}$ and the built-in masking rules leave it unchanged; otherwise unknown (spec/fixtures/mcp-resolved-tool-name-v0.1.json)."
+      config:
+        pattern: '^[A-Za-z0-9_./-]{1,128}$'
     - id: error_count
       name: error_count
       type: integer
