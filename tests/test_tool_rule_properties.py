@@ -1129,6 +1129,41 @@ async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, 
     assert analytics.one("looked_up")["properties"]["picked"] == {"img": {}}
 
 
+@pytest.mark.parametrize("capture", [True, False], ids=["capture_on", "capture_off"])
+@pytest.mark.parametrize(
+    "transport",
+    ["memory", "stdio", "sse", "legacy-json", "legacy-sse", "modern-json", "modern-sse"],
+)
+async def test_mcp_normalized_key_collision_keeps_matching_fields(analytics, capture, transport):
+    from rudderstack.ai import mcp as rmcp
+    from test_mcp_error_message import V1, types
+
+    if V1 and transport.startswith("modern-"):
+        pytest.skip("transport requires MCP 2.x")
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("normalized-keys")
+    delivered = {"1": "different", "2": "matching", "keep": True}
+
+    @server.tool()
+    def lookup() -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[], **{"structuredContent" if V1 else "structured_content": dict(delivered)}
+        )
+
+    def properties(args, result):
+        result[1] = CANARY
+        result[2] = "matching"
+        return {"picked": result}
+
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    received = await _call_tool_over_transport(server, transport, mcp_wire(delivered))
+    assert (received.structuredContent if V1 else received.structured_content) == delivered
+    assert analytics.one("looked_up")["properties"]["picked"] == {"2": "matching", "keep": True}
+    assert CANARY not in json.dumps(analytics.events)
+
+
 async def _call_tool_over_transport(server, transport, replacement=None):
     from test_serializer_mcp_delivery import V1, connect_replacing
 

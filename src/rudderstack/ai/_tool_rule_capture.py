@@ -202,7 +202,7 @@ class HandlerRecord:
             return _DROP
         current = {_name(key): (key, raw) for key, raw in value.items()}
         before = {_saved_name(key) for key, _ in record.entries.values()}
-        if len(current) != len(value) or not before & full.keys():
+        if not before & full.keys():
             return _DROP
         matched = {}
         for key, captured in live.items():
