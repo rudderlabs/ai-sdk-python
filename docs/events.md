@@ -415,7 +415,7 @@ The SDK captures what `properties` returns after the rule runs. Overwrites and d
 
 If a tool call is first reported without its name and is named later, the SDK keeps the stripped call-start argument snapshot. The rule still sees the live arguments, but returning that argument object does not send the rule's overwrites. Because the rule was not known at call start, the SDK cannot keep a marker-dependent payload stripped by identity if the rule removes the marker and returns the nested object separately.
 
-For delivery-specific behavior and limits, see [MCP declared tool events](mcp.md#declared-tool-events).
+Observed MCP responses are different: a changed handler field is sent only when it matches what the client received. If the rule masks a field that the client received unmasked, that field is left out. See [MCP declared tool events](mcp.md#declared-tool-events) for delivery-specific behavior and limits.
 
 | Property | Value |
 | --- | --- |

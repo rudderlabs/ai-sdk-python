@@ -51,7 +51,6 @@ def _bytes(value: Any) -> int:
 
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
-_NO_REPLACEMENT: Any = object()
 MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
@@ -78,20 +77,24 @@ class _Budget:
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
         self.origins: dict[int, tuple[Any, int]] | None = None
-        self.copies: dict[int, tuple[Any, int, Any, int]] = {}
+        self.copies: dict[int, tuple[Any, int, Any, Any]] = {}
         self.stripped: dict[int, bool] | None = None
         self.sticky: dict[int, bool] | None = None
-        self.charge: Callable[[int], int] | None = None
-        self.unpaid: set[int] = set()
+        self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
 
-    def remember(self, source: Any, copy: Any, depth: int) -> None:
+    def remember(self, source: Any, copy: Any, depth: int, before: int) -> None:
         if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
-            self.copies[id(copy)] = (
-                None if self.stripped is not None else copy,
-                origin[1],
-                origin[0][1] if origin[0] is not None else None,
-                depth,
-            )
+            target = _DROP
+            if self.delivery is not None:
+                target, remaining = self.delivery(origin[1], depth, before)
+                self.left = min(self.left, remaining)
+            if copy is not None:
+                self.copies[id(copy)] = (
+                    None if self.stripped is not None else copy,
+                    origin[1],
+                    origin[0][1] if origin[0] is not None else None,
+                    target,
+                )
 
     def stripped_map(self, source: Any, *, drop: bool = False) -> None:
         if (
@@ -106,17 +109,6 @@ class _Budget:
             origin = self.origins.get(id(value))
             return origin is not None and self.sticky.get(origin[1], False)
         return False
-
-    def charge_alias(self, source: Any, before: int, copy: Any = None) -> None:
-        if self.charge is not None and self.origins is not None:
-            origin = self.origins.get(id(source))
-            if (
-                origin is not None
-                and (extra := self.charge(origin[1]) - (before - self.left)) > 0
-                and not self.take(extra)
-                and copy is not None
-            ):
-                self.unpaid.add(id(copy))
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -206,8 +198,7 @@ class _Pass:
         self.origins: dict[int, tuple[Any, int]] | None = None
         self.live: dict[int, tuple[Any, Any]] | None = None
         self.stripped: dict[int, bool] | None = None
-        self.replacement: Callable[[int, Any, Any], Any] | None = None
-        self.losses: set[int] | None = None
+        self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
 
     def clear(self) -> None:
@@ -216,14 +207,7 @@ class _Pass:
         self.serialized.clear()
         self.dumped.clear()
 
-    def resolve(
-        self,
-        value: Any,
-        depth: int = 0,
-        *,
-        parent: int = 0,
-        member: Any = None,
-    ) -> Any:
+    def resolve(self, value: Any, depth: int = 0) -> Any:
         if not self.nesting:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
@@ -231,14 +215,7 @@ class _Pass:
             self.media_cut = False
         self.nesting += 1
         try:
-            resolved = (
-                self._resolve(value, depth)
-                if self.live is None
-                else self._resolve(value, depth, parent, member)
-            )
-            if self.losses is not None and (resolved is _DROP or resolved is _NULL):
-                self.losses.update(self.path)
-            return resolved
+            return self._resolve(value, depth)
         except BaseException as exc:
             from ._errors import report
 
@@ -249,7 +226,7 @@ class _Pass:
         finally:
             self.nesting -= 1
 
-    def _resolve(self, value: Any, depth: int = 0, parent: int = 0, member: Any = None) -> Any:
+    def _resolve(self, value: Any, depth: int = 0) -> Any:
         if value is _NULL:
             return _NULL
         key = id(value)
@@ -258,6 +235,8 @@ class _Pass:
         memo = self.live if live and self.live is not None else self.memo
         if key in memo:
             return memo[key][1]
+        if not live and self.alias is not None and value is not None and value is self.alias[0]:
+            return self.alias[1]()
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
@@ -289,10 +268,6 @@ class _Pass:
             dump = getattr(value, "model_dump", None)
             legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
             if callable(dump) or legacy:
-                if self.replacement is not None:
-                    replacement = self.replacement(parent, member, value)
-                    if replacement is not _NO_REPLACEMENT:
-                        return _DROP if replacement is _DROP else self.resolve(replacement, depth)
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))
@@ -334,7 +309,7 @@ class _Pass:
                     key_text = _key(k) if self.portable else str(k)
                     if key_text is None:
                         continue
-                    item = self.resolve(v, depth + 1, parent=key, member=k)
+                    item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
                 if key in self.cut and _is_media(value):
@@ -344,11 +319,11 @@ class _Pass:
                     self.media_cut = self.media_cut or depth == 0
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
-                for index, v in enumerate(value):
+                for v in value:
                     if not self.budget.take():
                         self.cut.update(self.path)
                         break
-                    item = self.resolve(v, depth + 1, parent=key, member=index)
+                    item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved.append(item)
                     elif (
@@ -361,9 +336,7 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
-            if self.origins is not None and (
-                plain_map or (self.replacement is not None and type(value) is list)
-            ):
+            if self.origins is not None and (plain_map or (self.alias is not None and type(value) is list)):
                 self.origins[id(resolved)] = ((resolved, value) if self.live is not None else None, key)
             if key not in self.cut:
                 memo[key] = (value, resolved)
@@ -662,7 +635,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
     if isinstance(value, Mapping):
         if budget.is_bytes(value) or budget.drops(value):
             budget.stripped_map(value, drop=True)
-            budget.charge_alias(value, before)
+            budget.remember(value, None, depth, before)
             return _DROP
         out: dict[str, Any] = {}
         for k, v in value.items():
@@ -677,8 +650,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
             plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
-        budget.remember(value, out, depth)
-        budget.charge_alias(value, before, out)
+        budget.remember(value, out, depth, before)
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
@@ -687,7 +659,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
                 break
             if budget.is_bytes(item) or budget.drops(item):
                 budget.stripped_map(item, drop=True)
-                budget.charge_alias(item, budget.left)
+                budget.remember(item, None, depth + 1, budget.left)
                 continue
             if id(item) in inner:
                 continue
@@ -696,15 +668,14 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
-        budget.remember(value, out_list, depth)
-        budget.charge_alias(value, before, out_list)
+        budget.remember(value, out_list, depth, before)
         return out_list
     state = _object_state(value)
     return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
-def _plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
-    plain = _plain(value, budget or _Budget())
+def _plain_or_none(value: Any, budget: _Budget | None = None, *, depth: int = 0) -> Any:
+    plain = _plain(value, budget or _Budget(), depth=depth)
     return None if plain is _DROP else plain
 
 
@@ -947,7 +918,8 @@ def byte_free(
     value: Any,
     budget: _Budget | None = None,
     *,
-    merge: Callable[[Any, bool, int, Callable[[bool], Any]], Any] | None = None,
+    depth: int = 0,
+    intersect: Callable[[Any, Any, Callable[[bool], Any]], Any] | None = None,
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
@@ -970,13 +942,12 @@ def byte_free(
     def container(v: Any, media: bool, merging: bool) -> Any:
         if (
             merging
-            and merge is not None
+            and intersect is not None
             and budget is not None
             and (origin := budget.copies.get(id(v))) is not None
         ):
-            return merge(
+            return intersect(
                 origin[2],
-                id(v) not in budget.unpaid,
                 origin[3],
                 lambda descend: children(v, media, descend),
             )
@@ -992,9 +963,9 @@ def byte_free(
         }
 
     try:
-        return walk(_plain_or_none(value, budget))
+        return walk(_plain_or_none(value, budget, depth=depth))
     finally:
-        merge = budget = None
+        intersect = budget = None
 
 
 def strip_binary(value: Any) -> Any:

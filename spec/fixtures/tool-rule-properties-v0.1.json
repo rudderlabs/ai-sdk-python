@@ -1,6 +1,6 @@
 {
   "version": "0.1",
-  "description": "Tool-rule properties: a rule property is the value the rule returned, as it is after the rule ran, captured under the normal rules, so the rule's deletions and changes apply. A payload the SDK stripped from a reported object stays stripped. On an observed MCP write, a handler value the rule left unchanged sends what the client received, and one with nothing delivered behind it is left out. SDK-7553, SDK-7692, SDK-7696.",
+  "description": "Tool-rule properties: a rule property is the value the rule returned, as it is after the rule ran, captured under the normal rules, so the rule's deletions and changes apply. A payload the SDK stripped from a reported object stays stripped. On an observed MCP write, a handler value the rule left unchanged sends what the client received, a value the rule changed or added in a handler object is sent only when it matches what the client received, and a handler value with nothing delivered behind it is left out. SDK-7553, SDK-7692, SDK-7696.",
   "cases": [
     {
       "id": "A1-delete-nested-key",
@@ -257,7 +257,7 @@
     {
       "id": "M10-rule-masks-handler-field",
       "group": "M",
-      "title": "MCP: a field the rule masks in a handler object sends the rule's value",
+      "title": "MCP: a field the rule masks in a handler object is left out",
       "applies_to": ["node", "python", "go"],
       "not_applicable": {},
       "config": {},
@@ -268,12 +268,12 @@
         "edits": [{ "op": "set", "ref": "handler.user", "key": "ssn", "value": "***" }],
         "returns": { "person": { "$ref": "handler.user" } }
       },
-      "expect": { "properties": { "person": { "name": "Ada", "ssn": "***" } } }
+      "expect": { "properties": { "person": { "name": "Ada" } } }
     },
     {
       "id": "M10-rule-masks-result-field",
       "group": "M",
-      "title": "MCP: a field the rule masks through the result argument sends the rule's value",
+      "title": "MCP: a field the rule masks through the result argument is left out",
       "applies_to": ["node", "python", "go"],
       "not_applicable": {},
       "config": {},
@@ -284,12 +284,12 @@
         "edits": [{ "op": "set", "ref": "result.user", "key": "ssn", "value": "***" }],
         "returns": { "person": { "$ref": "result.user" } }
       },
-      "expect": { "properties": { "person": { "name": "Ada", "ssn": "***" } } }
+      "expect": { "properties": { "person": { "name": "Ada" } } }
     },
     {
       "id": "M11-rule-change-keeps-middleware-mask",
       "group": "M",
-      "title": "MCP: a rule change to one handler field keeps middleware's mask on another",
+      "title": "MCP: a handler field the rule changes is left out, and middleware's mask on another field is kept",
       "applies_to": ["node", "python", "go"],
       "not_applicable": {},
       "config": {},
@@ -300,7 +300,7 @@
         "edits": [{ "op": "set", "ref": "handler.user", "key": "name", "value": "Grace" }],
         "returns": { "person": { "$ref": "handler.user" } }
       },
-      "expect": { "properties": { "person": { "name": "Grace", "ssn": "***" } } }
+      "expect": { "properties": { "person": { "ssn": "***" } } }
     },
     {
       "id": "M12-unchanged-handler-list",

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import gc
+import hashlib
 import importlib
 import json
 import weakref
@@ -21,7 +22,8 @@ from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
 from serializer_support import Hiding
 
-FIXTURE = json.loads((Path(__file__).parents[1] / "spec/fixtures/tool-rule-properties-v0.1.json").read_text())
+FIXTURE_PATH = Path(__file__).parents[1] / "spec/fixtures/tool-rule-properties-v0.1.json"
+FIXTURE = json.loads(FIXTURE_PATH.read_bytes())
 CANARY = "PRIVATE_CANARY"
 KNOWN_CASE_IDS = frozenset(
     [
@@ -180,6 +182,9 @@ def test_tool_rule_properties_fixture_rejects_unknown_applicable_id():
 
 
 def test_every_fixture_case_runs_or_says_why():
+    assert hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest() == (
+        "a8bce720cd9df3c9e9854d61128e6da2be4b271c098ed9f088165ff508c567f5"
+    )
     for case in FIXTURE["cases"]:
         assert "python" in case["applies_to"] or case["not_applicable"].get("python"), case["id"]
 
@@ -209,7 +214,7 @@ def test_added_media_marker_strips_unchanged_payload_from_captured_list(
         direct_report({**setup, "arguments": content})
     props = analytics.one("looked_up")["properties"]
     if adapter:
-        assert "items" not in props
+        assert props["items"] == [{}]
     else:
         assert props["items"] == [{"mime_type": "image/png", "label": "live"}]
 
@@ -804,7 +809,9 @@ def test_main_parity_for_echo_size_and_serializer_calls(analytics, capture):
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-@pytest.mark.parametrize("edit", ["add-marker", "delivered-marker-removed", "str-subclass-value"])
+@pytest.mark.parametrize(
+    "edit", ["add-marker", "delivered-marker-removed", "str-subclass-value", "str-subclass-matches"]
+)
 def test_main_parity_for_mcp_media_and_opaque_scalars(analytics, monkeypatch, capture, adapter, edit):
     class String(str):
         pass
@@ -815,11 +822,13 @@ def test_main_parity_for_mcp_media_and_opaque_scalars(analytics, monkeypatch, ca
         row["mime_type"] = "image/png"
     elif edit == "str-subclass-value":
         delivered["data"] = "masked"
+    elif edit == "str-subclass-matches":
+        delivered["data"] = "rule"
 
     def properties(args, result):
         if edit == "add-marker":
             row[String("mime_type")] = "image/png"
-        elif edit == "str-subclass-value":
+        elif edit in ("str-subclass-value", "str-subclass-matches"):
             row["data"] = String("rule")
         return {"picked": row}
 
@@ -828,10 +837,7 @@ def test_main_parity_for_mcp_media_and_opaque_scalars(analytics, monkeypatch, ca
         adapter, monkeypatch, ToolRule("looked_up", properties=properties), {"row": row}, {"row": delivered}
     )
     picked = analytics.one("looked_up")["properties"]["picked"]
-    if edit == "str-subclass-value":
-        assert picked == {"id": 1, "data": "rule"}
-    else:
-        assert picked["id"] == 1 and "data" not in picked
+    assert picked == ({"id": 1, "data": "rule"} if edit == "str-subclass-matches" else {"id": 1})
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -953,7 +959,7 @@ def test_mcp_rejecting_gate_releases_record_without_running_app_code(analytics, 
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_mcp_unchanged_opaque_entry_uses_delivery_without_dump(analytics, monkeypatch, capture):
+def test_mcp_opaque_entry_is_serialized_before_matching_delivery(analytics, monkeypatch, capture):
     calls = []
 
     class Profile:
@@ -966,8 +972,8 @@ def test_mcp_unchanged_opaque_entry_uses_delivery_without_dump(analytics, monkey
     rule = ToolRule("looked_up", properties=lambda a, r: {"picked": row})
     delivered = {"row": {"id": 1, "profile": {"name": "public"}}}
     serve_observed("python_mcp_v2", monkeypatch, rule, {"row": row}, delivered)
-    assert not calls
-    assert analytics.one("looked_up")["properties"]["picked"] == delivered["row"]
+    assert calls == [1]
+    assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -977,10 +983,12 @@ def test_mcp_keeps_strenum_media_stripped(analytics, monkeypatch, capture, adapt
         IMAGE = "image"
 
     row = {"id": 1, "type": Kind.IMAGE, "data": f"{CANARY} "}
+    previous = []
 
     def properties(args, result):
         del row["type"]
         row["data"] = row["data"].strip()
+        previous.append(result["img"])
         result["img"] = row
         return {"picked": result}
 
@@ -1037,20 +1045,20 @@ def test_mcp_unchanged_model_does_not_drop_siblings(analytics, monkeypatch, capt
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_unchanged_datetime_uses_delivered_mask(analytics, monkeypatch, capture, adapter):
+def test_mcp_datetime_is_omitted_if_it_differs_from_delivery(analytics, monkeypatch, capture, adapter):
     handler = {"img": {"at": datetime(2025, 1, 1, tzinfo=UTC), "id": 1}}
     delivered = {"img": {"at": "MASKED", "id": 1}}
     configure(capture_content=capture)
     rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["img"]})
     serve_observed(adapter, monkeypatch, rule, handler, delivered)
-    assert analytics.one("looked_up")["properties"]["picked"] == delivered["img"]
+    assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
 
 
 def test_mcp_delivery_expansion_cannot_exceed_the_capture_budget(analytics, monkeypatch):
     from rudderstack.ai import _tool_rule_capture
 
     monkeypatch.setattr(_tool_rule_capture, "_Budget", lambda: _call_content._Budget(20))
-    items = ["handler"]
+    items = ["handler"] * 12
     rule = ToolRule("looked_up", properties=lambda a, r: {"within": items, "over": [items, items]})
     delivered = {"items": ["public"] * 12}
     serve_observed("python_mcp_v2", monkeypatch, rule, {"items": items}, delivered)
@@ -1086,7 +1094,7 @@ def test_mcp_overwriting_a_previously_stripped_payload(analytics, monkeypatch, c
 @pytest.mark.parametrize(
     "transport", ["memory", "stdio", "sse", "legacy-json", "legacy-sse", "modern-json", "modern-sse"]
 )
-async def test_mcp_sticky_media_after_the_actual_transport_write(analytics, capture, transport):
+async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, capture, transport):
     from rudderstack.ai import mcp as rmcp
     from test_mcp_error_message import V1, types
     from test_serializer_mcp_delivery import connect_replacing
@@ -1465,13 +1473,13 @@ async def test_mcp_fresh_property_does_not_walk_the_delivered_row(analytics, mon
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_unchanged_tuple_in_list_uses_the_delivered_list(analytics, monkeypatch, capture, adapter):
+def test_mcp_tuple_mismatch_omits_the_containing_list(analytics, monkeypatch, capture, adapter):
     handler = {"items": [(1, 2)]}
     delivered = {"items": [[1, 3]]}
     rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["items"]})
     configure(capture_content=capture)
     serve_observed(adapter, monkeypatch, rule, handler, delivered)
-    assert analytics.one("looked_up")["properties"]["picked"] == [[1, 3]]
+    assert "picked" not in analytics.one("looked_up")["properties"]
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -1527,3 +1535,101 @@ def test_mcp_withheld_alias_still_charges_for_delivered_nodes(
     props = analytics.one("looked_up")["properties"]
     assert props["first"] is True and "picked" not in props
     assert len(props.get("later", [])) < 4
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("mask", [False, True])
+def test_mcp_opaque_values_must_match_delivery(analytics, monkeypatch, capture, adapter, mask):
+    class Payload(BaseModel):
+        data: bytes
+
+    class Label(BaseModel):
+        label: str | SecretStr
+
+    label = Label(label=CANARY)
+    payload = label if mask else Payload(data=b"PRIVATE_CANARY")
+    row = {"id": 1, "payload": payload}
+
+    def properties(args, result):
+        if mask:
+            label.label = SecretStr(CANARY)
+        return {"picked": row}
+
+    configure(capture_content=capture)
+    serve_observed(
+        adapter,
+        monkeypatch,
+        ToolRule("looked_up", properties=properties),
+        {"row": row},
+        {"row": {"id": 1, "payload": payload.model_dump(mode="json")}},
+    )
+    props = analytics.one("looked_up")["properties"]
+    assert CANARY not in json.dumps(analytics.events)
+    assert props["picked"] == {"id": 1}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_text_delivery_charges_before_stripping(analytics, monkeypatch, capture, adapter):
+    import serializer_capture_mcp as driver
+
+    configure(capture_content=capture)
+    v1 = adapter == "python_mcp_v1"
+    rule = ToolRule(
+        "looked_up", lambda args, result: {"prefix": [None] * 20, "picked": result, "tail": CANARY}
+    )
+    middleware = driver._middleware(monkeypatch, v1, rule)
+
+    async def handler(request):
+        return driver._served(v1, mcp_wire({"label": "handler"}))
+
+    text = json.dumps({"label": "delivered", "mime_type": "image/png", "data": [0] * 99_990})
+    asyncio.run(
+        driver.serve(middleware, v1, 1, handler, {"content": [{"type": "text", "text": text}]}, lambda: None)
+    )
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"label": "delivered", "mime_type": "image/png"}
+    assert "tail" not in props and CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_rejecting_gate_does_not_convert_recorded_keys(analytics, monkeypatch, capture, adapter):
+    from rudderstack.ai import _tool_rule_capture
+
+    conversions = []
+    convert = _tool_rule_capture._key
+
+    def watch(value):
+        conversions.append(value)
+        return convert(value)
+
+    monkeypatch.setattr(_tool_rule_capture, "_key", watch)
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", properties=lambda *_: {"forbidden": CANARY}, when=lambda *_: False)
+    serve_observed(adapter, monkeypatch, rule, {"row": {1: CANARY}}, {"row": {"1": "public"}})
+    assert not analytics.named("looked_up") and not conversions
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_rule_without_properties_does_not_resolve_delivery(analytics, monkeypatch, capture, adapter):
+    import serializer_capture_mcp as driver
+    from rudderstack.ai import mcp as rmcp
+
+    reads = []
+    rule_result = rmcp._rule_result
+    monkeypatch.setattr(rmcp, "_rule_result", lambda result: reads.append(result) or rule_result(result))
+    configure(capture_content=capture)
+    v1 = adapter == "python_mcp_v1"
+    middleware = driver._middleware(monkeypatch, v1, ToolRule("looked_up", when=lambda *_: True))
+
+    async def handler(request):
+        return driver._served(v1, {"content": []})
+
+    asyncio.run(driver.serve(middleware, v1, 1, handler, mcp_wire({"label": CANARY}), lambda: None))
+    assert len(reads) == 1
+    analytics.one("looked_up")
+    assert CANARY not in json.dumps(analytics.events)
