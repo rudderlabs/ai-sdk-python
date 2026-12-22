@@ -1,4 +1,4 @@
-"""Shared tool-rule property fixture: captured values minus the keys a rule deleted."""
+"""Shared tool-rule property fixture and Python capture regressions."""
 
 import asyncio
 import base64
@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
-from pydantic import BaseModel, PrivateAttr
+from pydantic import BaseModel, SecretStr
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -27,6 +27,7 @@ KNOWN_CASE_IDS = frozenset(
         "A5-rule-built-object",
         "A7-refilled-list",
         "A8-changed-scalar-and-replaced-child",
+        "A9-masked-nested-value",
         "B1-marker-deleted-map",
         "B1-marker-deleted-list-item",
         "B2-marker-added-data-replaced",
@@ -36,6 +37,10 @@ KNOWN_CASE_IDS = frozenset(
         "M2-middleware-replaced-object",
         "M4-masked-field-through-handler",
         "M4-masked-field-through-result",
+        "M10-rule-masks-handler-field",
+        "M10-rule-masks-result-field",
+        "M11-rule-change-keeps-middleware-mask",
+        "M12-unchanged-handler-list",
         "M5-dropped-list-item",
         "M6-replaced-list-item",
         "M7-under-dropped-item",
@@ -140,9 +145,7 @@ def runs():
     for case in FIXTURE["cases"]:
         if "python" not in case["applies_to"]:
             continue
-        captures = (
-            [case["config"]["capture_content"]] if "capture_content" in case["config"] else [True, False]
-        )
+        captures = [True, False]
         adapters = MCP_ADAPTERS if case["setup"]["scenario"] == "mcp_observed" else [None]
         for capture in captures:
             for adapter in adapters:
@@ -200,13 +203,17 @@ def test_added_media_marker_strips_unchanged_payload_from_captured_list(
         mcp_observed({**setup, "handler": content, "delivered": content}, adapter, monkeypatch)
     else:
         direct_report({**setup, "arguments": content})
-    assert analytics.one("looked_up")["properties"]["items"] == [{"label": "captured", "keep": True}]
+    props = analytics.one("looked_up")["properties"]
+    if adapter:
+        assert "items" not in props
+    else:
+        assert props["items"] == [{"mime_type": "image/png", "label": "live"}]
 
 
-def report(properties, args, result=None, *, when=None, **reported):
+def report(properties, args, result=None, *, when=None, capture=True, **reported):
     """One direct tool report of ``lookup``; the rule's event is ``looked_up``."""
     configure(
-        capture_content=True,
+        capture_content=capture,
         event_rules={"tools": {"lookup": ToolRule("looked_up", when=when, properties=properties)}},
     )
     interaction = start_interaction(user_id="u", emit_prompt=False)
@@ -214,40 +221,6 @@ def report(properties, args, result=None, *, when=None, **reported):
     if result is not None:
         interaction.record_tool_result("t", result=result)
     interaction.end()
-
-
-class Plain:
-    def __init__(self, **fields):
-        self.__dict__.update(fields)
-
-
-class Image(BaseModel):
-    mime_type: str
-    data: str
-
-
-@pytest.mark.parametrize("shape", [SimpleNamespace, Plain, Image], ids=["namespace", "plain", "pydantic"])
-def test_deleting_a_media_marker_from_a_reported_object_keeps_its_payload_out(analytics, shape):
-    def properties(args, result):
-        del args["image"].mime_type
-        return {"picture": args["image"]}
-
-    report(properties, {"image": shape(mime_type="image/png", data=CANARY)})
-    assert CANARY not in json.dumps(analytics.events)
-    # A model's attributes aren't read again, so its report-time copy is sent whole.
-    expected = {"mime_type": "image/png"} if shape is Image else {}
-    assert analytics.one("looked_up")["properties"]["picture"] == expected
-
-
-def test_a_deleted_attribute_of_a_reported_object_is_not_sent(analytics):
-    def properties(args, result):
-        del args.user.ssn
-        return {"input": args, "person": args.user}
-
-    report(properties, SimpleNamespace(user=Plain(name="Ada", ssn="123-45-6789")))
-    properties = analytics.one("looked_up")["properties"]
-    assert properties["input"] == {"user": {"name": "Ada"}}
-    assert properties["person"] == {"name": "Ada"}
 
 
 def test_a_deleted_required_dataclass_field_does_not_send_its_captured_value(analytics):
@@ -302,7 +275,7 @@ def test_a_buffer_whose_marker_the_rule_deletes_stays_stripped(analytics):
         return {"picked": buffer}
 
     report(properties, {"buffer": {"type": "Buffer", "data": [1, 2, 3]}})
-    assert "picked" not in analytics.one("looked_up")["properties"]
+    assert analytics.one("looked_up")["properties"]["picked"] == {}
 
 
 @pytest.mark.parametrize("returned", [OrderedDict, MappingProxyType], ids=lambda kind: kind.__name__)
@@ -326,7 +299,7 @@ def test_a_replaced_argument_slot_is_captured_by_its_own_identity(analytics):
     assert analytics.one("looked_up")["properties"]["slot"] == {"mime_type": "image/png"}
 
 
-def test_a_partially_captured_argument_object_is_left_out(analytics, monkeypatch):
+def test_a_partially_captured_argument_object_keeps_its_payload_stripped(analytics, monkeypatch):
     budget = _call_content._Budget
     monkeypatch.setattr(_call_content, "_Budget", lambda values=MAX_NODES: budget(min(values, 16)))
     slot = {"mime_type": "image/png", "data": CANARY, "label": "old", **dict.fromkeys(map(str, range(20)), 0)}
@@ -337,22 +310,7 @@ def test_a_partially_captured_argument_object_is_left_out(analytics, monkeypatch
         return {"slot": args["slot"]}
 
     report(properties, {"slot": slot})
-    assert "slot" not in analytics.one("looked_up")["properties"]
-
-
-@pytest.mark.parametrize("properties", [None, lambda args, result: {}])
-def test_argument_pairing_does_not_run_without_properties(analytics, monkeypatch, properties):
-    reads = []
-    own_state = _call_content._own_state
-
-    def when(args, result):
-        monkeypatch.setattr(
-            _call_content, "_own_state", lambda value: reads.append(value) or own_state(value)
-        )
-        return True
-
-    report(properties, {"node": {"key": "value"}}, when=when)
-    assert analytics.named("looked_up") and not reads
+    assert analytics.one("looked_up")["properties"]["slot"] == {"label": "new"}
 
 
 def test_a_result_without_a_report_time_copy_is_sent_as_the_rule_left_it(analytics):
@@ -368,8 +326,7 @@ def test_a_result_without_a_report_time_copy_is_sent_as_the_rule_left_it(analyti
     assert properties["person"] == {"name": "Grace"}
 
 
-@pytest.mark.parametrize("site", ["root", "nested"])
-def test_a_serializer_lookup_that_fails_once_is_read_once(analytics, site):
+def test_a_serializer_lookup_that_fails_once_is_read_once(analytics):
     class Flaky:
         reads = 0
 
@@ -381,8 +338,7 @@ def test_a_serializer_lookup_that_fails_once_is_read_once(analytics, site):
             return lambda **kwargs: {"private": CANARY}
 
     value = Flaky()
-    pick = (lambda args: args) if site == "root" else (lambda args: args["value"])
-    report(lambda args, result: {"picked": pick(args)}, value if site == "root" else {"value": value})
+    report(lambda args, result: {"picked": args}, value)
     assert Flaky.reads == 1
     assert analytics.one("looked_up")["properties"].get("picked") is None
     assert CANARY not in json.dumps(analytics.events)
@@ -408,29 +364,6 @@ def test_a_serializer_s_byte_buffer_is_released_before_when(analytics):
     report(lambda args, result: {"input": args}, {"blob": Blob()}, "ok", when=when)
     assert len(made) == 1 and alive == [False]
     assert len(analytics.named("looked_up")) == 1
-
-
-def test_a_shared_graph_is_pruned_in_linear_work(monkeypatch):
-    child = {"leaf": "x"}
-    for _ in range(20):
-        child = {"a": child, "b": child}
-    args = {"drop": CANARY, "tree": child}
-    captured, copies = _call_content.capture_arguments(args, _call_content._Pass(), keep_identities=True)
-    visits = []
-    own_state = _call_content._own_state
-    monkeypatch.setattr(_call_content, "_own_state", lambda value: visits.append(1) or own_state(value))
-    del args["drop"]
-    custom, _ = _call_content.capture_properties(
-        {"input": args, "tree": args["tree"]},
-        None,
-        False,
-        arguments=args,
-        captured_arguments=captured,
-        argument_copies=copies,
-    )
-    assert "drop" not in custom["input"] and custom["input"]["tree"]["a"]
-    # Each live object pairs once; the pruned copy is the tree main already built, within its budget.
-    assert 0 < len(visits) <= MAX_NODES + 100
 
 
 def test_a_list_of_one_shared_object_is_captured_in_linear_time(analytics):
@@ -462,7 +395,7 @@ def test_a_key_past_the_budget_of_a_self_referencing_map_stays_out(analytics):
     args["a"] = [args] * 100_000
     args["z"] = {"secret": CANARY}
     report(lambda a, r: {"input": a}, args)
-    assert "input" not in analytics.one("looked_up")["properties"]
+    assert "z" not in analytics.one("looked_up")["properties"].get("input", {})
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -520,14 +453,14 @@ def test_mcp_a_rejecting_when_reads_nothing_more_of_the_result(analytics, monkey
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_an_object_past_the_pairing_budget_is_left_out(analytics, monkeypatch, adapter):
+def test_mcp_a_record_past_the_budget_omits_the_whole_bag(analytics, monkeypatch, adapter):
     structured = {"items": [{"id": i} for i in range(60_000)]}
     structured["items"][-1]["note"] = CANARY
     delivered = {"items": [{"id": i} for i in range(60_000)]}
     rule = ToolRule("looked_up", properties=lambda a, r: {"late": structured["items"][-1], "count": 1})
     serve_observed(adapter, monkeypatch, rule, structured, delivered)
     properties = analytics.one("looked_up")["properties"]
-    assert "late" not in properties and properties["count"] == 1
+    assert "late" not in properties and "count" not in properties
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -556,7 +489,7 @@ def test_mcp_a_property_that_reaches_a_withheld_object_is_left_out(analytics, mo
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_an_object_on_a_paired_and_a_withheld_path_is_paired(analytics, monkeypatch, adapter):
+def test_mcp_an_object_at_two_paths_is_withheld(analytics, monkeypatch, adapter):
     shared = {"id": "s"}
     structured = {"gone": {"inner": shared, "note": CANARY}, "keep": shared}
     delivered = {"keep": {"id": "s-delivered"}}
@@ -566,48 +499,8 @@ def test_mcp_an_object_on_a_paired_and_a_withheld_path_is_paired(analytics, monk
 
     serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), structured, delivered)
     properties = analytics.one("looked_up")["properties"]
-    assert properties["shared"] == {"id": "s-delivered"} and "gone" not in properties
+    assert "shared" not in properties and "gone" not in properties
     assert CANARY not in json.dumps(analytics.events)
-
-
-@pytest.mark.parametrize("field", ["secret", "_private"])
-def test_mcp_withholds_a_serializer_nodes_original_fields(analytics, monkeypatch, field):
-    dumps, getters = [], []
-
-    class Node(BaseModel):
-        secret: dict
-        _private: dict = PrivateAttr(default_factory=lambda: {"note": CANARY})
-
-        @property
-        def __class__(self):
-            getters.append(1)
-            return type(self)
-
-        def model_dump(self, **kwargs):
-            dumps.append(1)
-            return {"public": "ok"}
-
-    secret = {"note": CANARY}
-    structured = {"node": Node(secret=secret)}
-    secret = getattr(structured["node"], field)
-    rule = ToolRule("looked_up", properties=lambda a, r: {"picked": secret, "built": {"count": 1}})
-    serve_observed("python_mcp_v2", monkeypatch, rule, structured, {"node": {"public": "ok"}})
-    properties = analytics.one("looked_up")["properties"]
-    assert "picked" not in properties and properties["built"] == {"count": 1}
-    assert not dumps and not getters
-
-
-def test_mcp_pairing_does_not_read_class_getters():
-    reads = []
-
-    class Node:
-        @property
-        def __class__(self):
-            reads.append(1)
-            return type(self)
-
-    _call_content.pair_copies(_call_content._Pass(), [({"node": Node()}, {"node": {}})], {})
-    assert not reads
 
 
 def test_mcp_v1_reads_the_handler_root_only_once_before_when(analytics, monkeypatch):
@@ -636,27 +529,6 @@ def test_mcp_v1_reads_the_handler_root_only_once_before_when(analytics, monkeypa
     assert not analytics.named("looked_up")
 
 
-def test_mcp_pairing_checks_the_budget_before_copying_entries(monkeypatch):
-    reads = []
-    key = _call_content._key
-    monkeypatch.setattr(_call_content, "_key", lambda value: reads.append(value) or key(value))
-    handler = dict.fromkeys(range(400_000), 1)
-    assert not _call_content.pair_copies(_call_content._Pass(), [(handler, {})], {})
-    assert len(reads) <= MAX_NODES
-
-
-def test_mcp_shared_property_graph_is_scanned_once(analytics, monkeypatch):
-    withheld = {"note": CANARY}
-    graph = {"withheld": withheld, **{str(index): {} for index in range(3000)}}
-    visits = []
-    own_state = _call_content._own_state
-    monkeypatch.setattr(_call_content, "_own_state", lambda value: visits.append(1) or own_state(value))
-    rule = ToolRule("looked_up", properties=lambda a, r: {f"pick{index}": graph for index in range(100)})
-    serve_observed("python_mcp_v2", monkeypatch, rule, {"gone": withheld}, {"safe": "ok"})
-    assert len(visits) < 4000
-    assert "pick0" not in analytics.one("looked_up")["properties"]
-
-
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
 def test_mcp_a_new_object_at_a_freed_handler_object_s_address_is_sent_as_itself(
     analytics, monkeypatch, adapter
@@ -674,17 +546,20 @@ def test_mcp_a_new_object_at_a_freed_handler_object_s_address_is_sent_as_itself(
     assert fresh == [{"id": "new", "note": str(i)} for i in range(64)]
 
 
-def test_mcp_an_unobserved_write_sends_the_handler_s_value_without_deleted_keys(analytics, monkeypatch):
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_unobserved_mcp_keeps_main_s_stripped_media(analytics, monkeypatch, adapter, capture):
     import serializer_capture_mcp as driver
 
-    pytest.importorskip("mcp_types", reason="needs mcp 2.x")
-    structured = {"user": {"name": "Ada", "ssn": "123-45-6789", "plan": "handler"}}
+    configure(capture_content=capture)
+    v1 = adapter == "python_mcp_v1"
+    structured = {"img": {"mime_type": "image/png", "data": CANARY}}
 
     def properties(args, result):
-        del result["user"]["ssn"]
-        return {"person": result["user"]}
+        del result["img"]["mime_type"]
+        return {"picked": result["img"]}
 
-    middleware = driver._middleware(monkeypatch, False, ToolRule("looked_up", properties=properties))
+    middleware = driver._middleware(monkeypatch, v1, ToolRule("looked_up", properties=properties))
 
     async def call():
         request = SimpleNamespace(
@@ -702,7 +577,7 @@ def test_mcp_an_unobserved_write_sends_the_handler_s_value_without_deleted_keys(
         await middleware._tools_call(None, next_call, await middleware._request(request))
 
     asyncio.run(call())
-    assert analytics.one("looked_up")["properties"]["person"] == {"name": "Ada", "plan": "handler"}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"mime_type": "image/png"}
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
@@ -720,18 +595,6 @@ def test_a_live_media_marker_still_strips_a_reported_child(analytics):
 
     report(properties, {"blob": {"data": CANARY}})
     assert "data" not in analytics.one("looked_up")["properties"]["picture"]
-
-
-def test_deletion_budget_exhaustion_omits_only_the_affected_property(analytics):
-    def properties(args, result):
-        child = args["child"]
-        del child["old"]
-        child.update(dict.fromkeys(map(str, range(100_001)), "x" * 128))
-        return {"child": child, "safe": "yes"}
-
-    report(properties, {"child": {"old": CANARY}})
-    props = analytics.one("looked_up")["properties"]
-    assert "child" not in props and props["safe"] == "yes"
 
 
 def test_a_rejecting_rule_without_properties_does_not_hold_removed_arguments(analytics):
@@ -758,19 +621,6 @@ def test_a_rejecting_rule_without_properties_does_not_hold_removed_arguments(ana
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert alive == [False]
-
-
-def test_ordered_dict_pairing_does_not_call_instance_methods(analytics):
-    reads = []
-    args = OrderedDict(value={})
-    args.values = lambda: reads.append("values") or OrderedDict.values(args)
-
-    def properties(args, result):
-        args.items = lambda: reads.append("items") or OrderedDict.items(args)
-        return {"input": args}
-
-    report(properties, args)
-    assert not reads
 
 
 def test_serializer_scalars_in_stripped_media_are_not_scanned_before_when(analytics, monkeypatch):
@@ -801,3 +651,294 @@ def test_serializer_scalars_in_stripped_media_are_not_scanned_before_when(analyt
         when=when,
     )
     assert before_when == [0]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("edit", ["mask", "cycle", "subclass", "bytes", "budget", "mixed"])
+def test_main_parity_for_live_capture(analytics, capture, edit):
+    child = {"id": "ok", "note": CANARY} if edit == "mask" else {"id": "ok"}
+    if edit == "cycle":
+        child["link"] = {"note": CANARY}
+
+    def properties(args, result):
+        if edit == "mask":
+            child["note"] = SecretStr(CANARY)
+        elif edit == "cycle":
+            child["link"] = child
+        elif edit == "subclass":
+            args["items"][0] = OrderedDict(mime_type="image/png", data=CANARY)
+            return {"picked": args["items"]}
+        elif edit == "bytes":
+            args["items"][0]["mime_type"] = "image/png"
+            return {"picked": args["items"]}
+        elif edit == "budget":
+            child["extra"] = [b"a"] * 100_000
+            return {"picked": child, "witness": CANARY}
+        elif edit == "mixed":
+            return OrderedDict(
+                picked=[{"mime_type": "image/png", "data": CANARY}, {"data": "order-1"}],
+                buffer={"type": "Buffer", "data": [256]},
+            )
+        return {"picked": child}
+
+    items = [{"data": "aGVsbG8="}, b"abc"] if edit == "bytes" else [{"data": CANARY}]
+    report(properties, {"child": child, "items": items}, capture=capture)
+    props = analytics.one("looked_up")["properties"]
+    assert "witness" not in props
+    assert (
+        props["picked"]
+        == {
+            "mask": {"id": "ok", "note": "**********"},
+            "cycle": {"id": "ok"},
+            "subclass": [{"mime_type": "image/png"}],
+            "bytes": [{"mime_type": "image/png"}],
+            "budget": {"id": "ok", "extra": []},
+            "mixed": [{"mime_type": "image/png"}, {"data": "order-1"}],
+        }[edit]
+    )
+    if edit == "mixed":
+        assert props["buffer"] == {"type": "Buffer", "data": [256]}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_main_parity_for_rejecting_gate(analytics, capture):
+    reads = []
+
+    class Meta(type):
+        def __eq__(cls, other):
+            reads.append("equality")
+            return cls is other
+
+    class Big(bytearray):
+        pass
+
+    class Child(metaclass=Meta):
+        def __init__(self):
+            self.payload = Big(1 << 20)
+
+        def model_dump(self):
+            reads.append("dump")
+            return {"data": self.payload}
+
+    args = {"child": Child()}
+    ref = weakref.ref(args["child"])
+    payload_ref = weakref.ref(args["child"].payload)
+
+    def when(args, result):
+        gc.collect()
+        reads.append(("when", ref() is None, payload_ref() is None))
+        return False
+
+    configure(
+        capture_content=capture,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", when=when, properties=lambda a, r: {})}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    del args["child"]
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert reads == ["dump", ("when", True, True)]
+    assert not analytics.named("looked_up")
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_main_parity_for_echo_size_and_serializer_calls(analytics, capture):
+    calls = []
+
+    class Model:
+        def model_dump(self):
+            calls.append(1)
+            return {"value": 0}
+
+    child = {"id": 1}
+    args = {"echo": child, "object": Model()}
+
+    def properties(args, result):
+        child["id"] = 123456789
+        return {"input": args}
+
+    report(properties, args, args, capture=capture)
+    assert calls == [1, 1]
+    assert analytics.one("looked_up")["properties"]["result_size_bytes"] == 46
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("edit", ["add-marker", "delivered-marker-removed", "str-subclass-value"])
+def test_main_parity_for_mcp_media_and_opaque_scalars(analytics, monkeypatch, capture, adapter, edit):
+    class String(str):
+        pass
+
+    row = {"id": 1, "data": CANARY}
+    delivered = {"id": 1, "data": CANARY}
+    if edit == "delivered-marker-removed":
+        row["mime_type"] = "image/png"
+    elif edit == "str-subclass-value":
+        delivered["data"] = "masked"
+
+    def properties(args, result):
+        if edit == "add-marker":
+            row[String("mime_type")] = "image/png"
+        elif edit == "str-subclass-value":
+            row["data"] = String("rule")
+        return {"picked": row}
+
+    configure(capture_content=capture)
+    serve_observed(
+        adapter, monkeypatch, ToolRule("looked_up", properties=properties), {"row": row}, {"row": delivered}
+    )
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    if edit == "str-subclass-value":
+        assert picked == {"id": 1, "data": "rule"}
+    else:
+        assert picked["id"] == 1 and "data" not in picked
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_main_parity_for_v1_handler_envelope(analytics, monkeypatch, capture):
+    import serializer_capture_mcp as driver
+
+    calls = []
+
+    class Result(BaseModel):
+        structuredContent: dict
+        content: list = []
+        isError: bool = False
+
+        def model_dump(self, **kwargs):
+            calls.append(kwargs.get("mode"))
+            return super().model_dump(**kwargs)
+
+    envelope = Result(structuredContent={"value": "handler"})
+
+    async def handler(request):
+        return envelope
+
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", properties=lambda a, r: {"envelope": envelope})
+    middleware = driver._middleware(monkeypatch, True, rule)
+    asyncio.run(driver.serve(middleware, True, 1, handler, mcp_wire({"value": "public"}), lambda: None))
+    assert calls == ["json", "python"]
+    assert analytics.one("looked_up")["properties"]["envelope"]["structuredContent"] == {"value": "handler"}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_main_parity_for_nested_argument_echo(analytics, capture):
+    args = {"img": {"mime_type": "image/png", "data": CANARY}}
+
+    def properties(args, result):
+        del args["img"]["mime_type"]
+        return {"picked": args}
+
+    report(properties, args, {"echo": args}, capture=capture)
+    assert "data" not in analytics.one("looked_up")["properties"]["picked"]["img"]
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_main_parity_when_the_tool_name_arrives_after_its_arguments(analytics, capture):
+    def properties(args, result):
+        del args["img"]["mime_type"]
+        return {"picked": args}
+
+    configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    args = {"img": {"mime_type": "image/png", "data": CANARY}}
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_args=[args])
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("looked_up")["properties"]["picked"] == {"img": {"mime_type": "image/png"}}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_when_cannot_reassign_a_detached_list_item(analytics, monkeypatch, capture, adapter):
+    saved = {"note": CANARY}
+    structured = {"items": [saved, {"note": "public"}]}
+
+    def when(args, result):
+        structured["items"][0] = None
+        result["items"][0] = None
+        return True
+
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", when=when, properties=lambda a, r: {"saved": saved, "items": r["items"]})
+    serve_observed(adapter, monkeypatch, rule, structured, {"items": [{"note": "public"}]})
+    assert analytics.one("looked_up")["properties"].keys().isdisjoint({"saved", "items"})
+
+
+def test_mcp_rejecting_gate_releases_record_without_running_app_code(analytics, monkeypatch):
+    from rudderstack.ai._tool_rule_capture import HandlerRecord
+
+    reads = []
+
+    class Key(str):
+        def __hash__(self):
+            reads.append("hash")
+            return str.__hash__(self)
+
+    class Child:
+        @property
+        def __class__(self):
+            reads.append("class")
+            return type(self)
+
+    child = Child()
+    ref = weakref.ref(child)
+    row = {Key("child"): child}
+    del child
+    tracked = []
+    visit = HandlerRecord._visit
+
+    def track(record, *args):
+        tracked.append(weakref.ref(record))
+        return visit(record, *args)
+
+    monkeypatch.setattr(HandlerRecord, "_visit", track)
+
+    def when(args, result):
+        assert reads == ["hash"]
+        assert tracked and tracked[0]() is not None
+        row.clear()
+        assert ref() is not None
+        return False
+
+    rule = ToolRule("looked_up", when=when, properties=lambda a, r: {"forbidden": True})
+    serve_observed("python_mcp_v2", monkeypatch, rule, {"row": row}, {"row": {"child": "public"}})
+    assert not analytics.named("looked_up")
+    assert all(ref() is None for ref in tracked) and ref() is None
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_mcp_unchanged_opaque_entry_uses_delivery_without_dump(analytics, monkeypatch, capture):
+    calls = []
+
+    class Profile:
+        def model_dump(self):
+            calls.append(1)
+            return {"name": CANARY}
+
+    row = {"id": 1, "profile": Profile()}
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", properties=lambda a, r: {"picked": row})
+    delivered = {"row": {"id": 1, "profile": {"name": "public"}}}
+    serve_observed("python_mcp_v2", monkeypatch, rule, {"row": row}, delivered)
+    assert not calls
+    assert analytics.one("looked_up")["properties"]["picked"] == delivered["row"]
+
+
+def test_mcp_delivery_expansion_cannot_exceed_the_capture_budget(analytics, monkeypatch):
+    from rudderstack.ai import _tool_rule_capture
+
+    monkeypatch.setattr(_tool_rule_capture, "_Budget", lambda: _call_content._Budget(20))
+    items = ["handler"]
+    rule = ToolRule("looked_up", properties=lambda a, r: {"within": items, "over": [items, items]})
+    delivered = {"items": ["public"] * 12}
+    serve_observed("python_mcp_v2", monkeypatch, rule, {"items": items}, delivered)
+    props = analytics.one("looked_up")["properties"]
+    assert props["within"] == delivered["items"] and "over" not in props

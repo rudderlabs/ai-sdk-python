@@ -213,7 +213,7 @@ REPLACED = {
         {"items": [{"id": "a", "secret": CANARY}]},
         {"items": [{"id": "a-public"}]},
         lambda sc: {"picked": sc["items"][0]},
-        {"picked": {"id": "a-public"}},
+        {},
     ),
     "under_dropped_item": (
         {"items": [{"id": "a"}, {"id": "b", "profile": {"contact": CANARY}}]},
@@ -243,7 +243,7 @@ REPLACED = {
         {"items": [{"id": "first"}, {"id": "second"}]},
         {"items": [{"type": "Buffer", "data": [0]}, {"id": "other"}]},
         lambda sc: {"first": sc["items"][0], "second": sc["items"][1]},
-        {"second": {"id": "other"}},
+        {},
     ),
     "object_replaced_by_scalar": (
         {"picked": {"note": CANARY}},

@@ -45,6 +45,23 @@ def install() -> None:
         logger.debug("rudderstack.ai: cannot read MCP tool handler results", exc_info=True)
 
 
+def _install_handler_result() -> None:
+    runner = importlib.import_module("mcp.server.runner").ServerRunner
+    serialize = runner._serialize
+    if getattr(serialize, _PATCHED, False):
+        return
+
+    @functools.wraps(serialize)
+    def observed_serialize(self: Any, method: str, version: str, result: Any) -> Any:
+        capture = _response.get()
+        if capture is not None and not capture.closed and capture.handler is _WANTED:
+            capture.handler = result
+        return serialize(self, method, version, result)
+
+    setattr(observed_serialize, _PATCHED, True)
+    runner._serialize = observed_serialize
+
+
 def _missing(where: str, *names: str) -> None:
     logger.debug(
         "rudderstack.ai: %s lacks %s; error_message is left out on this path", where, ", ".join(names)
@@ -107,24 +124,6 @@ def _install_stream() -> None:
     setattr(observed_write, _PATCHED, True)
     dispatcher._handle_request = observed_request
     dispatcher._write = observed_write
-
-
-def _install_handler_result() -> None:
-    """Leave a tool handler's own result on the capture that asked for it, before it is serialized."""
-    runner = importlib.import_module("mcp.server.runner").ServerRunner
-    serialize = runner._serialize
-    if getattr(serialize, _PATCHED, False):
-        return
-
-    @functools.wraps(serialize)
-    def observed_serialize(self: Any, *args: Any, **kwargs: Any) -> Any:
-        capture = _response.get()
-        if capture is not None and not capture.closed and capture.handler is _WANTED:
-            capture.handler = args[2] if len(args) > 2 else kwargs.get("result")
-        return serialize(self, *args, **kwargs)
-
-    setattr(observed_serialize, _PATCHED, True)
-    runner._serialize = observed_serialize
 
 
 def _dispatch_of(coro: Any) -> Any:
