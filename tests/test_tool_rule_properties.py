@@ -959,7 +959,7 @@ def test_mcp_rejecting_gate_releases_record_without_running_app_code(analytics, 
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_mcp_opaque_entry_is_serialized_before_matching_delivery(analytics, monkeypatch, capture):
+def test_mcp_opaque_entry_not_captured_at_delivery_is_omitted(analytics, monkeypatch, capture):
     calls = []
 
     class Profile:
@@ -972,7 +972,7 @@ def test_mcp_opaque_entry_is_serialized_before_matching_delivery(analytics, monk
     rule = ToolRule("looked_up", properties=lambda a, r: {"picked": row})
     delivered = {"row": {"id": 1, "profile": {"name": "public"}}}
     serve_observed("python_mcp_v2", monkeypatch, rule, {"row": row}, delivered)
-    assert calls == [1]
+    assert calls == []
     assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
 
 
@@ -1030,17 +1030,22 @@ def test_mcp_delivery_obeys_depth_at_output_position(
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_unchanged_model_does_not_drop_siblings(analytics, monkeypatch, capture, adapter):
+@pytest.mark.parametrize("captured_model", [True, False])
+def test_mcp_unchanged_model_does_not_drop_siblings(analytics, monkeypatch, capture, adapter, captured_model):
     class Model(BaseModel):
         label: str
 
-    handler = {"img": {"model": Model(label="before"), "after": "PUBLIC"}}
-    delivered = {"img": {"model": {"label": "before"}, "after": "PUBLIC"}}
+    model = Model(label="before")
+    handler = {"img": {"model": model, "after": "PUBLIC"}}
+    delivered = {"img": {"model": model if captured_model else {"label": "before"}, "after": "PUBLIC"}}
     configure(capture_content=capture)
     rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["img"], "other": 1})
     serve_observed(adapter, monkeypatch, rule, handler, delivered)
     props = analytics.one("looked_up")["properties"]
-    assert props["picked"] == delivered["img"] and props["other"] == 1
+    expected = {"after": "PUBLIC"}
+    if captured_model:
+        expected["model"] = {"label": "before"}
+    assert props["picked"] == expected and props["other"] == 1
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -1097,7 +1102,6 @@ def test_mcp_overwriting_a_previously_stripped_payload(analytics, monkeypatch, c
 async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, capture, transport):
     from rudderstack.ai import mcp as rmcp
     from test_mcp_error_message import V1, types
-    from test_serializer_mcp_delivery import connect_replacing
 
     if V1 and transport.startswith("modern-"):
         pytest.skip("modern HTTP requires MCP 2.x")
@@ -1119,13 +1123,22 @@ async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, 
     rmcp.wrap_mcp_server(
         server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
     )
+    received = await _call_tool_over_transport(server, transport, mcp_wire({"img": dict(original["img"])}))
+    structured = received.structuredContent if V1 else received.structured_content
+    assert structured == {"img": {"mime_type": "image/png", "data": "YXNkZg=="}}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"img": {}}
+
+
+async def _call_tool_over_transport(server, transport, replacement=None):
+    from test_serializer_mcp_delivery import V1, connect_replacing
+
     low = server._mcp_server if V1 else server._lowlevel_server
     if transport == "memory":
-        async with connect_replacing(low, mcp_wire({"img": dict(original["img"])})) as (client, wrapper):
-            wrapper.armed = True
-            received = await client.call_tool("lookup", {})
+        async with connect_replacing(low, replacement) as (client, wrapper):
+            wrapper.armed = replacement is not None
+            return await client.call_tool("lookup", {})
     elif transport == "stdio":
-        received = await _call_tool_over_stdio(low)
+        return await _call_tool_over_stdio(low)
     else:
         serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
         if transport == "sse":
@@ -1135,7 +1148,7 @@ async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, 
             with serve_http(server.sse_app()) as url:
                 async with sse_client(f"{url}/sse") as streams, ClientSession(*streams) as client:
                     await client.initialize()
-                    received = await client.call_tool("lookup", {})
+                    return await client.call_tool("lookup", {})
         else:
             json_response = transport.endswith("-json")
             if V1:
@@ -1147,17 +1160,14 @@ async def test_mcp_intersects_media_after_the_actual_transport_write(analytics, 
                     async with streamable_http_client(f"{url}/mcp") as streams:
                         async with ClientSession(*streams[:2]) as client:
                             await client.initialize()
-                            received = await client.call_tool("lookup", {})
+                            return await client.call_tool("lookup", {})
             else:
                 from mcp import Client
 
                 mode = "2026-07-28" if transport.startswith("modern-") else "legacy"
                 with serve_http(server.streamable_http_app(json_response=json_response)) as url:
                     async with Client(f"{url}/mcp", mode=mode) as client:
-                        received = await client.call_tool("lookup", {})
-    structured = received.structuredContent if V1 else received.structured_content
-    assert structured == {"img": {"mime_type": "image/png", "data": "YXNkZg=="}}
-    assert analytics.one("looked_up")["properties"]["picked"] == {"img": {}}
+                        return await client.call_tool("lookup", {})
 
 
 async def _call_tool_over_stdio(server):
@@ -1679,6 +1689,84 @@ def test_mcp_matches_strenum_keys(analytics, monkeypatch, capture, adapter):
     rule = ToolRule("looked_up", lambda args, result: {"picked": raw["row"]})
     serve_observed(adapter, monkeypatch, rule, raw, {"row": {"name": "Ada", "tier": "gold"}})
     assert analytics.one("looked_up")["properties"]["picked"] == {"name": "Ada", "tier": "gold"}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize(
+    "transport",
+    ["memory", "stdio", "sse", "legacy-json", "legacy-sse", "modern-json", "modern-sse"],
+)
+async def test_mcp_replaced_write_does_not_serialize_omitted_model(
+    analytics, monkeypatch, capture, transport
+):
+    from rudderstack.ai import mcp as rmcp
+    from test_mcp_error_message import V1, types
+
+    if V1 and transport.startswith("modern-"):
+        pytest.skip("transport requires MCP 2.x")
+    calls = []
+
+    class Payload(BaseModel):
+        public: str = "not delivered"
+
+        @field_serializer("public")
+        def serialize(self, value, info):
+            calls.append(info.mode)
+            return value
+
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("replaced-model")
+    delivered = {"base": True}
+
+    @server.tool()
+    def lookup() -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[], **{"structuredContent" if V1 else "structured_content": delivered}
+        )
+
+    def properties(args, result):
+        assert isinstance(result["model"], Payload)
+        return {"picked": result}
+
+    if V1:
+        from rudderstack.ai import _mcp_v1
+
+        wire = _mcp_v1._wire
+
+        def add_model(result):
+            wired = wire(result)
+            if wired.get("structuredContent") == delivered:
+                wired["structuredContent"] = {**delivered, "model": Payload()}
+            return wired
+
+        monkeypatch.setattr(_mcp_v1, "_wire", add_model)
+    elif transport != "memory":
+
+        async def replace(ctx, call_next):
+            result = await call_next(ctx)
+            if ctx.method == "tools/call":
+                return {**result, "structuredContent": delivered}
+            return result
+
+        server.middleware.append(replace)
+
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    if not V1:
+
+        async def add_model(ctx, call_next):
+            result = await call_next(ctx)
+            if ctx.method == "tools/call":
+                result["structuredContent"] = {**delivered, "model": Payload()}
+            return result
+
+        server.middleware.append(add_model)
+
+    received = await _call_tool_over_transport(server, transport, mcp_wire(delivered))
+    assert (received.structuredContent if V1 else received.structured_content) == delivered
+    assert calls == []
+    assert analytics.one("looked_up")["properties"]["picked"] == delivered
 
 
 @pytest.mark.parametrize("capture", [True, False])

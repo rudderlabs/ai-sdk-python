@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import types
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -201,6 +201,7 @@ class _Pass:
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
         self.origins: dict[int, tuple[Any, int]] | None = None
         self.live: dict[int, tuple[Any, Any]] | None = None
+        self.recorded: Set[int] | None = None
         self.stripped: dict[int, bool] | None = None
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
@@ -284,6 +285,12 @@ class _Pass:
             dump = getattr(value, "model_dump", None)
             legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
             if callable(dump) or legacy:
+                if (
+                    self.recorded is not None
+                    and key not in self.dumped
+                    and not self.recorded.isdisjoint(self.path)
+                ):
+                    return _DROP
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))

@@ -164,6 +164,7 @@ class HandlerRecord:
             return self.match(record, value, copy(False), *target)
 
         capture.live, capture.origins = {}, {}
+        capture.recorded = self.containers.keys()
         budget = _Budget()
         budget.delivery = delivery
         try:
@@ -172,6 +173,7 @@ class HandlerRecord:
             return byte_free(resolved, budget, intersect=intersect)
         finally:
             capture.live = capture.origins = None
+            capture.recorded = None
 
     def match(self, record: _Container, value: Any, live: Any, full: Any, target: Any) -> Any:
         if record.unplaced():
