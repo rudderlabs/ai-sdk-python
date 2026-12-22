@@ -9,6 +9,7 @@ from typing import Any
 
 from ._call_content import (
     _DROP,
+    _MEDIA_KEYS,
     _NO_REPLACEMENT,
     _PAYLOAD_KEYS,
     MAX_DEPTH,
@@ -24,7 +25,8 @@ from ._call_content import (
 _WITHHELD = object()
 
 
-def _handler_structured(handler: Any, budget: _Budget) -> Any:
+def handler_structured(handler: Any) -> Any:
+    """Keep only the structured root, without invoking the envelope's application code."""
     state = handler
     if type(handler) is not dict:
         for cls in type.__dict__["__mro__"].__get__(type(handler)):
@@ -38,9 +40,10 @@ def _handler_structured(handler: Any, budget: _Budget) -> Any:
                 state = slot.__get__(handler)
                 break
     if type(state) is dict:
+        budget = _Budget()
         for key, value in state.items():
             if not budget.take():
-                break
+                return _DROP
             if type(key) is str and key in ("structuredContent", "structured_content"):
                 return value
     return None
@@ -64,18 +67,23 @@ def _name(key: Any) -> str | None:
     return None
 
 
-def _slot(container: Any, key: Any) -> str | int:
-    return key if type(container) is list or type(key) is str else id(key)
+def _slot(kind: type, key: Any) -> str | int:
+    return key if kind is list or type(key) is str else id(key)
+
+
+def _entry(value: Any) -> tuple[type, Any]:
+    kind = type(value)
+    return kind, id(value) if kind is dict or kind is list else value
 
 
 @dataclass
 class _Container:
-    value: Any
+    kind: type
     path: tuple[str | int, ...]
     member: Any
     parent: _Container | None
     under_list: bool
-    entries: dict[str | int, tuple[Any, Any]]
+    entries: dict[str | int, tuple[Any, tuple[type, Any]]]
     ambiguous: bool = False
 
     def unplaced(self) -> bool:
@@ -88,12 +96,11 @@ class _Container:
 
 
 class HandlerRecord:
-    def __init__(self, handler: Any, result: Any) -> None:
+    def __init__(self, structured: Any, result: Any) -> None:
         self.containers: dict[int, _Container] = {}
         self.delivered: Any = None
         budget = _Budget()
-        structured = _handler_structured(handler, budget)
-        self.fits = not budget.cut and all(
+        self.fits = structured is not _DROP and all(
             self._visit(root, (), None, None, budget) for root in (structured, result)
         )
         if not self.fits:
@@ -115,14 +122,14 @@ class HandlerRecord:
             return True
         if len(path) >= MAX_DEPTH:
             return False
-        under_list = parent is not None and (parent.under_list or type(parent.value) is list)
-        record = self.containers[id(value)] = _Container(value, path, member, parent, under_list, {})
+        under_list = parent is not None and (parent.under_list or parent.kind is list)
+        record = self.containers[id(value)] = _Container(kind, path, member, parent, under_list, {})
         items = value.items() if kind is dict else enumerate(value)
         for key, item in items:
             if not budget.take():
                 return False
-            segment = _slot(value, key)
-            record.entries[segment] = (key, item)
+            segment = _slot(kind, key)
+            record.entries[segment] = (key, _entry(item))
             if not self._visit(item, (*path, segment), key, record, budget):
                 return False
         return True
@@ -132,7 +139,7 @@ class HandlerRecord:
         return (
             self.delivered
             if parent is None
-            else _delivered_member(parent.value, self.at(parent), record.member)
+            else _delivered_member(parent.kind, self.at(parent), record.member)
         )
 
     def replacement(self, source: int, key: Any, value: Any) -> Any:
@@ -141,24 +148,26 @@ class HandlerRecord:
         record = self.containers.get(source)
         if record is None:
             return _NO_REPLACEMENT
-        entry = record.entries.get(_slot(record.value, key))
-        if entry is not None and _same(entry[0], key) and entry[1] is value:
-            return _delivered_member(record.value, self.at(record), key)
+        entry = record.entries.get(_slot(record.kind, key))
+        if entry is not None and _same(entry[0], key) and entry[1][1] is value:
+            return _delivered_member(record.kind, self.at(record), key)
         return _NO_REPLACEMENT
 
     def unchanged(self, value: Any) -> bool:
         record = self.containers.get(id(value))
         if record is None:
             return True
-        if record.unplaced() or len(value) != len(record.entries):
+        if type(value) is not record.kind or record.unplaced():
+            return False
+        if (type(value) is not dict and type(value) is not list) or len(value) != len(record.entries):
             return False
         items = value.items() if type(value) is dict else enumerate(value)
         for key, item in items:
-            entry = record.entries.get(_slot(value, key))
+            entry = record.entries.get(_slot(record.kind, key))
             if (
                 entry is None
                 or not _same(entry[0], key)
-                or not _same(entry[1], item)
+                or not _same_entry(entry[1], item)
                 or not self.unchanged(item)
             ):
                 return False
@@ -171,23 +180,57 @@ class HandlerRecord:
         losses: set[int] = set()
         capture.losses = losses
         budget = _Budget()
+        costs: dict[int, int] = {}
 
-        def merge(identity: int, copy: Callable[[bool], Any]) -> Any:
+        def cost(value: Any) -> int:
+            if type(value) is not dict and type(value) is not list:
+                return 1
+            key = id(value)
+            if key not in costs:
+                costs[key] = 1 + sum(map(cost, value.values() if type(value) is dict else value))
+            return costs[key]
+
+        def charge(identity: int) -> int:
             record = self.containers.get(identity)
+            return cost(self.at(record)) - 1 if record is not None else 0
+
+        budget.charge = charge
+
+        def merge(value: Any, paid: bool, copy: Callable[[bool], Any]) -> Any:
+            record = self.containers.get(id(value))
             if record is None:
                 return copy(True)
-            value = record.value
-            target = self.at(record)
-            if record.under_list or record.unplaced() or type(target) is not type(value):
+            if not paid:
                 return _WITHHELD
-            if type(value) is list:
+            target = self.at(record)
+            if record.under_list or record.unplaced() or type(value) is not record.kind:
+                return _WITHHELD
+            if type(value) is list and type(target) is list:
                 if not self.unchanged(value):
                     return _WITHHELD
                 live = copy(False)
                 return target if _respects_stripping(value, live, target) else _WITHHELD
+            if type(value) is not dict or type(target) is not dict:
+                return _WITHHELD
             before = {_name(key): (key, item) for key, item in record.entries.values()}
             if len(before) != len(record.entries) or not before.keys() & target.keys():
                 return _WITHHELD
+            markers = {
+                key: entry[1][1]
+                for key, entry in before.items()
+                if type(key) is str and (key in _MEDIA_KEYS or (key == "type" and entry[1][0] is str))
+            }
+            if (
+                markers.get("type") == "Buffer"
+                and (entry := before.get("data")) is not None
+                and entry[1][0] is list
+            ):
+                payload = self.containers[entry[1][1]]
+                if all(
+                    issubclass(typ, int) and typ is not bool and (typ is not int or 0 <= item <= 255)
+                    for _, (typ, item) in payload.entries.values()
+                ):
+                    return _WITHHELD
             live = copy(True)
             current = {_name(key): (key, item) for key, item in value.items()}
             if len(current) != len(value):
@@ -197,7 +240,12 @@ class HandlerRecord:
                 name = _name(key)
                 entry = before.get(name)
                 present = current.get(name)
-                if entry is None or present is None or not all(map(_same, entry, present)):
+                if (
+                    entry is None
+                    or present is None
+                    or not _same(entry[0], present[0])
+                    or not _same_entry(entry[1], present[1])
+                ):
                     merged[key] = captured
                 elif name in target:
                     raw = present[1]
@@ -218,7 +266,8 @@ class HandlerRecord:
                         merged[key] = item
             if _is_bytes(merged):
                 return _WITHHELD
-            return _without_payload(merged) if _media_marker(live) or _media_marker(merged) else merged
+            media = any(_media_marker(node) for node in (markers, target, live, merged))
+            return _without_payload(merged) if media else merged
 
         try:
             resolved = capture.resolve(custom)
@@ -234,10 +283,17 @@ class HandlerRecord:
         )
 
 
-def _delivered_member(source: Any, target: Any, member: Any) -> Any:
-    if type(source) is list and type(target) is list and member < len(target):
+def _same_entry(before: tuple[type, Any], value: Any) -> bool:
+    kind, saved = before
+    if kind is dict or kind is list:
+        return type(value) is kind and id(value) == saved
+    return _same(saved, value)
+
+
+def _delivered_member(kind: type, target: Any, member: Any) -> Any:
+    if kind is list and type(target) is list and member < len(target):
         return target[member]
-    if type(source) is dict and type(target) is dict:
+    if kind is dict and type(target) is dict:
         return target.get(_name(member), _DROP)
     return _DROP
 
@@ -250,18 +306,24 @@ def _preserved(original: Any, captured: Any) -> bool:
             (name := _name(key)) in captured and _preserved(item, captured[name])
             for key, item in original.items()
         )
-    if type(original) is list and type(captured) is list and len(original) == len(captured):
+    if (
+        (type(original) is list or type(original) is tuple)
+        and type(captured) is list
+        and len(original) == len(captured)
+    ):
         return all(map(_preserved, original, captured))
     return False
 
 
 def _respects_stripping(original: Any, captured: Any, delivered: Any) -> bool:
-    if _preserved(original, captured) or _preserved(captured, delivered):
+    if _preserved(captured, delivered):
         return True
-    if type(original) is list and type(captured) is list and type(delivered) is list:
-        return len(original) == len(captured) == len(delivered) and all(
-            map(_respects_stripping, original, captured, delivered)
-        )
+    if (
+        (type(original) is list or type(original) is tuple)
+        and type(captured) is list
+        and type(delivered) is list
+    ):
+        return len(original) == len(captured) and all(map(_respects_stripping, original, captured, delivered))
     if type(original) is dict and type(captured) is dict and type(delivered) is dict:
         for key, item in original.items():
             name = _name(key)
@@ -270,7 +332,7 @@ def _respects_stripping(original: Any, captured: Any, delivered: Any) -> bool:
             ):
                 return False
         return not (_media_marker(captured) and any(key in _PAYLOAD_KEYS for key in delivered))
-    return False
+    return _preserved(original, captured)
 
 
 def _withheld(value: Any, budget: _Budget) -> bool:

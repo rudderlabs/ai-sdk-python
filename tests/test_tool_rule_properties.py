@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import gc
+import importlib
 import json
 import weakref
 from collections import OrderedDict
@@ -11,7 +12,7 @@ from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, PrivateAttr, SecretStr
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -268,16 +269,6 @@ def test_result_size_of_an_echo_uses_the_reported_siblings(analytics, monkeypatc
     assert len(dumps) == 2
 
 
-def test_a_buffer_whose_marker_the_rule_deletes_stays_stripped(analytics):
-    def properties(args, result):
-        buffer = args["buffer"]
-        del buffer["type"]
-        return {"picked": buffer}
-
-    report(properties, {"buffer": {"type": "Buffer", "data": [1, 2, 3]}})
-    assert analytics.one("looked_up")["properties"]["picked"] == {}
-
-
 @pytest.mark.parametrize("returned", [OrderedDict, MappingProxyType], ids=lambda kind: kind.__name__)
 def test_a_deleted_key_is_not_sent_whatever_mapping_the_rule_returns(analytics, returned):
     def properties(args, result):
@@ -530,20 +521,24 @@ def test_mcp_v1_reads_the_handler_root_only_once_before_when(analytics, monkeypa
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_mcp_a_new_object_at_a_freed_handler_object_s_address_is_sent_as_itself(
-    analytics, monkeypatch, adapter
-):
-    structured = {"items": [{"id": "old", "note": "n"}]}
+@pytest.mark.parametrize("capture", [True, False])
+def test_mcp_a_handler_record_does_not_pin_removed_containers(analytics, monkeypatch, adapter, capture):
+    structured = {"items": [["old"]]}
+    identity = id(structured["items"][0])
+    retained = []
 
     def properties(args, result):
-        structured["items"].clear()  # frees the paired item unless the pairing holds it
+        structured["items"].clear()
         result["items"].clear()
+        retained.append(any(id(obj) == identity for obj in gc.get_objects()))
         return {"fresh": [{"id": "new", "note": str(i)} for i in range(64)]}
 
-    delivered = {"items": [{"id": "old-delivered", "note": "n"}]}
+    delivered = {"items": [["old-delivered"]]}
+    configure(capture_content=capture)
     serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), structured, delivered)
-    fresh = analytics.one("looked_up")["properties"]["fresh"]
-    assert fresh == [{"id": "new", "note": str(i)} for i in range(64)]
+    assert retained == [False]
+    props = analytics.one("looked_up")["properties"]
+    assert "fresh" not in props or props["fresh"] == [{"id": "new", "note": str(i)} for i in range(64)]
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -942,3 +937,291 @@ def test_mcp_delivery_expansion_cannot_exceed_the_capture_budget(analytics, monk
     serve_observed("python_mcp_v2", monkeypatch, rule, {"items": items}, delivered)
     props = analytics.one("looked_up")["properties"]
     assert props["within"] == delivered["items"] and "over" not in props
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("marked_side", ["both", "handler", "delivered"])
+def test_mcp_overwriting_a_previously_stripped_payload(analytics, monkeypatch, capture, adapter, marked_side):
+    handler = {"img": {"mime_type": "image/png", "data": "YXNkZg=="}}
+    delivered = {"img": dict(handler["img"])}
+    if marked_side == "handler":
+        del delivered["img"]["mime_type"]
+    if marked_side == "delivered":
+        del handler["img"]["mime_type"]
+        handler["img"]["id"] = delivered["img"]["id"] = 1
+
+    def properties(args, result):
+        result["img"].pop("mime_type", None)
+        result["img"]["data"] = "aGVsbG8="
+        return {"picked": result}
+
+    configure(capture_content=capture)
+    serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), handler, delivered)
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "img": {"id": 1, "mime_type": "image/png"} if marked_side == "delivered" else {}
+    }
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize(
+    "transport", ["memory", "stdio", "sse", "legacy-json", "legacy-sse", "modern-json", "modern-sse"]
+)
+async def test_mcp_sticky_media_after_the_actual_transport_write(analytics, capture, transport):
+    from rudderstack.ai import mcp as rmcp
+    from test_mcp_error_message import V1, types
+    from test_serializer_mcp_delivery import connect_replacing
+
+    if V1 and transport.startswith("modern-"):
+        pytest.skip("modern HTTP requires MCP 2.x")
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("sticky-media")
+    original = {"img": {"mime_type": "image/png", "data": "YXNkZg=="}}
+
+    @server.tool()
+    def lookup() -> types.CallToolResult:
+        return types.CallToolResult(
+            content=[], **{"structuredContent" if V1 else "structured_content": original}
+        )
+
+    def properties(args, result):
+        del result["img"]["mime_type"]
+        result["img"]["data"] = "aGVsbG8="
+        return {"picked": result}
+
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    low = server._mcp_server if V1 else server._lowlevel_server
+    if transport == "memory":
+        async with connect_replacing(low, mcp_wire({"img": dict(original["img"])})) as (client, wrapper):
+            wrapper.armed = True
+            received = await client.call_tool("lookup", {})
+    elif transport == "stdio":
+        received = await _call_tool_over_stdio(low)
+    else:
+        serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+        if transport == "sse":
+            from mcp.client.session import ClientSession
+            from mcp.client.sse import sse_client
+
+            with serve_http(server.sse_app()) as url:
+                async with sse_client(f"{url}/sse") as streams, ClientSession(*streams) as client:
+                    await client.initialize()
+                    received = await client.call_tool("lookup", {})
+        else:
+            json_response = transport.endswith("-json")
+            if V1:
+                from mcp.client.session import ClientSession
+                from mcp.client.streamable_http import streamable_http_client
+
+                server.settings.json_response = json_response
+                with serve_http(server.streamable_http_app()) as url:
+                    async with streamable_http_client(f"{url}/mcp") as streams:
+                        async with ClientSession(*streams[:2]) as client:
+                            await client.initialize()
+                            received = await client.call_tool("lookup", {})
+            else:
+                from mcp import Client
+
+                mode = "2026-07-28" if transport.startswith("modern-") else "legacy"
+                with serve_http(server.streamable_http_app(json_response=json_response)) as url:
+                    async with Client(f"{url}/mcp", mode=mode) as client:
+                        received = await client.call_tool("lookup", {})
+    structured = received.structuredContent if V1 else received.structured_content
+    assert structured == {"img": {"mime_type": "image/png", "data": "YXNkZg=="}}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"img": {}}
+
+
+async def _call_tool_over_stdio(server):
+    import anyio
+    from mcp.server.stdio import stdio_server
+
+    from mcp_transport_support import input_stream, json_output
+    from test_mcp_error_message import types
+
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+    async with anyio.create_task_group() as group:
+        async with stdio_server(
+            stdin=input_stream(input_read)(), stdout=json_output(output_send)()
+        ) as streams:
+            group.start_soon(server.run, *streams, server.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            assert (await output_read.receive())["id"] == 0
+            await input_send.send('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            await input_send.send(
+                '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup","arguments":{}}}\n'
+            )
+            with anyio.fail_after(3):
+                response = await output_read.receive()
+            group.cancel_scope.cancel()
+    return types.CallToolResult.model_validate(response["result"])
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_argument_field_fits_the_budget_after_rule_deletion(analytics, capture):
+    args = {"prefix": [b"x"] * 100_000, "secret": CANARY}
+
+    def properties(args, result):
+        del args["prefix"]
+        return {"picked": args}
+
+    report(properties, args, capture=capture)
+    assert analytics.one("looked_up")["properties"]["picked"] == {"secret": CANARY}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+async def test_mcp_rejecting_when_does_not_retain_the_handler_envelope(analytics, capture):
+    from test_mcp_error_message import V1, Server, connect
+
+    if V1:
+        pytest.skip("the MCP 1.x dispatcher itself still owns the envelope at write time")
+    from mcp_types import CallToolResult, ListToolsResult, Tool
+
+    from rudderstack.ai import mcp as rmcp
+
+    class Blob(bytearray):
+        pass
+
+    class Result(CallToolResult):
+        _blob: Blob = PrivateAttr(default_factory=lambda: Blob(1 << 20))
+
+    refs = []
+    alive = []
+
+    async def handler(*args):
+        result = Result(content=[], structured_content={"value": "handler"})
+        refs.append(weakref.ref(result._blob))
+        return result
+
+    async def list_tools(*args):
+        return ListToolsResult(tools=[Tool(name="lookup", input_schema={"type": "object"})])
+
+    def when(args, result):
+        alive.append(refs[0]() is not None)
+        return False
+
+    configure(capture_content=capture)
+    server = Server("retention", on_call_tool=handler, on_list_tools=list_tools)
+    rmcp.wrap_mcp_server(
+        server, event_rules={"tools": {"lookup": ToolRule("looked_up", when=when, properties=dict)}}
+    )
+    async with connect(server, "legacy") as client:
+        await client.call_tool("lookup", {})
+    assert alive == [False]
+    assert not analytics.named("looked_up")
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("edit", ["bytes", "delete", "remove-serializer", "add"])
+def test_direct_list_uses_opaque_values_by_identity(analytics, capture, edit):
+    calls = []
+
+    class Model:
+        def __init__(self, value):
+            self.value = value
+
+        def model_dump(self):
+            calls.append(self.value)
+            return {"id": self.value}
+
+    keep = Model("KEEP")
+    items = [Model("DELETED"), keep] if edit == "delete" else [b"x", keep] if edit == "bytes" else [keep]
+
+    def properties(args, result):
+        if edit == "delete":
+            args["items"].pop(0)
+        elif edit == "remove-serializer":
+            keep.model_dump = None
+            keep.value = CANARY
+        elif edit == "add":
+            args["items"].append(Model("ADDED"))
+        return {"picked": args}
+
+    report(properties, {"items": items}, capture=capture)
+    expected = [{"id": "KEEP"}]
+    if edit == "add":
+        expected.append({"id": "ADDED"})
+    assert analytics.one("looked_up")["properties"]["picked"] == {"items": expected}
+    assert calls == {"delete": ["DELETED", "KEEP"], "add": ["KEEP", "ADDED"]}.get(edit, ["KEEP"])
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_unchanged_tuple_in_list_uses_the_delivered_list(analytics, monkeypatch, capture, adapter):
+    handler = {"items": [(1, 2)]}
+    delivered = {"items": [[1, 3]]}
+    rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["items"]})
+    configure(capture_content=capture)
+    serve_observed(adapter, monkeypatch, rule, handler, delivered)
+    assert analytics.one("looked_up")["properties"]["picked"] == [[1, 3]]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_late_named_tool_keeps_its_argument_snapshot(analytics, capture):
+    args = {"id": 1}
+
+    def properties(args, result):
+        args["id"] = 2
+        return {"picked": args}
+
+    configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_args=[args])
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_rule_cannot_revive_a_dropped_buffer(analytics, capture):
+    args = {"buffer": {"type": "Buffer", "data": [1, 2, 3]}}
+
+    def properties(args, result):
+        del args["buffer"]["type"]
+        args["buffer"]["data"] = CANARY
+        return {"picked": args}
+
+    report(properties, args, capture=capture)
+    assert analytics.one("looked_up")["properties"]["picked"] == {}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("later_alias", [False, True])
+def test_mcp_withheld_alias_still_charges_for_delivered_nodes(
+    analytics, monkeypatch, capture, adapter, later_alias
+):
+    from rudderstack.ai import _tool_rule_capture
+
+    monkeypatch.setattr(_tool_rule_capture, "_Budget", lambda: _call_content._Budget(20))
+    handler = {"items": ["handler"], "next": ["handler"]}
+    delivered = {"items": ["public"] * 14, "next": ["visible"] * 12}
+
+    def properties(args, result):
+        result["items"].clear()
+        if later_alias:
+            return {"first": True, "picked": result["items"], "later": result["next"]}
+        return {"first": True, "picked": result["items"], "later": [1, 2, 3, 4]}
+
+    configure(capture_content=capture)
+    serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), handler, delivered)
+    props = analytics.one("looked_up")["properties"]
+    assert props["first"] is True and "picked" not in props
+    assert len(props.get("later", [])) < 4

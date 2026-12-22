@@ -3105,8 +3105,7 @@ class _Middleware:
                     delivered_value = shared.resolve(delivered())
                     if result is not None:
                         shared.memo[id(result)] = (result, delivered_value)
-                        shared.protected[id(result)] = byte_free(delivered_value)
-                    detached = record.capture(shared, custom, shared.protected.get(id(result)))
+                    detached = record.capture(shared, custom, byte_free(delivered_value))
             else:
                 detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}

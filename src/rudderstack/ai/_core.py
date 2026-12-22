@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
-from ._call_content import CallContent, capture_call_content, trim_input_messages
+from ._call_content import CallContent, _ArgumentSerializers, capture_call_content, trim_input_messages
 from ._callbacks import callback_sequence, caller, in_error_handler, sdk_callback, sdk_pricing
 from ._capture import (
     NO_CAPTURE,
@@ -1810,7 +1810,8 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
-    stripped_arg_ids: set[int] | None = None
+    stripped_arg_ids: dict[int, bool] | None = None
+    argument_serializers: _ArgumentSerializers | None = None
     projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
@@ -4507,21 +4508,28 @@ class Interaction:
         names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
         capture = _Pass()  # one report: each call's arguments are their own captured value
         captured_args = []
-        stripped_args: dict[int, set[int]] = {}
+        stripped_args: dict[int, dict[int, bool]] = {}
+        argument_serializers: dict[int, _ArgumentSerializers] = {}
         if rules := _config.tool_rules:
             for index, arg in enumerate(capture_args):
                 name = names[index] if index < len(names) else None
                 rule = rules.get(str.__str__(name)) if name is not None else None
                 stripped = None
+                serializers = None
                 if rule is not None and rule.properties is not None:
-                    stripped = stripped_args[index] = set()
+                    stripped = stripped_args[index] = {}
+                    serializers = argument_serializers[index] = {}
                     if capture.origins is None:
                         capture.origins = {
                             id(output): (None, identity)
                             for identity, (source, output) in capture.memo.items()
                             if type(source) is dict
                         }
-                captured_args.append(capture_value({"value": arg}, capture=capture, stripped=stripped))
+                captured_args.append(
+                    capture_value(
+                        {"value": arg}, capture=capture, stripped=stripped, argument_serializers=serializers
+                    )
+                )
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
@@ -4590,6 +4598,7 @@ class Interaction:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
                         seen.stripped_arg_ids = stripped_args.get(i)
+                        seen.argument_serializers = argument_serializers.get(i)
                         seen.projected_args = i < len(capture_args) and capture_args[i] is not arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
@@ -4612,6 +4621,7 @@ class Interaction:
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
                     stripped_arg_ids=stripped_args.get(i),
+                    argument_serializers=argument_serializers.get(i),
                     projected_args=i < len(capture_args) and capture_args[i] is not arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
@@ -4695,6 +4705,7 @@ class Interaction:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
             group.stripped_arg_ids = None
+            group.argument_serializers = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4843,6 +4854,7 @@ class Interaction:
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
         stripped, call.stripped_arg_ids = call.stripped_arg_ids, None
+        serializers, call.argument_serializers = call.argument_serializers, None
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
@@ -4878,6 +4890,7 @@ class Interaction:
             arguments=call.args,
             captured_arguments=call.captured_args,
             stripped=stripped,
+            argument_serializers=serializers,
             # An unnamed report had no rule with which to track stripped identities.
             keep_argument_seed=call.projected_args or (stripped is None and call.captured_args is not None),
             **capture_options,

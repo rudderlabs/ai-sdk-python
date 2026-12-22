@@ -16,6 +16,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
+from ._tool_rule_capture import handler_structured
 from .mcp import _WANTED, _observe_elicitation_write, _response, _ResponseCapture, delivering
 
 logger = logging.getLogger("rudderstack.ai")
@@ -55,7 +56,7 @@ def _install_handler_result() -> None:
     def observed_serialize(self: Any, method: str, version: str, result: Any) -> Any:
         capture = _response.get()
         if capture is not None and not capture.closed and capture.handler is _WANTED:
-            capture.handler = result
+            capture.handler = handler_structured(result)
         return serialize(self, method, version, result)
 
     setattr(observed_serialize, _PATCHED, True)
