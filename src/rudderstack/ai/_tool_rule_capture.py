@@ -5,6 +5,7 @@ from __future__ import annotations
 import types
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from ._call_content import (
@@ -23,6 +24,7 @@ from ._call_content import (
 )
 
 _WITHHELD = object()
+_Entry = tuple[type, Any]
 
 
 def handler_structured(handler: Any) -> Any:
@@ -71,19 +73,19 @@ def _slot(kind: type, key: Any) -> str | int:
     return key if kind is list or type(key) is str else id(key)
 
 
-def _entry(value: Any) -> tuple[type, Any]:
+def _entry(value: Any) -> _Entry:
     kind = type(value)
-    return kind, id(value) if kind is dict or kind is list else value
+    return kind, value if _scalar(kind) else id(value)
 
 
 @dataclass
 class _Container:
     kind: type
     path: tuple[str | int, ...]
-    member: Any
+    member: str | int | None
     parent: _Container | None
     under_list: bool
-    entries: dict[str | int, tuple[Any, tuple[type, Any]]]
+    entries: dict[str | int, tuple[str | int | None, _Entry, _Entry]]
     ambiguous: bool = False
 
     def unplaced(self) -> bool:
@@ -98,7 +100,7 @@ class _Container:
 class HandlerRecord:
     def __init__(self, structured: Any, result: Any) -> None:
         self.containers: dict[int, _Container] = {}
-        self.delivered: Any = None
+        self.delivered: Callable[[], Any]
         budget = _Budget()
         self.fits = structured is not _DROP and all(
             self._visit(root, (), None, None, budget) for root in (structured, result)
@@ -110,7 +112,7 @@ class HandlerRecord:
         self,
         value: Any,
         path: tuple[str | int, ...],
-        member: Any,
+        member: str | int | None,
         parent: _Container | None,
         budget: _Budget,
     ) -> bool:
@@ -129,15 +131,16 @@ class HandlerRecord:
             if not budget.take():
                 return False
             segment = _slot(kind, key)
-            record.entries[segment] = (key, _entry(item))
-            if not self._visit(item, (*path, segment), key, record, budget):
+            name = key if kind is list else _name(key)
+            record.entries[segment] = (name, _entry(key), _entry(item))
+            if not self._visit(item, (*path, segment), name, record, budget):
                 return False
         return True
 
     def at(self, record: _Container) -> Any:
         parent = record.parent
         return (
-            self.delivered
+            self.delivered()
             if parent is None
             else _delivered_member(parent.kind, self.at(parent), record.member)
         )
@@ -149,8 +152,8 @@ class HandlerRecord:
         if record is None:
             return _NO_REPLACEMENT
         entry = record.entries.get(_slot(record.kind, key))
-        if entry is not None and _same(entry[0], key) and entry[1][1] is value:
-            return _delivered_member(record.kind, self.at(record), key)
+        if entry is not None and _same_entry(entry[1], key) and _same_entry(entry[2], value):
+            return _delivered_member(record.kind, self.at(record), entry[0])
         return _NO_REPLACEMENT
 
     def unchanged(self, value: Any) -> bool:
@@ -166,15 +169,19 @@ class HandlerRecord:
             entry = record.entries.get(_slot(record.kind, key))
             if (
                 entry is None
-                or not _same(entry[0], key)
-                or not _same_entry(entry[1], item)
+                or not _same_entry(entry[1], key)
+                or not _same_entry(entry[2], item)
                 or not self.unchanged(item)
             ):
                 return False
         return True
 
     def capture(self, capture: _Pass, custom: Any, delivered: Any) -> Any:
-        self.delivered = delivered
+        @cache
+        def detached() -> Any:
+            return byte_free(delivered)
+
+        self.delivered = detached
         capture.live, capture.origins = {}, {}
         capture.replacement = self.replacement
         losses: set[int] = set()
@@ -212,7 +219,7 @@ class HandlerRecord:
                 return target if _respects_stripping(value, live, target) else _WITHHELD
             if type(value) is not dict or type(target) is not dict:
                 return _WITHHELD
-            before = {_name(key): (key, item) for key, item in record.entries.values()}
+            before = {name: (key, item) for name, key, item in record.entries.values()}
             if len(before) != len(record.entries) or not before.keys() & target.keys():
                 return _WITHHELD
             markers = {
@@ -228,7 +235,7 @@ class HandlerRecord:
                 payload = self.containers[entry[1][1]]
                 if all(
                     issubclass(typ, int) and typ is not bool and (typ is not int or 0 <= item <= 255)
-                    for _, (typ, item) in payload.entries.values()
+                    for _, _, (typ, item) in payload.entries.values()
                 ):
                     return _WITHHELD
             live = copy(True)
@@ -243,7 +250,7 @@ class HandlerRecord:
                 if (
                     entry is None
                     or present is None
-                    or not _same(entry[0], present[0])
+                    or not _same_entry(entry[0], present[0])
                     or not _same_entry(entry[1], present[1])
                 ):
                     merged[key] = captured
@@ -283,18 +290,16 @@ class HandlerRecord:
         )
 
 
-def _same_entry(before: tuple[type, Any], value: Any) -> bool:
+def _same_entry(before: _Entry, value: Any) -> bool:
     kind, saved = before
-    if kind is dict or kind is list:
-        return type(value) is kind and id(value) == saved
-    return _same(saved, value)
+    return _same(saved, value) if _scalar(kind) else type(value) is kind and id(value) == saved
 
 
-def _delivered_member(kind: type, target: Any, member: Any) -> Any:
-    if kind is list and type(target) is list and member < len(target):
+def _delivered_member(kind: type, target: Any, member: str | int | None) -> Any:
+    if kind is list and type(target) is list and type(member) is int and member < len(target):
         return target[member]
     if kind is dict and type(target) is dict:
-        return target.get(_name(member), _DROP)
+        return target.get(member, _DROP)
     return _DROP
 
 

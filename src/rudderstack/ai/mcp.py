@@ -2757,6 +2757,12 @@ class _Middleware:
         if capture is None:
             safe_call(self._tool_done, req, call, result, completed=completed)
         else:
+
+            def take_handler() -> Any:
+                nonlocal handler
+                value, handler = handler, None
+                return value
+
             ctx = contextvars.copy_context()
             with capture.lock:
                 closed = capture.closed
@@ -2775,7 +2781,7 @@ class _Middleware:
                             capture_result=successful,
                             completed=completed,
                             delivered=capture.delivered,
-                            handler=handler,
+                            take_handler=take_handler,
                         )
                     )
             if closed:
@@ -2873,7 +2879,7 @@ class _Middleware:
         capture_result: bool = True,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
-        handler: Any = None,
+        take_handler: Callable[[], Any] | None = None,
     ) -> None:
         from ._core import current_interaction
 
@@ -2886,7 +2892,7 @@ class _Middleware:
                 capture_result=capture_result,
                 completed=completed,
                 delivered=delivered,
-                handler=handler,
+                take_handler=take_handler,
             )
 
     def _capture_tool_done(
@@ -2898,7 +2904,7 @@ class _Middleware:
         capture_result: bool,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
-        handler: Any = None,
+        take_handler: Callable[[], Any] | None = None,
     ) -> None:
         from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
 
@@ -2951,7 +2957,7 @@ class _Middleware:
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
             if shown is not None
             else _SAME,
-            handler=handler,
+            take_handler=take_handler,
             timestamp=stamp,
         )
 
@@ -3065,7 +3071,7 @@ class _Middleware:
         capture: Any = None,
         capture_result: bool = True,
         delivered: Any = None,
-        handler: Any = None,
+        take_handler: Callable[[], Any] | None = None,
         timestamp: datetime | None = None,
     ) -> None:
         rule = self._rule(call.name)
@@ -3074,7 +3080,7 @@ class _Middleware:
         from ._tool_rule_capture import HandlerRecord
 
         record = (
-            HandlerRecord(handler, result)
+            HandlerRecord(take_handler() if take_handler is not None else None, result)
             if capture_result
             and delivered is not _SAME
             and delivered is not None
@@ -3105,7 +3111,7 @@ class _Middleware:
                     delivered_value = shared.resolve(delivered())
                     if result is not None:
                         shared.memo[id(result)] = (result, delivered_value)
-                    detached = record.capture(shared, custom, byte_free(delivered_value))
+                    detached = record.capture(shared, custom, delivered_value)
             else:
                 detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}

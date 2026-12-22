@@ -10,6 +10,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import BaseModel, PrivateAttr, SecretStr
@@ -353,7 +354,7 @@ def test_a_serializer_s_byte_buffer_is_released_before_when(analytics):
         return True
 
     report(lambda args, result: {"input": args}, {"blob": Blob()}, "ok", when=when)
-    assert len(made) == 1 and alive == [False]
+    assert alive == [False]
     assert len(analytics.named("looked_up")) == 1
 
 
@@ -1154,11 +1155,186 @@ def test_direct_list_uses_opaque_values_by_identity(analytics, capture, edit):
         return {"picked": args}
 
     report(properties, {"items": items}, capture=capture)
-    expected = [{"id": "KEEP"}]
-    if edit == "add":
-        expected.append({"id": "ADDED"})
+    expected, expected_calls = {
+        "bytes": ([{"id": "KEEP"}], ["KEEP", "KEEP"]),
+        "delete": ([{"id": "KEEP"}], ["DELETED", "KEEP", "KEEP"]),
+        "remove-serializer": ([{"value": CANARY, "model_dump": None}], ["KEEP"]),
+        "add": ([{"id": "KEEP"}, {"id": "ADDED"}], ["KEEP", "KEEP", "ADDED"]),
+    }[edit]
     assert analytics.one("looked_up")["properties"]["picked"] == {"items": expected}
-    assert calls == {"delete": ["DELETED", "KEEP"], "add": ["KEEP", "ADDED"]}.get(edit, ["KEEP"])
+    assert calls == expected_calls
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_rule_masks_a_reported_model_field(analytics, capture):
+    class Model(BaseModel):
+        label: Any
+
+    def properties(args, result):
+        args["child"].label = SecretStr(CANARY)
+        return {"picked": args["child"]}
+
+    report(properties, {"child": Model(label=CANARY)}, capture=capture)
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "**********"}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize(
+    "parts",
+    [
+        60_000,
+        pytest.param(
+            100_000,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="Main seeds the argument root; the live walk cannot reuse it",
+            ),
+        ),
+    ],
+)
+def test_rule_keeps_main_serializer_budget_and_call_count(analytics, capture, parts):
+    calls = []
+
+    class Model:
+        def model_dump(self):
+            calls.append(True)
+            return {"parts": [b"x"] * parts}
+
+    def properties(args, result):
+        if parts == 60_000:
+            return {"picked": args["child"], "other": [b"x"] * 50_000, "tail": CANARY}
+        return {"picked": args, "tail": CANARY}
+
+    report(properties, {"child": Model()}, capture=capture)
+    props = analytics.one("looked_up")["properties"]
+    actual = {key: props[key] for key in ("picked", "other", "tail") if key in props}
+    if parts == 60_000:
+        assert actual == {"picked": {"parts": []}, "other": []}
+    else:
+        assert (calls, actual) == ([True], {"picked": {"child": {"parts": []}}, "tail": CANARY})
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("kind", ["model", "wrapper", "scalar-wrapper"])
+def test_rule_captures_slotted_argument_values(analytics, capture, kind):
+    from pydantic.v1 import BaseModel as V1Model
+
+    class Model(V1Model):
+        __slots__ = ()
+        label: str = "PUBLIC"
+
+    @dataclass(slots=True)
+    class Wrapper:
+        model: Model
+
+    @dataclass(slots=True)
+    class ScalarWrapper:
+        label: str = "PUBLIC"
+
+    child = {"model": Model(), "wrapper": Wrapper(Model()), "scalar-wrapper": ScalarWrapper()}[kind]
+    report(lambda args, result: {"picked": args["child"]}, {"child": child}, capture=capture)
+    expected = {"label": "PUBLIC"}
+    assert analytics.one("looked_up")["properties"]["picked"] == (
+        {"model": expected} if kind == "wrapper" else expected
+    )
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("transport", ["memory", "stdio", "http"])
+async def test_rejecting_mcp_gate_does_not_pin_an_opaque_structured_child(analytics, capture, transport):
+    from rudderstack.ai import mcp as rmcp
+    from test_mcp_error_message import V1, connect, types
+
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("retention")
+
+    class Item(BaseModel):
+        value: str
+
+    raw = {"nested": {"item": Item(value="PUBLIC")}}
+    ref = weakref.ref(raw["nested"]["item"])
+    alive = []
+    called = []
+
+    @server.tool()
+    def lookup() -> types.CallToolResult:
+        return types.CallToolResult(content=[], **{"structuredContent" if V1 else "structured_content": raw})
+
+    def when(args, result):
+        raw.clear()
+        result.clear()
+        gc.collect()
+        alive.append(ref() is not None)
+        return False
+
+    def properties(args, result):
+        called.append(True)
+        return {}
+
+    rmcp.wrap_mcp_server(
+        server,
+        capture_content=capture,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties, when)}},
+    )
+    low = server._mcp_server if V1 else server._lowlevel_server
+    if transport == "memory":
+        async with connect(low, "legacy") as client:
+            await client.call_tool("lookup", {})
+    elif transport == "stdio":
+        await _call_tool_over_stdio(low)
+    elif V1:
+        from mcp.client.session import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        from test_mcp_v1 import serve_http
+
+        server.settings.json_response = True
+        with serve_http(server.streamable_http_app()) as url:
+            async with streamable_http_client(f"{url}/mcp") as streams, ClientSession(*streams[:2]) as client:
+                await client.initialize()
+                await client.call_tool("lookup", {})
+    else:
+        from mcp import Client
+
+        from mcp_support import serve_http
+
+        with serve_http(server.streamable_http_app(json_response=True)) as url:
+            async with Client(f"{url}/mcp", mode="legacy") as client:
+                await client.call_tool("lookup", {})
+    assert not called and not analytics.named("looked_up")
+    assert alive == [V1 and transport == "memory"]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+async def test_mcp_fresh_property_does_not_walk_the_delivered_row(analytics, monkeypatch, capture):
+    from rudderstack.ai import mcp as rmcp
+    from test_serializer_mcp_delivery import connect_replacing, structured_server
+
+    delivered = {"row": {"id": 1, "pad": [0] * 10}}
+    walked = []
+    returned = []
+    byte_free = _call_content.byte_free
+
+    def watch(value, *args, **kwargs):
+        if returned and type(value) is dict and value == delivered:
+            walked.append(value)
+        return byte_free(value, *args, **kwargs)
+
+    def properties(args, result):
+        returned.append(True)
+        return {"fresh": 1}
+
+    monkeypatch.setattr(_call_content, "byte_free", watch)
+    server = structured_server({"row": {"id": 1, "pad": [], "data": "before"}})
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    async with connect_replacing(server, mcp_wire(delivered)) as (client, wrapper):
+        wrapper.armed = True
+        await client.call_tool("lookup", {})
+    assert analytics.one("looked_up")["properties"]["fresh"] == 1
+    assert not walked
 
 
 @pytest.mark.parametrize("capture", [True, False])

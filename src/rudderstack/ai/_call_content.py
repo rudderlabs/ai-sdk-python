@@ -13,7 +13,6 @@ import json
 import logging
 import re
 import types
-import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
@@ -53,7 +52,6 @@ def _bytes(value: Any) -> int:
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
 _NO_REPLACEMENT: Any = object()
-_ArgumentSerializers = dict[int, tuple[weakref.ReferenceType[Any] | None, Any]]
 MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
@@ -85,9 +83,6 @@ class _Budget:
         self.sticky: dict[int, bool] | None = None
         self.charge: Callable[[int], int] | None = None
         self.unpaid: set[int] = set()
-        self.serializers: _ArgumentSerializers | None = None
-        self.serializer_outputs: dict[int, list[int]] = {}
-        self.serializer_copies: dict[int, tuple[Any, list[int]]] = {}
 
     def remember(self, source: Any, copy: Any) -> None:
         if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
@@ -96,8 +91,6 @@ class _Budget:
                 origin[1],
                 origin[0][1] if origin[0] is not None else None,
             )
-        if identities := self.serializer_outputs.get(id(source)):
-            self.serializer_copies.setdefault(id(copy), (copy, []))[1].extend(identities)
 
     def stripped_map(self, source: Any, *, drop: bool = False) -> None:
         if (
@@ -215,7 +208,6 @@ class _Pass:
         self.replacement: Callable[[int, Any, Any], Any] | None = None
         self.losses: set[int] | None = None
         self.kept_seeds: set[int] = set()
-        self.argument_serializers: _ArgumentSerializers = {}
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -265,10 +257,6 @@ class _Pass:
         memo = self.live if live and self.live is not None else self.memo
         if key in memo:
             return memo[key][1]
-        if self.live is not None and (entry := self.argument_serializers.get(key)) is not None:
-            ref, output = entry
-            if ref is None or ref() is value:
-                return output
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
@@ -427,7 +415,6 @@ def capture_value(
     capture: _Pass | None = None,
     budget: _Budget | None = None,
     stripped: dict[int, bool] | None = None,
-    argument_serializers: _ArgumentSerializers | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     capture = capture or _Pass()
@@ -443,19 +430,6 @@ def capture_value(
     if stripped is not None:
         budget = budget or _Budget()
         budget.origins, budget.stripped = capture.origins, stripped
-    if argument_serializers is not None and capture.serialized:
-        budget = budget or _Budget()
-        budget.serializers = argument_serializers
-        for identity, (source, output) in capture.memo.items():
-            if identity not in capture.serialized or type(source) is dict or type(source) is list:
-                continue
-            try:
-                ref = weakref.ref(source)
-            except TypeError:
-                ref = None
-            argument_serializers[identity] = (ref, _DROP)
-            if ref is not None:
-                budget.serializer_outputs.setdefault(id(output), []).append(identity)
     return byte_free(resolved, budget)
 
 
@@ -492,7 +466,6 @@ def capture_properties(
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
     stripped: dict[int, bool] | None = None,
-    argument_serializers: _ArgumentSerializers | None = None,
     keep_argument_seed: bool = False,
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
@@ -521,8 +494,6 @@ def capture_properties(
             k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
             for k, v in properties.items()
         }
-    if argument_serializers:
-        capture.argument_serializers = argument_serializers
     capture.live = {}
     if stripped:
         capture.origins = {}
@@ -979,16 +950,6 @@ def byte_free(
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any, merging: bool = True) -> Any:
-        result = stripped(v, merging)
-        if budget is not None and budget.serializers is not None:
-            outputs = budget.serializer_outputs.get(id(v), [])
-            copies = budget.serializer_copies.get(id(v))
-            for identity in (*outputs, *(copies[1] if copies else ())):
-                if budget.serializers[identity][1] is _DROP:
-                    budget.serializers[identity] = (budget.serializers[identity][0], result)
-        return result
-
-    def stripped(v: Any, merging: bool) -> Any:
         if isinstance(v, str):
             uri = _DATA_URI.match(v)
             return f"data:{uri[1] or ''}" if uri else v
