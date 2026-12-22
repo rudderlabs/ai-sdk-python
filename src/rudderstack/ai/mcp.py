@@ -65,6 +65,7 @@ from ._core import (
 from ._errors import defer_reports, guard, guarded, report, report_sdk
 from ._pricing import round_half_up
 from ._redact import has_sensitive, mask_builtin
+from ._tool_rule_capture import HandlerRecord
 
 __all__ = [
     "ClientInfo",
@@ -2025,7 +2026,7 @@ def _rule_result(result: Mapping[str, Any]) -> Any:
 
 
 _SAME: Any = object()  # the delivered result is the handler's: nothing to swap
-_WANTED: Any = object()  # keep the handler root only for the observed properties pass
+_WANTED: Any = object()  # only observed properties rules need the raw handler's identities
 
 
 def _method(request: Any) -> Any:
@@ -2757,12 +2758,6 @@ class _Middleware:
         if capture is None:
             safe_call(self._tool_done, req, call, result, completed=completed)
         else:
-
-            def take_handler() -> Any:
-                nonlocal handler
-                value, handler = handler, None
-                return value
-
             ctx = contextvars.copy_context()
             with capture.lock:
                 closed = capture.closed
@@ -2781,7 +2776,7 @@ class _Middleware:
                             capture_result=successful,
                             completed=completed,
                             delivered=capture.delivered,
-                            take_handler=take_handler,
+                            record=handler if handler is not _WANTED else None,
                         )
                     )
             if closed:
@@ -2879,7 +2874,7 @@ class _Middleware:
         capture_result: bool = True,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
-        take_handler: Callable[[], Any] | None = None,
+        record: HandlerRecord | None = None,
     ) -> None:
         from ._core import current_interaction
 
@@ -2892,7 +2887,7 @@ class _Middleware:
                 capture_result=capture_result,
                 completed=completed,
                 delivered=delivered,
-                take_handler=take_handler,
+                record=record,
             )
 
     def _capture_tool_done(
@@ -2904,7 +2899,7 @@ class _Middleware:
         capture_result: bool,
         completed: float | None = None,
         delivered: Mapping[str, Any] | None = None,
-        take_handler: Callable[[], Any] | None = None,
+        record: HandlerRecord | None = None,
     ) -> None:
         from ._call_content import TooLarge, _Budget, _Pass, _uncut, byte_free, whole_budget
 
@@ -2957,7 +2952,7 @@ class _Middleware:
             delivered=(lambda: _rule_result(_mapping(byte_free(whole, whole_budget())) if cut else detached))
             if shown is not None
             else _SAME,
-            take_handler=take_handler,
+            record=record,
             timestamp=stamp,
         )
 
@@ -3071,22 +3066,24 @@ class _Middleware:
         capture: Any = None,
         capture_result: bool = True,
         delivered: Any = None,
-        take_handler: Callable[[], Any] | None = None,
+        record: HandlerRecord | None = None,
         timestamp: datetime | None = None,
     ) -> None:
         rule = self._rule(call.name)
         if rule is None or call.schema is None:  # only a registered tool fires a declared event
             return
-        from ._tool_rule_capture import HandlerRecord
-
-        record = (
-            HandlerRecord(take_handler() if take_handler is not None else None, result)
-            if capture_result
+        if (
+            capture_result
             and delivered is not _SAME
             and delivered is not None
             and rule.properties is not None
-            else None
-        )
+        ):
+            if record is None:
+                record = HandlerRecord(result)
+            else:
+                record.add_root(result)
+        else:
+            record = None
         custom: Mapping[str, Any] = {}
         if record is not None:
             record.containers.pop(id(custom), None)
@@ -3109,11 +3106,6 @@ class _Middleware:
         if capture_result and rule.properties is not None:
             shared = capture or _Pass()
             if record is None or record.fits:
-                shared.dumped.clear()
-                for key in shared.serialized:
-                    cached = shared.memo.get(key)
-                    if cached is not None and type(cached[0]) is not dict and type(cached[0]) is not list:
-                        del shared.memo[key]
                 if delivered is not _SAME and delivered is not None:
                     delivered = functools.cache(delivered)
                     shared.alias = (result, delivered)

@@ -81,6 +81,10 @@ class _Budget:
         self.stripped: dict[int, bool] | None = None
         self.sticky: dict[int, bool] | None = None
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
+        self.charge_buffers = False
+        self.opaque_sources: dict[int, list[int]] | None = None
+        self.opaque_copies: dict[int, tuple[Any, list[int]]] = {}
+        self.opaque_seeds: dict[int, Any] | None = None
 
     def remember(self, source: Any, copy: Any, depth: int, before: int) -> None:
         if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
@@ -200,6 +204,8 @@ class _Pass:
         self.stripped: dict[int, bool] | None = None
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
+        self.opaque_outputs: dict[int, list[int]] | None = None
+        self.argument_seed: tuple[Any, dict[int, Any]] | None = None
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -235,8 +241,18 @@ class _Pass:
         memo = self.live if live and self.live is not None else self.memo
         if key in memo:
             return memo[key][1]
+        if self.argument_seed is not None and id(self.argument_seed[0]) in self.path:
+            seeds = self.argument_seed[1]
+            if key in seeds:
+                return seeds[key]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
-            return self.alias[1]()
+            alias, self.alias = self.alias, None
+            try:
+                resolved = self.resolve(alias[1]())
+            finally:
+                self.alias = alias
+            self.memo[key] = (value, resolved)
+            return resolved
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
@@ -336,6 +352,13 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
+            if (
+                self.opaque_outputs is not None
+                and key in self.serialized
+                and not plain_map
+                and type(value) is not list
+            ):
+                self.opaque_outputs.setdefault(id(resolved), []).append(key)
             if self.origins is not None and (plain_map or (self.alias is not None and type(value) is list)):
                 self.origins[id(resolved)] = ((resolved, value) if self.live is not None else None, key)
             if key not in self.cut:
@@ -387,6 +410,7 @@ def capture_value(
     capture: _Pass | None = None,
     budget: _Budget | None = None,
     stripped: dict[int, bool] | None = None,
+    opaque_seeds: dict[int, Any] | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     capture = capture or _Pass()
@@ -402,6 +426,10 @@ def capture_value(
     if stripped is not None:
         budget = budget or _Budget()
         budget.origins, budget.stripped = capture.origins, stripped
+    if opaque_seeds is not None and capture.opaque_outputs:
+        budget = budget or _Budget()
+        budget.opaque_sources, budget.opaque_seeds = capture.opaque_outputs, opaque_seeds
+        opaque_seeds.update((key, _DROP) for keys in capture.opaque_outputs.values() for key in keys)
     return byte_free(resolved, budget)
 
 
@@ -439,6 +467,7 @@ def capture_properties(
     stored_result: Any = _DROP,
     stripped: dict[int, bool] | None = None,
     keep_argument_seed: bool = False,
+    opaque_arguments: dict[int, Any] | None = None,
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
@@ -473,6 +502,8 @@ def capture_properties(
             for k, v in properties.items()
         }
     capture.live = {}
+    if opaque_arguments and arguments is not result:
+        capture.argument_seed = (arguments, opaque_arguments)
     if stripped:
         capture.origins = {}
     try:
@@ -617,6 +648,17 @@ def _object_state(value: Any) -> Any:
 
 
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    plain = _plain_value(value, budget, path, depth)
+    if (
+        budget.opaque_sources is not None
+        and plain is not _DROP
+        and (identities := budget.opaque_sources.get(id(value)))
+    ):
+        budget.opaque_copies.setdefault(id(plain), (plain, []))[1].extend(identities)
+    return plain
+
+
+def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
         return None
@@ -633,7 +675,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
     inner = path | {id(value)}
     before = budget.left
     if isinstance(value, Mapping):
-        if budget.is_bytes(value) or budget.drops(value):
+        if (not budget.charge_buffers and budget.is_bytes(value)) or budget.drops(value):
             budget.stripped_map(value, drop=True)
             budget.remember(value, None, depth, before)
             return _DROP
@@ -650,6 +692,8 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
             plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
+        if budget.charge_buffers and _is_bytes(out):
+            return _DROP
         budget.remember(value, out, depth, before)
         return out
     if isinstance(value, Sequence | set | frozenset):
@@ -657,7 +701,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         for item in value:
             if not budget.take():
                 break
-            if budget.is_bytes(item) or budget.drops(item):
+            if (not budget.charge_buffers and budget.is_bytes(item)) or budget.drops(item):
                 budget.stripped_map(item, drop=True)
                 budget.remember(item, None, depth + 1, budget.left)
                 continue
@@ -666,7 +710,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
             plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
                 out_list.append(plain)
-            elif depth + 1 < MAX_DEPTH:
+            elif depth + 1 < MAX_DEPTH and (not budget.charge_buffers or not budget.is_bytes(item)):
                 out_list.append(None)
         budget.remember(value, out_list, depth, before)
         return out_list
@@ -924,6 +968,16 @@ def byte_free(
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any, merging: bool = True) -> Any:
+        output = strip(v, merging)
+        if (
+            budget is not None
+            and budget.opaque_seeds is not None
+            and (opaque := budget.opaque_copies.get(id(v)))
+        ):
+            budget.opaque_seeds.update((key, output) for key in opaque[1])
+        return output
+
+    def strip(v: Any, merging: bool) -> Any:
         if isinstance(v, str):
             uri = _DATA_URI.match(v)
             return f"data:{uri[1] or ''}" if uri else v
@@ -955,11 +1009,13 @@ def byte_free(
 
     def children(v: Any, media: bool, merging: bool) -> Any:
         if isinstance(v, list):
-            return [walk(item, merging) for item in v if not _is_bytes(item)]
+            return [out for item in v if not _is_bytes(item) and (out := walk(item, merging)) is not _DROP]
         return {
-            k: walk(item, merging)
+            k: out
             for k, item in v.items()
-            if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
+            if not _is_bytes(item)
+            and not (media and k in _PAYLOAD_KEYS)
+            and (out := walk(item, merging)) is not _DROP
         }
 
     try:

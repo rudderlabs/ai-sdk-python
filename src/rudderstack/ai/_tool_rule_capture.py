@@ -17,8 +17,7 @@ from ._call_content import (
     byte_free,
 )
 
-_WITHHELD = object()
-_Entry = tuple[type, Any]
+_Entry = tuple[type, Any, str | None]
 
 
 def handler_structured(handler: Any) -> Any:
@@ -69,7 +68,7 @@ def _slot(kind: type, key: Any) -> str | int:
 
 def _entry(value: Any) -> _Entry:
     kind = type(value)
-    return kind, value if _scalar(kind) else id(value)
+    return kind, value if _scalar(kind) else id(value), str.__str__(value) if issubclass(kind, str) else None
 
 
 @dataclass
@@ -91,12 +90,14 @@ class _Container:
 
 
 class HandlerRecord:
-    def __init__(self, structured: Any, result: Any) -> None:
+    def __init__(self, structured: Any) -> None:
         self.containers: dict[int, _Container] = {}
-        budget = _Budget()
-        self.fits = structured is not _DROP and all(
-            self._visit(root, (), None, budget) for root in (structured, result)
-        )
+        self.budget = _Budget()
+        self.fits = True
+        self.add_root(structured)
+
+    def add_root(self, root: Any) -> None:
+        self.fits = self.fits and root is not _DROP and self._visit(root, (), None, self.budget)
         if not self.fits:
             self.containers.clear()
 
@@ -139,7 +140,9 @@ class HandlerRecord:
     def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any]) -> Any:
         @cache
         def detached() -> Any:
-            return byte_free(delivered())
+            position = _Budget()
+            position.charge_buffers = True
+            return byte_free(delivered(), position)
 
         def delivery(identity: int, depth: int, remaining: int) -> tuple[Any, int]:
             record = self.containers.get(identity)
@@ -148,15 +151,16 @@ class HandlerRecord:
             full = self.at(detached(), record)
             target = delivered() if record.parent is None else full
             position = _Budget()
+            position.charge_buffers = True
             position.left = min(position.left, remaining)
             return (full, byte_free(target, position, depth=depth)), position.left
 
         def intersect(value: Any, target: Any, copy: Callable[[bool], Any]) -> Any:
             record = self.containers.get(id(value))
-            if record is None:
+            if record is None or record.kind is not type(value):
                 return copy(True)
             if record.under_list:
-                return _WITHHELD
+                return _DROP
             return self.match(record, value, copy(False), *target)
 
         capture.live, capture.origins = {}, {}
@@ -165,33 +169,27 @@ class HandlerRecord:
         try:
             resolved = capture.resolve(custom)
             budget.origins = capture.origins
-            result = byte_free(resolved, budget, intersect=intersect)
+            return byte_free(resolved, budget, intersect=intersect)
         finally:
             capture.live = capture.origins = None
-        remaining = _Budget()
-        return (
-            {key: value for key, value in result.items() if not _withheld(value, remaining)}
-            if type(result) is dict
-            else {}
-        )
 
     def match(self, record: _Container, value: Any, live: Any, full: Any, target: Any) -> Any:
         if record.unplaced():
-            return _WITHHELD
+            return _DROP
         if type(value) is list and record.kind is list:
             if (
                 type(full) is not list
                 or type(target) is not list
                 or not len(value) == len(live) == len(full) == len(target)
             ):
-                return _WITHHELD
+                return _DROP
             items = [
                 self.member(record, index, raw, captured, whole, delivered)
                 for index, (raw, captured, whole, delivered) in enumerate(
                     zip(value, live, full, target, strict=True)
                 )
             ]
-            return _WITHHELD if any(item is _WITHHELD for item in items) else items
+            return _DROP if any(item is _DROP for item in items) else items
 
         if (
             type(value) is not dict
@@ -199,17 +197,18 @@ class HandlerRecord:
             or type(full) is not dict
             or type(target) is not dict
         ):
-            return _WITHHELD
+            return _DROP
         current = {_name(key): (key, raw) for key, raw in value.items()}
         before = {_saved_name(key) for key, _ in record.entries.values()}
         if len(current) != len(value) or not before & full.keys():
-            return _WITHHELD
+            return _DROP
         matched = {}
-        for name, captured in live.items():
+        for key, captured in live.items():
+            name = str.__str__(key)
             if name in current and name in target and name in full:
                 key, raw = current[name]
                 item = self.member(record, key, raw, captured, full[name], target[name])
-                if item is not _WITHHELD:
+                if item is not _DROP:
                     matched[name] = item
         if None not in before and None not in current:
             matched.update(
@@ -233,19 +232,19 @@ class HandlerRecord:
         child = self.containers.get(id(raw))
         if child is not None and child.kind is type(raw):
             if child.unplaced() or (child.under_list and record.kind is not list and not record.under_list):
-                return _WITHHELD
+                return _DROP
             if child.path == (*record.path, segment):
                 return self.match(child, raw, live, full, target)
-        return live if _equal(live, target) else _WITHHELD
+        return live if _equal(live, target) else _DROP
 
 
 def _saved_name(entry: _Entry) -> str | None:
-    kind, value = entry
-    return _name(value) if _scalar(kind) else None
+    kind, value, name = entry
+    return name if name is not None else _name(value) if _scalar(kind) else None
 
 
 def _same_entry(before: _Entry, value: Any) -> bool:
-    kind, saved = before
+    kind, saved, _ = before
     return _same(saved, value) if _scalar(kind) else type(value) is kind and id(value) == saved
 
 
@@ -261,13 +260,3 @@ def _equal(live: Any, target: Any) -> bool:
     if type(target) is float and isinstance(live, float):
         return float.__float__(live) == target
     return _same(live, target)
-
-
-def _withheld(value: Any, budget: _Budget) -> bool:
-    if value is _WITHHELD or not budget.take():
-        return True
-    if type(value) is dict:
-        return any(_withheld(item, budget) for item in value.values())
-    if type(value) is list:
-        return any(_withheld(item, budget) for item in value)
-    return False

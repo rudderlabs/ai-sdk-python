@@ -688,8 +688,8 @@ def audit_documented_serializer_behavior(path, text):
         "content capture uses": "test_mcp1_json_only_serializer_keeps_base_callback_values",
         "each serializer runs once": "test_repeated_duck_serializer_runs_once",
         "repeated references": "test_tool_size_and_rule_properties_share_pass",
-        "pause keeps detached": "test_pending_tool_rule_recaptures_after_resume",
-        "`interaction.pause()` keeps detached": "test_pending_tool_rule_recaptures_after_resume",
+        "pause keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
+        "`interaction.pause()` keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
         "later reports serialize": "test_shared_serializer_fixture",
         "reports retain no new references": "test_projected_answer_siblings_release_response",
         "a failing serializer": "test_accessor_siblings_isolate_null",
@@ -810,10 +810,6 @@ def exercise_fixture(case, analytics, monkeypatch):
     if setup["scenario"] == "report_sinks":
         setup["sinks"] = setup.get("sinks_by_sdk", {}).get("python", setup["sinks"])
         expected["decoded"] = {sink: expected["decoded"][sink] for sink in setup["sinks"]}
-        if setup["report"] == "tool_call":
-            expected["decoded"] = {sink: {"public": "capture-2"} for sink in setup["sinks"]}
-            expected["serializer_calls"] = {"value": 2}
-            expected["never_emitted"] = ["HIDDEN_CANARY"]
     case = {**case, "setup": setup, "expect": expected}
     scenario = setup["scenario"]
     config = dict(case["config"])
@@ -1026,7 +1022,6 @@ def exercise_fixture(case, analytics, monkeypatch):
                 with interaction.activate():
                     events = asyncio.run(exercise_mcp(value, analytics, monkeypatch))
                 observed = events[-1][1]["captured"]
-                expected["serializer_calls"] = {"value": 2}
             elif site == "span_context":
                 interaction._track_context = {"custom": value}
                 with interaction.activate(), span(name="retrieval", operation="retrieval"):
@@ -1040,7 +1035,7 @@ def exercise_fixture(case, analytics, monkeypatch):
                     pass
                 observed = attrs(analytics.one("ai_otel_span"))["input.value"]
             interaction.end()
-            assert accepted == [None] * expected["serializer_calls"]["value"]
+            assert accepted == [None]
             assert any(e.get("kind") == "pause_refused" and e.get("reason") == "in_callback" for e in errors)
             assert observed == expected["decoded"]["captured_value"]
         elif scenario == "serializer_reentry":
@@ -1150,7 +1145,7 @@ def exercise_fixture(case, analytics, monkeypatch):
             suffix = "input" if setup.get("report") == "tool_call" else "output"
             sink_values[f"tool_event_{suffix}"] = props["captured"]
             sink_values[f"rule_properties_{suffix}"] = props["captured"]
-            assert props["captured"] == {"public": "capture-2" if suffix == "input" else "capture-1"}
+            assert props["captured"] == {"public": "capture-1"}
             if "result_size" in expected:
                 assert props["result_size_bytes"] == expected["result_size"]
         elif scenario == "report_sinks" and setup["report"] == "manual_span":
@@ -1225,18 +1220,13 @@ def exercise_fixture(case, analytics, monkeypatch):
             if setup["handoff"] == "json_restore":
                 snapshot = json.loads(json.dumps(snapshot))
                 start_interaction(user_id="u", emit_prompt=False, resume=snapshot).end()
-                assert pending_counts == ["python"]
-                after_resume = expected["decoded"]["after_resume"]
             else:
                 interaction.resume()
-                assert pending_counts == ["python"]
                 interaction.end()
-                assert pending_counts == ["python", "python"]
-                after_resume = {"public": "capture-2"}
-                expected["never_emitted"] = ["HIDDEN_CANARY"]
+            assert counts == pending_counts == ["python"]  # restore invokes no serializer
             assert before == expected["decoded"]["before_pause"]
-            assert analytics.one("looked_up")["properties"]["captured"] == after_resume
-            assert counts == ["python"]
+            assert analytics.one("looked_up")["properties"]["captured"] == expected["decoded"]["after_resume"]
+            assert counts == pending_counts == ["python"]
             if setup["handoff"] == "json_restore":
                 # JSON restore drops pending arguments; an in-process resume keeps them for the rule.
                 kept_counts = []
@@ -1248,11 +1238,9 @@ def exercise_fixture(case, analytics, monkeypatch):
                 )
                 kept.pause()
                 kept.resume()
-                assert kept_counts == ["python"]
                 kept.end()
-                assert kept_counts == ["python", "python"]
-                assert analytics.named("looked_up")[-1]["properties"]["captured"] == {"public": "capture-2"}
-                expected["never_emitted"] = ["HIDDEN_CANARY"]
+                assert kept_counts == ["python"]
+                assert analytics.named("looked_up")[-1]["properties"]["captured"] == before
         elif scenario == "separate_tool_reports":
             configure(
                 event_rules={
@@ -1266,7 +1254,7 @@ def exercise_fixture(case, analytics, monkeypatch):
             record_value(interaction, value)
             assert len(counts) == expected["serializer_calls"]["value"]
             props = analytics.one("looked_up")["properties"]
-            assert props["input"] == expected["decoded"]["tool_output"]
+            assert props["input"] == expected["decoded"]["tool_input"]
             assert props["output"] == expected["decoded"]["tool_output"]
             assert call_value(analytics) == expected["decoded"]["call_arguments"]
         else:
@@ -1384,11 +1372,6 @@ def exercise_fixture(case, analytics, monkeypatch):
             assert len(events) == 2
             if not success:
                 assert counts == [] and "captured" not in events[-1][1]
-            elif scenario == "mcp_write" and setup.get("rule_returns_same_value"):
-                assert counts == ["python", "python"]
-                assert events[-1][1]["captured"] == {
-                    "public": expected["decoded"]["rule_result"]["public"].replace("capture-1", "capture-2")
-                }
             else:
                 assert counts == ["python"]
                 if "mcp_result" in expected.get("decoded", {}):

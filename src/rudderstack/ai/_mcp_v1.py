@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._errors import report
-from ._tool_rule_capture import handler_structured
+from ._tool_rule_capture import HandlerRecord, handler_structured
 from .mcp import (
     _WANTED,
     _cap,
@@ -289,7 +289,7 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
         root = getattr(served, "root", served)
         capture = _response.get()
         if capture is not None and capture.handler is _WANTED:
-            capture.handler = handler_structured(root)
+            capture.handler = HandlerRecord(handler_structured(root))
         wired = _wire(root)
         return wired
 
