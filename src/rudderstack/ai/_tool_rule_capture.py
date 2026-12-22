@@ -5,12 +5,12 @@ from __future__ import annotations
 import types
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, time
 from functools import cache
 from typing import Any
 
 from ._call_content import (
     _DROP,
-    _MEDIA_KEYS,
     _NO_REPLACEMENT,
     _PAYLOAD_KEYS,
     MAX_DEPTH,
@@ -19,6 +19,7 @@ from ._call_content import (
     _key,
     _media_marker,
     _Pass,
+    _plain,
     _without_payload,
     byte_free,
 )
@@ -86,6 +87,7 @@ class _Container:
     parent: _Container | None
     under_list: bool
     entries: dict[str | int, tuple[str | int | None, _Entry, _Entry]]
+    marker: str | None = None
     ambiguous: bool = False
 
     def unplaced(self) -> bool:
@@ -132,6 +134,8 @@ class HandlerRecord:
                 return False
             segment = _slot(kind, key)
             name = key if kind is list else _name(key)
+            if name == "type" and issubclass(type(item), str):
+                record.marker = str.__str__(item)
             record.entries[segment] = (name, _entry(key), _entry(item))
             if not self._visit(item, (*path, segment), name, record, budget):
                 return False
@@ -187,6 +191,7 @@ class HandlerRecord:
         losses: set[int] = set()
         capture.losses = losses
         budget = _Budget()
+        delivered_budget = _Budget()
         costs: dict[int, int] = {}
 
         def cost(value: Any) -> int:
@@ -203,7 +208,7 @@ class HandlerRecord:
 
         budget.charge = charge
 
-        def merge(value: Any, paid: bool, copy: Callable[[bool], Any]) -> Any:
+        def merge(value: Any, paid: bool, depth: int, copy: Callable[[bool], Any]) -> Any:
             record = self.containers.get(id(value))
             if record is None:
                 return copy(True)
@@ -216,19 +221,18 @@ class HandlerRecord:
                 if not self.unchanged(value):
                     return _WITHHELD
                 live = copy(False)
-                return target if _respects_stripping(value, live, target) else _WITHHELD
+                return (
+                    _plain(target, delivered_budget, depth=depth)
+                    if _respects_stripping(value, live, target)
+                    else _WITHHELD
+                )
             if type(value) is not dict or type(target) is not dict:
                 return _WITHHELD
             before = {name: (key, item) for name, key, item in record.entries.values()}
             if len(before) != len(record.entries) or not before.keys() & target.keys():
                 return _WITHHELD
-            markers = {
-                key: entry[1][1]
-                for key, entry in before.items()
-                if type(key) is str and (key in _MEDIA_KEYS or (key == "type" and entry[1][0] is str))
-            }
             if (
-                markers.get("type") == "Buffer"
+                record.marker == "Buffer"
                 and (entry := before.get("data")) is not None
                 and entry[1][0] is list
             ):
@@ -256,24 +260,30 @@ class HandlerRecord:
                     merged[key] = captured
                 elif name in target:
                     raw = present[1]
-                    normalized = capture.memo.get(id(raw), (raw, raw))[1]
+                    identity = id(raw)
                     if (
-                        (type(normalized) is dict or type(normalized) is list)
-                        and id(raw) not in losses
-                        and id(raw) not in capture.cut
+                        identity not in self.containers
+                        and identity not in losses
+                        and identity not in capture.cut
                     ):
-                        raw = normalized
-                    if id(present[1]) in self.containers or not _preserved(raw, captured):
+                        normalized = capture.memo.get(identity, (raw, raw))[1]
+                        if type(normalized) is dict or type(normalized) is list:
+                            raw = normalized
+                        if _preserved(raw, captured):
+                            captured = _plain(target[name], delivered_budget, depth=depth + 1)
+                    if captured is not _DROP:
                         merged[key] = captured
-                    else:
-                        merged[key] = target[name]
             if not capture.cut and not budget.cut:
                 for key, item in target.items():
                     if key not in before and key not in current:
-                        merged[key] = item
+                        item = _plain(item, delivered_budget, depth=depth + 1)
+                        if item is not _DROP:
+                            merged[key] = item
             if _is_bytes(merged):
                 return _WITHHELD
-            media = any(_media_marker(node) for node in (markers, target, live, merged))
+            media = any(
+                _media_marker(node) for node in (before, {"type": record.marker}, target, live, merged)
+            )
             return _without_payload(merged) if media else merged
 
         try:
@@ -304,7 +314,7 @@ def _delivered_member(kind: type, target: Any, member: str | int | None) -> Any:
 
 
 def _preserved(original: Any, captured: Any) -> bool:
-    if _same(original, captured):
+    if _same(original, captured) or (isinstance(original, date | time) and isinstance(captured, str)):
         return True
     if type(original) is dict and type(captured) is dict and len(original) == len(captured):
         return all(

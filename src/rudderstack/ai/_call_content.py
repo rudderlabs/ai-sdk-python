@@ -78,18 +78,19 @@ class _Budget:
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
         self.origins: dict[int, tuple[Any, int]] | None = None
-        self.copies: dict[int, tuple[Any, int, Any]] = {}
+        self.copies: dict[int, tuple[Any, int, Any, int]] = {}
         self.stripped: dict[int, bool] | None = None
         self.sticky: dict[int, bool] | None = None
         self.charge: Callable[[int], int] | None = None
         self.unpaid: set[int] = set()
 
-    def remember(self, source: Any, copy: Any) -> None:
+    def remember(self, source: Any, copy: Any, depth: int) -> None:
         if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
             self.copies[id(copy)] = (
                 None if self.stripped is not None else copy,
                 origin[1],
                 origin[0][1] if origin[0] is not None else None,
+                depth,
             )
 
     def stripped_map(self, source: Any, *, drop: bool = False) -> None:
@@ -291,11 +292,7 @@ class _Pass:
                 if self.replacement is not None:
                     replacement = self.replacement(parent, member, value)
                     if replacement is not _NO_REPLACEMENT:
-                        resolved = _DROP if replacement is _DROP else self.resolve(replacement, depth)
-                        # An uncalled serializer could have spent the rest of this root's budget.
-                        self.budget.left, self.budget.cut = 0, True
-                        self.cut.update(self.path)
-                        return resolved
+                        return _DROP if replacement is _DROP else self.resolve(replacement, depth)
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))
@@ -364,7 +361,9 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
-            if self.origins is not None and (plain_map or type(value) is list):
+            if self.origins is not None and (
+                plain_map or (self.replacement is not None and type(value) is list)
+            ):
                 self.origins[id(resolved)] = ((resolved, value) if self.live is not None else None, key)
             if key not in self.cut:
                 memo[key] = (value, resolved)
@@ -470,7 +469,12 @@ def capture_properties(
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
-    if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
+    if (
+        captured_arguments is not _DROP
+        and arguments is not _DROP
+        and arguments is not None
+        and (not has_result or arguments is not result)
+    ):
         capture.memo[id(arguments)] = (arguments, captured_arguments)
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
@@ -485,7 +489,8 @@ def capture_properties(
     if keep_argument_seed:
         capture.kept_seeds.add(id(arguments))
     if (
-        type(properties) is dict
+        captured_arguments is not _DROP
+        and type(properties) is dict
         and arguments is result
         and has_result
         and (keep_argument_seed or (type(arguments) is not dict and type(arguments) is not list))
@@ -641,18 +646,15 @@ def _object_state(value: Any) -> Any:
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
-        budget.remember(value, None)
         return None
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, datetime | date | time):
-        text = (
+        return (
             value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
             if isinstance(value, datetime) and value.utcoffset() == timedelta(0)
             else value.isoformat()
         )
-        budget.remember(value, text)
-        return text
     if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     inner = path | {id(value)}
@@ -675,7 +677,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
             plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
-        budget.remember(value, out)
+        budget.remember(value, out, depth)
         budget.charge_alias(value, before, out)
         return out
     if isinstance(value, Sequence | set | frozenset):
@@ -694,7 +696,7 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
-        budget.remember(value, out_list)
+        budget.remember(value, out_list, depth)
         budget.charge_alias(value, before, out_list)
         return out_list
     state = _object_state(value)
@@ -945,7 +947,7 @@ def byte_free(
     value: Any,
     budget: _Budget | None = None,
     *,
-    merge: Callable[[Any, bool, Callable[[bool], Any]], Any] | None = None,
+    merge: Callable[[Any, bool, int, Callable[[bool], Any]], Any] | None = None,
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
@@ -972,7 +974,12 @@ def byte_free(
             and budget is not None
             and (origin := budget.copies.get(id(v))) is not None
         ):
-            return merge(origin[2], id(v) not in budget.unpaid, lambda descend: children(v, media, descend))
+            return merge(
+                origin[2],
+                id(v) not in budget.unpaid,
+                origin[3],
+                lambda descend: children(v, media, descend),
+            )
         return children(v, media, merging)
 
     def children(v: Any, media: bool, merging: bool) -> Any:

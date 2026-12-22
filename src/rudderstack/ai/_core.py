@@ -4500,7 +4500,7 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import _Pass, capture_value
+        from ._call_content import _DROP, _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
@@ -4521,7 +4521,18 @@ class Interaction:
                             for identity, (source, output) in capture.memo.items()
                             if type(source) is dict
                         }
-                captured_args.append(capture_value({"value": arg}, capture=capture, stripped=stripped))
+                snapshot = capture_value({"value": arg}, capture=capture, stripped=stripped)
+                if (
+                    stripped is not None
+                    and index < len(args)
+                    and arg is args[index]
+                    and type(arg) is not dict
+                    and type(arg) is not list
+                    and id(arg) in capture.serialized
+                    and snapshot.get("value") is not None
+                ):
+                    snapshot = {"value": _DROP}
+                captured_args.append(snapshot)
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.

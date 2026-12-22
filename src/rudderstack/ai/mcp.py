@@ -3106,14 +3106,22 @@ class _Middleware:
         detached: Any = {}
         if capture_result:
             shared = capture or _Pass()
-            if record is not None:
-                if record.fits:
+            if record is None or record.fits:
+                if rule.properties is not None:
+                    shared.dumped.clear()
+                    for key in shared.serialized:
+                        cached = shared.memo.get(key)
+                        if cached is not None and type(cached[0]) is not dict and type(cached[0]) is not list:
+                            del shared.memo[key]
+                delivered_value = None
+                if delivered is not _SAME and delivered is not None:
                     delivered_value = shared.resolve(delivered())
                     if result is not None:
                         shared.memo[id(result)] = (result, delivered_value)
+                if record is not None and record.containers:
                     detached = record.capture(shared, custom, delivered_value)
-            else:
-                detached = byte_free(shared.resolve(custom))
+                else:
+                    detached = byte_free(shared.resolve(custom))
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v

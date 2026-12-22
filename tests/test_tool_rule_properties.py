@@ -8,6 +8,8 @@ import json
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -544,15 +546,28 @@ def test_mcp_a_handler_record_does_not_pin_removed_containers(analytics, monkeyp
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
-def test_unobserved_mcp_keeps_main_s_stripped_media(analytics, monkeypatch, adapter, capture):
+@pytest.mark.parametrize("serialized", [False, True])
+def test_unobserved_mcp_capture(analytics, monkeypatch, adapter, capture, serialized):
     import serializer_capture_mcp as driver
+
+    calls = []
+
+    class Model:
+        label = "before"
+
+        def model_dump(self):
+            calls.append(self.label)
+            return {"label": self.label}
 
     configure(capture_content=capture)
     v1 = adapter == "python_mcp_v1"
-    structured = {"img": {"mime_type": "image/png", "data": CANARY}}
+    structured = {"img": Model() if serialized else {"mime_type": "image/png", "data": CANARY}}
 
     def properties(args, result):
-        del result["img"]["mime_type"]
+        if serialized:
+            result["img"].label = "after"
+        else:
+            del result["img"]["mime_type"]
         return {"picked": result["img"]}
 
     middleware = driver._middleware(monkeypatch, v1, ToolRule("looked_up", properties=properties))
@@ -573,7 +588,10 @@ def test_unobserved_mcp_keeps_main_s_stripped_media(analytics, monkeypatch, adap
         await middleware._tools_call(None, next_call, await middleware._request(request))
 
     asyncio.run(call())
-    assert analytics.one("looked_up")["properties"]["picked"] == {"mime_type": "image/png"}
+    assert analytics.one("looked_up")["properties"]["picked"] == (
+        {"label": "after"} if serialized else {"mime_type": "image/png"}
+    )
+    assert calls == (["before", "after"] if serialized else [])
 
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
@@ -582,6 +600,30 @@ def test_mcp_returning_the_result_mapping_keeps_the_delivered_root(analytics, mo
     serve_observed(adapter, monkeypatch, rule, {"value": CANARY, "removed": {}}, {"value": "public"})
     props = analytics.one("looked_up")["properties"]
     assert props["value"] == "public" and "removed" not in props
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_scalar_delivery_keeps_the_alias_without_merging(analytics, monkeypatch, capture, adapter):
+    import serializer_capture_mcp as driver
+    from rudderstack.ai._tool_rule_capture import HandlerRecord
+
+    def unexpected_merge(*args):
+        pytest.fail("scalar delivery should not merge containers")
+
+    monkeypatch.setattr(HandlerRecord, "capture", unexpected_merge)
+    configure(capture_content=capture)
+    v1 = adapter == "python_mcp_v1"
+    middleware = driver._middleware(
+        monkeypatch, v1, ToolRule("looked_up", lambda args, result: {"picked": result})
+    )
+
+    async def handler(request):
+        return driver._served(v1, {"content": [{"type": "text", "text": CANARY}]})
+
+    delivered = {"content": [{"type": "text", "text": "MASKED"}]}
+    asyncio.run(driver.serve(middleware, v1, 1, handler, delivered, lambda: None))
+    assert analytics.one("looked_up")["properties"]["picked"] == "MASKED"
 
 
 def test_a_live_media_marker_still_strips_a_reported_child(analytics):
@@ -928,6 +970,82 @@ def test_mcp_unchanged_opaque_entry_uses_delivery_without_dump(analytics, monkey
     assert analytics.one("looked_up")["properties"]["picked"] == delivered["row"]
 
 
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_keeps_strenum_media_stripped(analytics, monkeypatch, capture, adapter):
+    class Kind(StrEnum):
+        IMAGE = "image"
+
+    row = {"id": 1, "type": Kind.IMAGE, "data": f"{CANARY} "}
+
+    def properties(args, result):
+        del row["type"]
+        row["data"] = row["data"].strip()
+        result["img"] = row
+        return {"picked": result}
+
+    configure(capture_content=capture)
+    serve_observed(
+        adapter,
+        monkeypatch,
+        ToolRule("looked_up", properties=properties),
+        {"img": row},
+        {
+            "img": {"id": 1},
+        },
+    )
+    assert analytics.one("looked_up")["properties"]["picked"] == {"img": {"id": 1}}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("delivered_only", [False, True])
+def test_mcp_delivery_obeys_depth_at_output_position(
+    analytics, monkeypatch, capture, adapter, delivered_only
+):
+    def properties(args, result):
+        for _ in range(62):
+            result = {"child": result}
+        return {"picked": result}
+
+    handler = {"detail": "PUBLIC"}
+    delivered = {"detail": {"label": CANARY}}
+    if delivered_only:
+        delivered = {**handler, "extra": delivered["detail"]}
+    configure(capture_content=capture)
+    serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), handler, delivered)
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    for _ in range(62):
+        picked = picked["child"]
+    assert picked == (handler if delivered_only else {})
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_unchanged_model_does_not_drop_siblings(analytics, monkeypatch, capture, adapter):
+    class Model(BaseModel):
+        label: str
+
+    handler = {"img": {"model": Model(label="before"), "after": "PUBLIC"}}
+    delivered = {"img": {"model": {"label": "before"}, "after": "PUBLIC"}}
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["img"], "other": 1})
+    serve_observed(adapter, monkeypatch, rule, handler, delivered)
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == delivered["img"] and props["other"] == 1
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_unchanged_datetime_uses_delivered_mask(analytics, monkeypatch, capture, adapter):
+    handler = {"img": {"at": datetime(2025, 1, 1, tzinfo=UTC), "id": 1}}
+    delivered = {"img": {"at": "MASKED", "id": 1}}
+    configure(capture_content=capture)
+    rule = ToolRule("looked_up", properties=lambda args, result: {"picked": handler["img"]})
+    serve_observed(adapter, monkeypatch, rule, handler, delivered)
+    assert analytics.one("looked_up")["properties"]["picked"] == delivered["img"]
+
+
 def test_mcp_delivery_expansion_cannot_exceed_the_capture_budget(analytics, monkeypatch):
     from rudderstack.ai import _tool_rule_capture
 
@@ -1179,21 +1297,28 @@ def test_rule_masks_a_reported_model_field(analytics, capture):
 
 
 @pytest.mark.parametrize("capture", [True, False])
-@pytest.mark.parametrize(
-    "parts",
-    [
-        60_000,
-        pytest.param(
-            100_000,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="Main seeds the argument root; the live walk cannot reuse it",
-            ),
-        ),
-    ],
-)
-def test_rule_keeps_main_serializer_budget_and_call_count(analytics, capture, parts):
+def test_rule_serializes_live_argument_root(analytics, capture):
+    calls = []
+
+    class Model:
+        label = CANARY
+
+        def model_dump(self):
+            calls.append(self.label)
+            return {"label": self.label}
+
+    def properties(args, result):
+        args.label = "MASKED"
+        return {"picked": args}
+
+    report(properties, Model(), capture=capture)
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "MASKED"}
+    assert calls == [CANARY, "MASKED"]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("parts", [60_000, 100_000])
+def test_rule_serializes_live_output_without_exceeding_main_budget(analytics, capture, parts):
     calls = []
 
     class Model:
@@ -1212,7 +1337,8 @@ def test_rule_keeps_main_serializer_budget_and_call_count(analytics, capture, pa
     if parts == 60_000:
         assert actual == {"picked": {"parts": []}, "other": []}
     else:
-        assert (calls, actual) == ([True], {"picked": {"child": {"parts": []}}, "tail": CANARY})
+        assert actual == {"picked": {"child": {"parts": []}}}
+    assert calls == [True, True]
 
 
 @pytest.mark.parametrize("capture", [True, False])

@@ -99,7 +99,7 @@ def test_native_fields_keep_base_selection():
 
 
 @pytest.mark.parametrize("spans", [False, True])
-def test_pending_tool_capture_reused_in_resumed_segment(analytics, spans):
+def test_pending_tool_rule_recaptures_after_resume(analytics, spans):
     from rudderstack.ai import ToolRule
 
     Value = counting_payload()
@@ -117,9 +117,10 @@ def test_pending_tool_capture_reused_in_resumed_segment(analytics, spans):
     assert not analytics.named("looked_up")
     assert value.calls == 1
     interaction.resume()
-    interaction.end()
-    assert analytics.one("looked_up")["properties"]["input"] == {"public": 1}
     assert value.calls == 1
+    interaction.end()
+    assert analytics.one("looked_up")["properties"]["input"] == {"public": 2}
+    assert value.calls == 2
     segments = [e["properties"] for e in analytics.named("ai_response_received")]
     assert [p["tool_call_count"] for p in segments] == [0, 1]
 
