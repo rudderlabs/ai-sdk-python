@@ -1000,68 +1000,70 @@ def _is_bytes(v: Any) -> bool:
     return isinstance(data, list) and all(_is_byte(_argument_value(n)) for n in data)
 
 
+_Intersect = Callable[[Any, Any, Callable[[bool], Any]], Any]
+
+
+def _strip_binary(
+    value: Any, budget: _Budget | None, intersect: _Intersect | None, merging: bool = True
+) -> Any:
+    if type(value) is _ArgumentOutput:
+        output = _strip_binary(value.value, budget, intersect, merging)
+        if budget is not None and budget.opaque_seeds is not None:
+            budget.opaque_seeds[value.identity] = output
+        return output
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if not isinstance(value, list | dict):
+        return value
+    media = isinstance(value, dict) and _media_marker(value)
+    origin = budget.copies.get(id(value)) if budget is not None else None
+    if budget is not None and origin is not None:
+        if isinstance(value, dict):
+            if media and budget.stripped is not None:
+                budget.stripped.setdefault(origin[1], False)
+            if budget.sticky is not None and origin[1] in budget.sticky:
+                media = True
+        if merging and intersect is not None:
+            return intersect(
+                origin[2],
+                origin[3],
+                lambda descend: _strip_binary_children(value, media, budget, intersect, descend),
+            )
+    return _strip_binary_children(value, media, budget, intersect, merging)
+
+
+def _strip_binary_children(
+    value: list[Any] | dict[str, Any],
+    media: bool,
+    budget: _Budget | None,
+    intersect: _Intersect | None,
+    merging: bool,
+) -> Any:
+    if isinstance(value, list):
+        return [
+            out
+            for item in value
+            if not _is_bytes(item) and (out := _strip_binary(item, budget, intersect, merging)) is not _DROP
+        ]
+    return {
+        key: out
+        for key, item in value.items()
+        if not _is_bytes(item)
+        and not (media and key in _PAYLOAD_KEYS)
+        and (out := _strip_binary(item, budget, intersect, merging)) is not _DROP
+    }
+
+
 def byte_free(
     value: Any,
     budget: _Budget | None = None,
     *,
     depth: int = 0,
-    intersect: Callable[[Any, Any, Callable[[bool], Any]], Any] | None = None,
+    intersect: _Intersect | None = None,
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
-
-    def walk(v: Any, merging: bool = True) -> Any:
-        if type(v) is _ArgumentOutput:
-            output = walk(v.value, merging)
-            if budget is not None and budget.opaque_seeds is not None:
-                budget.opaque_seeds[v.identity] = output
-            return output
-        return strip(v, merging)
-
-    def strip(v: Any, merging: bool) -> Any:
-        if isinstance(v, str):
-            uri = _DATA_URI.match(v)
-            return f"data:{uri[1] or ''}" if uri else v
-        if isinstance(v, list):
-            return container(v, False, merging)
-        if isinstance(v, dict):
-            media = _media_marker(v)
-            if budget is not None and (origin := budget.copies.get(id(v))) is not None:
-                if media and budget.stripped is not None:
-                    budget.stripped.setdefault(origin[1], False)
-                if budget.sticky is not None and origin[1] in budget.sticky:
-                    media = True
-            return container(v, media, merging)
-        return v
-
-    def container(v: Any, media: bool, merging: bool) -> Any:
-        if (
-            merging
-            and intersect is not None
-            and budget is not None
-            and (origin := budget.copies.get(id(v))) is not None
-        ):
-            return intersect(
-                origin[2],
-                origin[3],
-                lambda descend: children(v, media, descend),
-            )
-        return children(v, media, merging)
-
-    def children(v: Any, media: bool, merging: bool) -> Any:
-        if isinstance(v, list):
-            return [out for item in v if not _is_bytes(item) and (out := walk(item, merging)) is not _DROP]
-        return {
-            k: out
-            for k, item in v.items()
-            if not _is_bytes(item)
-            and not (media and k in _PAYLOAD_KEYS)
-            and (out := walk(item, merging)) is not _DROP
-        }
-
-    try:
-        return walk(_plain_or_none(value, budget, depth=depth))
-    finally:
-        intersect = budget = None
+    return _strip_binary(_plain_or_none(value, budget, depth=depth), budget, intersect)
 
 
 def strip_binary(value: Any) -> Any:
