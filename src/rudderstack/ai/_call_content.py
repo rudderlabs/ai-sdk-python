@@ -18,6 +18,8 @@ from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from hashlib import blake2b
+from itertools import pairwise
 from typing import Any
 from weakref import ReferenceType, ref
 
@@ -80,6 +82,30 @@ class _ArgumentOutput:
 
 
 _ArgumentSeeds = dict[int, _ArgumentOutput]
+_ByteFingerprint = tuple[int, bytes | None, int | None]
+_BASE64_URL = str.maketrans("+/", "-_")
+
+
+def _byte_hash(value: memoryview) -> bytes:
+    return blake2b(value, digest_size=16).digest()
+
+
+def _byte_mask(value: memoryview) -> int:
+    """Summarize byte membership and adjacent pairs for fail-closed slice matching."""
+    mask = 0
+    for item in value:
+        mask |= 1 << item
+    for left, right in pairwise(value):
+        mask |= 1 << (256 + ((left * 31 + right) & 255))
+    return mask
+
+
+def _byte_list(value: list[Any]) -> bool:
+    return bool(value) and all(type(item) is int and 0 <= item <= 255 for item in value)
+
+
+def _base64_text(value: str) -> str:
+    return value.rstrip("=").translate(_BASE64_URL)
 
 
 @dataclass(slots=True)
@@ -88,9 +114,10 @@ class _ArgumentRestrictions:
     slots: dict[int, dict[str | int, Any]] = field(default_factory=dict)
     lists: dict[int, tuple[int, frozenset[str]]] = field(default_factory=dict)
     hidden_text: set[int] = field(default_factory=set)
+    hidden_bytes: set[_ByteFingerprint] = field(default_factory=set)
 
     def __bool__(self) -> bool:
-        return bool(self.maps or self.slots or self.hidden_text)
+        return bool(self.maps or self.slots or self.hidden_text or self.hidden_bytes)
 
 
 def _plain_argument_state(
@@ -154,6 +181,7 @@ class _Budget:
         self.sticky_slots: dict[int, dict[str | int, Any]] | None = None
         self.restricted_lists: dict[int, tuple[int, frozenset[str]]] | None = None
         self.hidden_text: set[int] | None = None
+        self.hidden_bytes: set[_ByteFingerprint] | None = None
         self.argument_root: int | None = None
         self.in_arguments = False
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
@@ -214,7 +242,10 @@ class _Budget:
         while pending:
             item = _argument_value(pending.pop())
             if isinstance(item, str):
-                self.hidden_text.add(hash(str.__str__(item)))
+                text = str.__str__(item)
+                self.hidden_text.add(hash(text))
+                if len(text) <= MAX_CHARS:
+                    self.hidden_text.add(hash(_base64_text(text)))
             elif type(item) is list or type(item) is dict:
                 identity = id(item)
                 if identity in seen:
@@ -224,7 +255,48 @@ class _Budget:
                     self.stripped[copy[1]] = True
                 elif not detached:
                     self.stripped_map(item, drop=True)
-                pending.extend(item if isinstance(item, list) else item.values())
+                if type(item) is list and _byte_list(item):
+                    self.hide_bytes(bytes(item))
+                else:
+                    pending.extend(item if isinstance(item, list) else item.values())
+
+    def hide_bytes(self, value: bytes | bytearray | memoryview) -> None:
+        if self.hidden_bytes is None or self.stripped is None:
+            return
+        kind = type(value)
+        if kind is not bytes and kind is not bytearray and kind is not memoryview:
+            return
+        try:
+            view = memoryview(value)
+        except ValueError:
+            return
+        with view:
+            if view.nbytes == 0:
+                return
+            if not view.c_contiguous:
+                self.hidden_bytes.add((view.nbytes, None, None))
+                return
+            with view.cast("B") as data:
+                mask = _byte_mask(data) if len(data) <= MAX_CHARS else None
+                self.hidden_bytes.add((len(data), _byte_hash(data), mask))
+
+    def hides_bytes(self, value: bytes, *, slices: bool) -> bool:
+        if not self.hidden_bytes or not value:
+            return False
+        candidate_mask = None
+        with memoryview(value) as data:
+            for length, digest, mask in self.hidden_bytes:
+                if len(data) >= length:
+                    if digest is None or _byte_hash(data[:length]) == digest:
+                        return True
+                elif slices:
+                    if mask is None:
+                        return True
+                    if candidate_mask is None:
+                        candidate_mask = _byte_mask(data)
+                    if candidate_mask & ~mask == 0:
+                        return True
+        return False
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -630,6 +702,7 @@ def capture_value(
         budget.record_slots = restrictions.slots
         budget.restricted_lists = restrictions.lists
         budget.hidden_text = restrictions.hidden_text
+        budget.hidden_bytes = restrictions.hidden_bytes
     if opaque_seeds is not None:
         budget = budget or _Budget()
         budget.opaque_seeds = opaque_seeds
@@ -720,6 +793,7 @@ def capture_properties(
         copied.sticky_slots = restrictions.slots
         copied.restricted_lists = restrictions.lists
         copied.hidden_text = restrictions.hidden_text
+        copied.hidden_bytes = restrictions.hidden_bytes
         copied.argument_root = id(arguments)
         capture.origins = None
     unchanged = projected_result is _DROP or (
@@ -897,7 +971,10 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
             if isinstance(value, datetime) and value.utcoffset() == timedelta(0)
             else value.isoformat()
         )
-    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
+    if isinstance(value, _BYTES):
+        budget.hide_bytes(value)
+        return _DROP
+    if id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     if budget.sticky is not None and budget.drops(value):
         return _DROP
@@ -955,6 +1032,8 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
                 budget.stripped_map(item, drop=True)
                 if isinstance(item, dict) and budget.stripped is not None:
                     budget.hide_payload(_buffer_data(item))
+                elif isinstance(item, _BYTES):
+                    budget.hide_bytes(item)
                 budget.remember(item, None, depth + 1, budget.left)
                 continue
             if budget.drops(item):
@@ -1283,19 +1362,27 @@ def _strip_binary(
             budget.opaque_seeds[value.identity] = replace(value, value=output)
         return output
     if isinstance(value, str):
-        if (
-            budget is not None
-            and budget.hidden_text is not None
-            and budget.stripped is None
-            and hash(str.__str__(value)) in budget.hidden_text
-        ):
-            return _DROP
+        if budget is not None and budget.hidden_text is not None and budget.stripped is None:
+            text = str.__str__(value)
+            if hash(text) in budget.hidden_text or (
+                budget.hidden_bytes and budget.hides_bytes(text.encode(errors="surrogatepass"), slices=False)
+            ):
+                return _DROP
         uri = _DATA_URI.match(value)
         if uri and budget is not None and budget.stripped is not None and budget.hidden_text is not None:
             budget.hidden_text.add(hash(str.__str__(value)[uri.end() :]))
         return f"data:{uri[1] or ''}" if uri else value
     if not isinstance(value, list | dict):
         return value
+    if (
+        budget is not None
+        and budget.stripped is None
+        and budget.hidden_bytes
+        and isinstance(value, list)
+        and _byte_list(value)
+        and budget.hides_bytes(bytes(value), slices=True)
+    ):
+        return _DROP
     media = isinstance(value, dict) and _media_marker(value)
     origin = budget.copies.get(id(value)) if budget is not None else None
     if budget is not None and origin is not None:

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import copy
 import gc
 import hashlib
 import importlib
@@ -2961,3 +2962,85 @@ def test_rule_cannot_move_decoded_argument_buffer_to_a_sibling(analytics, captur
 
     assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC"}
     assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("editor", ["application", "rule"])
+@pytest.mark.parametrize("placement", ["sibling", "fresh"])
+@pytest.mark.parametrize(
+    ("operation", "transform"),
+    [
+        ("bytes", lambda value: bytes(value).decode()),
+        ("bytearray", lambda value: bytearray(value).decode()),
+        ("list", list),
+        ("copy", lambda value: copy.copy(value).decode()),
+        ("deepcopy", lambda value: copy.deepcopy(value).decode()),
+        ("append", lambda value: [*value, 33]),
+        ("slice", lambda value: list(value[1:-1])),
+        ("reencode", lambda value: base64.urlsafe_b64encode(base64.b64decode(value)).decode().rstrip("=")),
+    ],
+)
+def test_copied_argument_media_payload_stays_stripped(
+    analytics, capture, emit_spans, editor, placement, operation, transform
+):
+    payload = (
+        base64.b64encode(CANARY.encode()).decode() if operation == "reencode" else bytearray(CANARY.encode())
+    )
+    args = {"part": {"type": "image", "data": payload}, "label": "PUBLIC"}
+
+    def move(root):
+        root["moved"] = transform(root["part"].pop("data"))
+
+    def properties(root, result):
+        if editor == "rule":
+            move(root)
+        if placement == "fresh":
+            root = {key: root[key] for key in ("label", "moved")}
+        return {"picked": root}
+
+    configure(
+        analytics=analytics,
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    run = start_interaction(user_id="u", emit_prompt=False)
+    run.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if editor == "application":
+        move(args)
+    run.record_tool_result("t", result="ok")
+    run.end()
+
+    expected = {"label": "PUBLIC"}
+    if placement == "sibling":
+        expected["part"] = {"type": "image"}
+    assert analytics.one("looked_up")["properties"]["picked"] == expected
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_argument_payload_fingerprint_does_not_call_app_buffer(analytics, capture, emit_spans):
+    calls = []
+
+    class AppBuffer(bytearray):
+        def __buffer__(self, flags):
+            calls.append(flags)
+            return memoryview(CANARY.encode())
+
+    def when(args, result):
+        assert calls == []
+        return True
+
+    report(
+        lambda args, result: {"picked": args},
+        {"part": {"type": "image", "data": AppBuffer(CANARY.encode())}, "label": "PUBLIC"},
+        "ok",
+        when=when,
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+
+    assert calls == []
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"part": {"type": "image"}, "label": "PUBLIC"}
