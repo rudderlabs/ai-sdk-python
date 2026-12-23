@@ -17,6 +17,7 @@ from ._call_content import (
     _PAYLOAD_KEYS,
     MAX_DEPTH,
     _Budget,
+    _capture_equal,
     _is_bytes,
     _key,
     _media_marker,
@@ -260,7 +261,16 @@ class HandlerRecord:
             return self.match(record, value, copy(False), full, bounded, visits, fingerprint, pins)
 
         capture.live, capture.origins = {}, {}
-        capture.recorded = self.containers.keys()
+        recorded = set(self.containers)
+        recorded.update(
+            identity
+            for container in self.containers.values()
+            for _, (kind, identity, _) in container.entries.values()
+            if not _scalar(kind)
+        )
+        if self.envelope is not None and (envelope := self.envelope()) is not None:
+            recorded.add(id(envelope))
+        capture.recorded = recorded
         capture.mapping_visits = visits
         budget = _Budget()
         budget.delivery = delivery
@@ -463,7 +473,7 @@ class HandlerRecord:
                 return _DROP
             if child.path == (*record.path, segment):
                 return self.match(child, raw, live, full, target, visits, fingerprint, pins)
-        return live if _equal(live, target) else _DROP
+        return live if _capture_equal(live, target) else _DROP
 
 
 def _saved_name(entry: _Entry) -> _Name | None:
@@ -480,17 +490,3 @@ def _same_entry(before: _Entry, value: Any, fingerprint: _Fingerprints) -> bool:
     if type(value) is str:
         return fingerprint(value) == cast(_Name, saved)
     return _same(saved, value) if _scalar(kind) else id(value) == saved
-
-
-def _equal(live: Any, target: Any) -> bool:
-    if type(live) is dict and type(target) is dict:
-        return live.keys() == target.keys() and all(_equal(value, target[key]) for key, value in live.items())
-    if type(live) is list and type(target) is list:
-        return len(live) == len(target) and all(map(_equal, live, target))
-    if type(target) is str and isinstance(live, str):
-        return str.__str__(live) == target
-    if type(target) is int and isinstance(live, int) and type(live) is not bool:
-        return int.__int__(live) == target
-    if type(target) is float and isinstance(live, float):
-        return float.__float__(live) == target
-    return _same(live, target)

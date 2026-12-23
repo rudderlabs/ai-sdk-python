@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import re
+import sys
 import types
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, fields, is_dataclass, replace
@@ -85,6 +86,11 @@ def _argument_value(value: Any) -> Any:
     while type(value) is _ArgumentOutput:
         value = value.value
     return value
+
+
+def _is_pydantic_model(value: Any) -> bool:
+    module = sys.modules.get("pydantic.main")
+    return module is not None and any(base is module.BaseModel for base in type(value).__mro__)
 
 
 class _Budget:
@@ -261,21 +267,23 @@ class _Pass:
         mapping = plain_map
         live = self.live is not None and (plain_map or type(value) is list) and key not in self.kept_seeds
         memo = self.live if live and self.live is not None else self.memo
+        model_seed = None
         if self.argument_seed is not None and (seed := self.argument_seed[1].get(key)) is not None:
             if depth >= MAX_DEPTH or key in self.path:
                 return _DROP
             root = self.argument_seed[0]
             if seed.value is _NULL or seed.value is None:
                 return seed.value
-            if seed.value is not _DROP and (
-                value is root or (seed.witness is not None and seed.witness() is value)
-            ):
+            verified = seed.witness is not None and seed.witness() is value
+            if seed.value is not _DROP and (value is root or verified):
                 if id(root) in self.path:
                     return seed.value
                 if (current := memo.get(key)) is not None and current[0] is value:
                     return current[1]
-            self.budget.take(seed.cost)
-            return _DROP
+            if not verified or seed.value is _DROP or not _is_pydantic_model(value):
+                self.budget.take(seed.cost)
+                return _DROP
+            model_seed = seed
         if key in memo:
             return memo[key][1]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
@@ -315,6 +323,9 @@ class _Pass:
         self.path.add(key)
         try:
             dump = getattr(value, "model_dump", None)
+            if model_seed is not None and not callable(dump):
+                self.budget.take(model_seed.cost)
+                return _DROP
             legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
             if callable(dump) or legacy:
                 before = self.budget.left
@@ -354,11 +365,15 @@ class _Pass:
                 finally:
                     marker.active = False
                     _running.reset(token)
+                if model_seed is not None and not _capture_equal(byte_free(resolved), model_seed.value):
+                    self.budget.take(max(0, model_seed.cost - (before - self.budget.left)))
+                    resolved = _DROP
                 resolved = self._argument_output(value, resolved, before - self.budget.left)
             elif isinstance(value, Mapping):
                 mapping = True
                 resolved = {}
                 visited = 0
+                unresolved_marker = False
                 for k, v in value.items():
                     if not self.budget.take():
                         self.cut.update(self.path)
@@ -370,6 +385,18 @@ class _Pass:
                     if key_text is None:
                         continue
                     item = self.resolve(v, depth + 1)
+                    if key_text == "type" and self.argument_seed is not None:
+                        marker_seed = self.argument_seed[1].get(id(v))
+                        if marker_seed is not None:
+                            prior = marker_seed.value
+                            if item is _DROP or item is _NULL or item is None:
+                                unresolved_marker = True
+                                if id(self.argument_seed[0]) not in self.path:
+                                    continue
+                            elif type(prior) is str and (prior in _MEDIA_TYPES or prior == "Buffer"):
+                                unresolved_marker = not (
+                                    type(item) is str and (item in _MEDIA_TYPES or item == "Buffer")
+                                )
                     if item is not _DROP:
                         resolved[key_text] = item
                 if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
@@ -379,6 +406,8 @@ class _Pass:
                         self.stripped.setdefault(key, False)
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
+                if unresolved_marker:
+                    resolved = _without_payload(resolved)
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:
@@ -396,7 +425,10 @@ class _Pass:
                     ):
                         resolved.append(None)
             else:
-                state = _object_state(value)
+                state = _object_state(
+                    value,
+                    omit_missing=self.argument_seed is not None and id(self.argument_seed[0]) in self.path,
+                )
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
                 mapping = type(resolved) is dict
             if self.origins is not None and (mapping or (self.alias is not None and type(value) is list)):
@@ -560,8 +592,7 @@ def capture_properties(
             for k, v in properties.items()
         }
     capture.live = {}
-    if opaque_arguments:
-        capture.argument_seed = (arguments, opaque_arguments)
+    capture.argument_seed = (arguments, opaque_arguments or {})
     try:
         custom = capture.resolve(properties)
     finally:
@@ -677,7 +708,7 @@ def _json_key(k: Any) -> str:
     raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
 
 
-def _object_state(value: Any) -> Any:
+def _object_state(value: Any, *, omit_missing: bool = False) -> Any:
     """Respect Pydantic's public representation; read native fields of other objects."""
     if callable(value) or isinstance(value, _OPAQUE):
         return _DROP
@@ -687,6 +718,12 @@ def _object_state(value: Any) -> Any:
     ):
         return "**********" if len(value) else ""
     if is_dataclass(value) and not isinstance(value, type):
+        if omit_missing:
+            return {
+                field.name: item
+                for field in fields(value)
+                if (item := getattr(value, field.name, _DROP)) is not _DROP
+            }
         return {f.name: getattr(value, f.name) for f in fields(value)}
     state = dict(vars(value)) if hasattr(value, "__dict__") else {}
     slots: set[str] = set()
@@ -1090,6 +1127,23 @@ def byte_free(
 ) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
     return _strip_binary(_plain_or_none(value, budget, depth=depth), budget, intersect)
+
+
+def _capture_equal(live: Any, target: Any) -> bool:
+    """Compare detached captures without encoding them or calling app equality."""
+    if type(live) is dict and type(target) is dict:
+        return live.keys() == target.keys() and all(
+            _capture_equal(value, target[key]) for key, value in live.items()
+        )
+    if type(live) is list and type(target) is list:
+        return len(live) == len(target) and all(map(_capture_equal, live, target))
+    if type(target) is str and isinstance(live, str):
+        return str.__str__(live) == target
+    if type(target) is int and isinstance(live, int) and type(live) is not bool:
+        return int.__int__(live) == target
+    if type(target) is float and isinstance(live, float):
+        return float.__float__(live) == target
+    return live is target
 
 
 def strip_binary(value: Any) -> Any:

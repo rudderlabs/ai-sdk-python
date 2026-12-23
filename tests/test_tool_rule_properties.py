@@ -17,7 +17,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_serializer
+from pydantic import BaseModel, Field, PrivateAttr, RootModel, SecretStr, field_serializer
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -888,6 +888,95 @@ def test_a_rejecting_rule_without_properties_does_not_hold_removed_arguments(ana
     assert alive == [False]
 
 
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("edit", [False, True])
+def test_shallow_copy_keeps_a_serialized_media_marker(analytics, capture, emit_spans, edit):
+    args = {"photo": {"type": RootModel[str]("image"), "data": "aGVsbG8=", "label": "Ada"}}
+
+    def properties(args, result):
+        if edit:
+            args["photo"]["type"].root = "text"
+        return {"picked": dict(args["photo"])}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    expected = {"label": "Ada"} if edit else {"type": "image", "label": "Ada"}
+    assert analytics.one("looked_up")["properties"]["picked"] == expected
+    assert "aGVsbG8=" not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_shallow_copy_omits_the_payload_when_its_marker_serializer_failed(analytics, capture, emit_spans):
+    calls = []
+
+    class Marker:
+        def model_dump(self):
+            calls.append(True)
+            if len(calls) == 1:
+                raise ValueError("unavailable marker")
+            return "image"
+
+    args = {"photo": {"type": Marker(), "data": CANARY, "label": "PUBLIC"}}
+
+    report(
+        lambda args, result: {"picked": dict(args["photo"])},
+        args,
+        "ok",
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC"}
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("transform", [False, True])
+def test_rule_keeps_a_directly_selected_argument_model(analytics, capture, emit_spans, transform):
+    calls = []
+
+    class Person(BaseModel):
+        name: str
+
+        @field_serializer("name")
+        def serialize(self, value):
+            calls.append(value)
+            return value.upper() if transform else value
+
+    def properties(args, result):
+        return {"person": args["user"], "nested": [args["user"]]}
+
+    report(properties, {"user": Person(name="Ada")}, "ok", capture=capture, emit_spans=emit_spans)
+
+    props = analytics.one("looked_up")["properties"]
+    expected = {"name": "ADA" if transform else "Ada"}
+    assert props["person"] == expected
+    assert props["nested"] == [expected]
+    assert calls == ["Ada", "Ada"]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_deleted_dataclass_field_does_not_replace_the_argument_child_with_null(
+    analytics, capture, emit_spans
+):
+    @dataclass
+    class Person:
+        name: str
+        private: str
+
+    def properties(args, result):
+        del args["user"].private
+        return {"picked": args}
+
+    report(properties, {"user": Person("Ada", CANARY)}, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"user": {"name": "Ada"}}
+
+
 def test_serializer_scalars_in_stripped_media_are_not_scanned_before_when(analytics, monkeypatch):
     uri = "data:image/png;base64," + "a" * 1_000_000
     regex = _call_content._DATA_URI
@@ -1064,7 +1153,7 @@ def test_main_parity_for_mcp_media_and_opaque_scalars(analytics, monkeypatch, ca
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_main_parity_for_v1_handler_envelope(analytics, monkeypatch, capture):
+def test_v1_rule_does_not_serialize_the_handler_envelope_again(analytics, monkeypatch, capture):
     import serializer_capture_mcp as driver
 
     calls = []
@@ -1087,9 +1176,35 @@ def test_main_parity_for_v1_handler_envelope(analytics, monkeypatch, capture):
     rule = ToolRule("looked_up", properties=lambda a, r: {"envelope": envelope})
     middleware = driver._middleware(monkeypatch, True, rule)
     asyncio.run(driver.serve(middleware, True, 1, handler, mcp_wire({"value": "public"}), lambda: None))
-    assert calls == ["json", "python"]
-    # The client never received "handler", so the string guard leaves it out of the serialized envelope.
-    assert analytics.one("looked_up")["properties"]["envelope"]["structuredContent"] == {}
+    assert calls == ["json"]
+    assert "envelope" not in analytics.one("looked_up")["properties"]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_observed_rule_does_not_serialize_a_directly_selected_handler_child(
+    analytics, monkeypatch, capture, emit_spans, adapter
+):
+    calls = []
+
+    class Person(BaseModel):
+        name: str
+
+        @field_serializer("name")
+        def serialize(self, value):
+            calls.append(value)
+            return value
+
+    person = Person(name="PRIVATE")
+    rule = ToolRule("looked_up", properties=lambda args, result: {"picked": person, "label": "PUBLIC"})
+    configure(capture_content=capture, emit_spans=emit_spans)
+    serve_observed(adapter, monkeypatch, rule, {"user": person}, {"user": {"name": "PUBLIC"}})
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["label"] == "PUBLIC" and "picked" not in props
+    assert calls == (["PRIVATE"] if adapter == "python_mcp_v1" else [])
+    assert "PRIVATE" not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("capture", [True, False])
