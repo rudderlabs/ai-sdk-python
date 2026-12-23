@@ -18,6 +18,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
+from weakref import ReferenceType, ref
 
 from ._redact import MAX_CHARS, mask_builtin, mask_value
 
@@ -73,6 +74,10 @@ _OPAQUE = (
 class _ArgumentOutput:
     identity: int
     value: Any
+    witness: ReferenceType[Any] | None
+
+
+_ArgumentSeeds = dict[int, tuple[ReferenceType[Any] | None, Any]]
 
 
 def _argument_value(value: Any) -> Any:
@@ -94,7 +99,7 @@ class _Budget:
         self.sticky: dict[int, bool] | None = None
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
         self.charge_buffers = False
-        self.opaque_seeds: dict[int, Any] | None = None
+        self.opaque_seeds: _ArgumentSeeds | None = None
 
     def remember(self, source: Any, copy: Any, depth: int, before: int) -> None:
         if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
@@ -127,7 +132,7 @@ class _Budget:
     def omit_argument(self, value: Any) -> None:
         if self.opaque_seeds is not None:
             while type(value) is _ArgumentOutput:
-                self.opaque_seeds.setdefault(value.identity, _DROP)
+                self.opaque_seeds.setdefault(value.identity, (value.witness, _DROP))
                 value = value.value
 
     def is_bytes(self, v: Any) -> bool:
@@ -224,7 +229,7 @@ class _Pass:
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
         self.track_argument_outputs = False
-        self.argument_seed: tuple[Any, dict[int, Any]] | None = None
+        self.argument_seed: tuple[Any, _ArgumentSeeds] | None = None
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -246,8 +251,9 @@ class _Pass:
 
             report("internal", "content.capture", exc)
             self.serialized.add(id(value))
-            self.memo[id(value)] = (value, _NULL)
-            return _NULL
+            resolved = self._argument_output(value, _NULL)
+            self.memo[id(value)] = (value, resolved)
+            return resolved
         finally:
             self.nesting -= 1
 
@@ -259,10 +265,16 @@ class _Pass:
         mapping = plain_map
         live = self.live is not None and (plain_map or type(value) is list) and key not in self.kept_seeds
         memo = self.live if live and self.live is not None else self.memo
-        if self.argument_seed is not None and id(self.argument_seed[0]) in self.path:
-            seeds = self.argument_seed[1]
-            if key in seeds:
-                return seeds[key]
+        if (
+            self.argument_seed is not None
+            and id(self.argument_seed[0]) in self.path
+            and (seed := self.argument_seed[1].get(key)) is not None
+        ):
+            witness, saved = seed
+            if witness is not None and witness() is value:
+                return saved
+            current = self.memo.get(key)
+            return current[1] if current is not None and current[0] is value else _DROP
         if key in memo:
             return memo[key][1]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
@@ -384,13 +396,8 @@ class _Pass:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
                 mapping = type(resolved) is dict
-            if (
-                self.track_argument_outputs
-                and key in self.serialized
-                and not plain_map
-                and type(value) is not list
-            ):
-                resolved = _ArgumentOutput(key, resolved)
+            if key in self.serialized:
+                resolved = self._argument_output(value, resolved)
             if self.origins is not None and (mapping or (self.alias is not None and type(value) is list)):
                 output = _argument_value(resolved)
                 self.origins[id(output)] = ((output, value) if self.live is not None else None, key)
@@ -399,6 +406,15 @@ class _Pass:
             return resolved
         finally:
             self.path.remove(key)
+
+    def _argument_output(self, value: Any, resolved: Any) -> Any:
+        if not self.track_argument_outputs or type(value) is dict or type(value) is list:
+            return resolved
+        try:
+            witness = ref(value)
+        except TypeError:
+            witness = None
+        return _ArgumentOutput(id(value), resolved, witness)
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
@@ -443,7 +459,7 @@ def capture_value(
     capture: _Pass | None = None,
     budget: _Budget | None = None,
     stripped: dict[int, bool] | None = None,
-    opaque_seeds: dict[int, Any] | None = None,
+    opaque_seeds: _ArgumentSeeds | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     capture = capture or _Pass()
@@ -499,7 +515,7 @@ def capture_properties(
     stored_result: Any = _DROP,
     stripped: dict[int, bool] | None = None,
     keep_argument_seed: bool = False,
-    opaque_arguments: dict[int, Any] | None = None,
+    opaque_arguments: _ArgumentSeeds | None = None,
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
@@ -682,10 +698,10 @@ def _object_state(value: Any) -> Any:
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     if type(value) is _ArgumentOutput:
         if budget.opaque_seeds is not None:
-            budget.opaque_seeds.setdefault(value.identity, _DROP)
+            budget.opaque_seeds.setdefault(value.identity, (value.witness, _DROP))
         plain = _plain(value.value, budget, path, depth)
         if budget.opaque_seeds is not None and plain is not _DROP:
-            return _ArgumentOutput(value.identity, plain)
+            return _ArgumentOutput(value.identity, plain, value.witness)
         return plain
     return _plain_value(value, budget, path, depth)
 
@@ -1009,7 +1025,7 @@ def _strip_binary(
     if type(value) is _ArgumentOutput:
         output = _strip_binary(value.value, budget, intersect, merging)
         if budget is not None and budget.opaque_seeds is not None:
-            budget.opaque_seeds[value.identity] = output
+            budget.opaque_seeds[value.identity] = (value.witness, output)
         return output
     if isinstance(value, str):
         uri = _DATA_URI.match(value)

@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
-from ._call_content import CallContent, capture_call_content, trim_input_messages
+from ._call_content import CallContent, _ArgumentSeeds, capture_call_content, trim_input_messages
 from ._callbacks import callback_sequence, caller, in_error_handler, sdk_callback, sdk_pricing
 from ._capture import (
     NO_CAPTURE,
@@ -1811,7 +1811,7 @@ class _ToolCall:
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
     stripped_arg_ids: dict[int, bool] | None = None
-    opaque_args: dict[int, Any] | None = None
+    opaque_args: _ArgumentSeeds | None = None
     projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
@@ -4509,7 +4509,7 @@ class Interaction:
         capture = _Pass()  # one report: each call's arguments are their own captured value
         captured_args = []
         stripped_args: dict[int, dict[int, bool]] = {}
-        opaque_args: dict[int, dict[int, Any]] = {}
+        opaque_args: dict[int, _ArgumentSeeds] = {}
         if rules := _config.tool_rules:
             capture.track_argument_outputs = _capture_args is None or not any(
                 type(arg) is Projection for arg in capture_args

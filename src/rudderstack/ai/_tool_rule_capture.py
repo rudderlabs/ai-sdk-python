@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import types
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
 from hashlib import sha256
 from itertools import islice
 from typing import Any, cast
+from weakref import ReferenceType, ref
 
 from ._call_content import (
     _DROP,
@@ -125,8 +127,17 @@ class HandlerRecord:
     def __init__(self, structured: Any) -> None:
         self.containers: dict[int, _Container] = {}
         self.budget = _Budget()
+        self.envelope: ReferenceType[Any] | None = None
         self.fits = True
         self.add_root(structured)
+
+    @classmethod
+    def from_envelope(cls, envelope: Any) -> HandlerRecord:
+        """Observe the raw v1 result without keeping it alive until delivery."""
+        record = cls(handler_structured(envelope))
+        with suppress(TypeError):
+            record.envelope = ref(envelope)
+        return record
 
     def add_root(self, root: Any) -> None:
         self.fits = (
@@ -185,7 +196,37 @@ class HandlerRecord:
             return target.get(name, _DROP)
         return _DROP
 
-    def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any]) -> Any:
+    def pin(self, root: Any) -> dict[int, Any]:
+        """Hold recorded containers at their live paths for the accepted properties callback."""
+        pins: dict[int, Any] = {}
+        budget, fingerprint = _Budget(), _Fingerprints()
+        self._pin(root, (), pins, budget, fingerprint)
+        if self.envelope is not None and (envelope := self.envelope()) is not None:
+            self._pin(handler_structured(envelope), (), pins, budget, fingerprint)
+        return pins
+
+    def _pin(
+        self,
+        value: Any,
+        path: tuple[_Slot, ...],
+        pins: dict[int, Any],
+        budget: _Budget,
+        fingerprint: _Fingerprints,
+    ) -> None:
+        identity = id(value)
+        record = self.containers.get(identity)
+        kind = type(value)
+        if record is None or record.kind is not kind or record.path != path or identity in pins:
+            return
+        pins[identity] = value
+        items = value.items() if kind is dict else enumerate(value)
+        for key, item in items:
+            if not budget.take():
+                break
+            if id(item) in self.containers:
+                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint)
+
+    def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any], pins: dict[int, Any]) -> Any:
         long_names: dict[int, dict[_Name, str]] = {}
         visits: _Visits = {}
         fingerprint = _Fingerprints()
@@ -214,7 +255,7 @@ class HandlerRecord:
             if record.under_list:
                 return _DROP
             full, bounded = target
-            return self.match(record, value, copy(False), full, bounded, visits, fingerprint)
+            return self.match(record, value, copy(False), full, bounded, visits, fingerprint, pins)
 
         capture.live, capture.origins = {}, {}
         capture.recorded = self.containers.keys()
@@ -309,9 +350,11 @@ class HandlerRecord:
         target: Any,
         visits: _Visits,
         fingerprint: _Fingerprints,
+        pins: dict[int, Any],
     ) -> Any:
         if record.unplaced():
             return _DROP
+        verified = pins.get(id(value)) is value
         if type(value) is list and record.kind is list:
             if (
                 type(full) is not list
@@ -320,7 +363,18 @@ class HandlerRecord:
             ):
                 return _DROP
             items = [
-                self.member(record, index, raw, captured, whole, delivered, visits, fingerprint)
+                self.member(
+                    record,
+                    index,
+                    raw,
+                    captured,
+                    whole,
+                    delivered,
+                    visits,
+                    fingerprint,
+                    pins,
+                    verified=verified,
+                )
                 for index, (raw, captured, whole, delivered) in enumerate(
                     zip(value, live, full, target, strict=True)
                 )
@@ -351,10 +405,21 @@ class HandlerRecord:
             name = str.__str__(key)
             if name in current and name in target and name in full:
                 key, raw = current[name]
-                item = self.member(record, key, raw, captured, full[name], target[name], visits, fingerprint)
+                item = self.member(
+                    record,
+                    key,
+                    raw,
+                    captured,
+                    full[name],
+                    target[name],
+                    visits,
+                    fingerprint,
+                    pins,
+                    verified=verified,
+                )
                 if item is not _DROP:
                     matched[name] = item
-        if None not in before and not unknown:
+        if verified and None not in before and not unknown:
             media = _media_marker(resolved)
             for name, item in target.items():
                 if name not in full or fingerprint(name) in before or name in current:
@@ -375,11 +440,15 @@ class HandlerRecord:
         target: Any,
         visits: _Visits,
         fingerprint: _Fingerprints,
+        pins: dict[int, Any],
+        *,
+        verified: bool,
     ) -> Any:
         segment = _slot(record.kind, key, fingerprint)
         entry = record.entries.get(segment)
         if (
-            entry is not None
+            verified
+            and entry is not None
             and _scalar(type(raw))
             and _same(raw, live)
             and _same_entry(entry[0], key, fingerprint)
@@ -391,7 +460,7 @@ class HandlerRecord:
             if child.unplaced() or (child.under_list and record.kind is not list and not record.under_list):
                 return _DROP
             if child.path == (*record.path, segment):
-                return self.match(child, raw, live, full, target, visits, fingerprint)
+                return self.match(child, raw, live, full, target, visits, fingerprint, pins)
         return live if _equal(live, target) else _DROP
 
 

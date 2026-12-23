@@ -3094,6 +3094,7 @@ class _Middleware:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 return
+        pins = record.pin(result) if record is not None and record.containers else None
         if rule.properties is not None:
             try:
                 returned = rule.properties(dict(call.args), result)
@@ -3110,12 +3111,14 @@ class _Middleware:
                     delivered = functools.cache(delivered)
                     shared.alias = (result, delivered)
                 try:
-                    if record is not None and record.containers:
-                        detached = record.capture(shared, custom, delivered)
+                    if record is not None and pins is not None:
+                        detached = record.capture(shared, custom, delivered, pins)
                     else:
                         detached = byte_free(shared.resolve(custom))
                 finally:
                     shared.alias = None
+                    if pins is not None:
+                        pins.clear()
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v

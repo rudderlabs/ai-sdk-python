@@ -222,10 +222,11 @@ def test_added_media_marker_strips_unchanged_payload_from_captured_list(
         assert props["items"] == [{"mime_type": "image/png", "label": "live"}]
 
 
-def report(properties, args, result=None, *, when=None, capture=True, **reported):
+def report(properties, args, result=None, *, when=None, capture=True, emit_spans=False, **reported):
     """One direct tool report of ``lookup``; the rule's event is ``looked_up``."""
     configure(
         capture_content=capture,
+        emit_spans=emit_spans,
         event_rules={"tools": {"lookup": ToolRule("looked_up", when=when, properties=properties)}},
     )
     interaction = start_interaction(user_id="u", emit_prompt=False)
@@ -343,6 +344,73 @@ def test_a_serializer_lookup_that_fails_once_is_read_once(analytics):
     report(lambda args, result: {"picked": args}, value)
     assert Flaky.reads == 1
     assert analytics.one("looked_up")["properties"].get("picked") is None
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_nested_argument_lookup_failure_stays_null(analytics, capture, emit_spans):
+    reads, dumps = [], []
+
+    class Flaky:
+        @property
+        def model_dump(self):
+            reads.append(True)
+            if len(reads) == 1:
+                raise ValueError("private getter")
+            return self.serialize
+
+        def serialize(self):
+            dumps.append(True)
+            return CANARY
+
+    report(lambda args, result: {"picked": args}, {"child": Flaky()}, capture=capture, emit_spans=emit_spans)
+    assert reads == [True]
+    assert dumps == []
+    assert analytics.one("looked_up")["properties"]["picked"] == {"child": None}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_reused_argument_id_cannot_replay_seed(analytics, monkeypatch, capture, emit_spans):
+    """Force the ID reuse without depending on the interpreter's allocator."""
+    dumps = []
+
+    class Model:
+        __slots__ = ("value",)
+
+        def __init__(self, value):
+            self.value = value
+
+        def model_dump(self):
+            dumps.append(self.value)
+            return self.value
+
+    class WeakModel(Model):
+        __slots__ = ("__weakref__",)
+
+    class SlottedModel(Model):
+        __slots__ = ()
+
+    args = {"child": Model(CANARY), "slotted": SlottedModel("PUBLIC"), "weak": WeakModel("PUBLIC")}
+    recycled = object()
+
+    def identity(value):
+        return id(recycled) if type(value) is Model else id(value)
+
+    monkeypatch.setattr(_call_content, "id", identity, raising=False)
+
+    def properties(args, result):
+        del args["child"]
+        args["other"] = Model("PUBLIC")
+        return {"picked": args}
+
+    report(properties, args, args, capture=capture, emit_spans=emit_spans)
+    assert analytics.one("looked_up")["properties"]["picked"] == dict.fromkeys(
+        ("slotted", "weak", "other"), "PUBLIC"
+    )
+    assert dumps == [CANARY, "PUBLIC", "PUBLIC", "PUBLIC", "PUBLIC", "PUBLIC"]
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -533,23 +601,42 @@ def test_mcp_v1_reads_the_handler_root_only_once_before_when(analytics, monkeypa
 
 @pytest.mark.parametrize("adapter", MCP_ADAPTERS)
 @pytest.mark.parametrize("capture", [True, False])
-def test_mcp_a_handler_record_does_not_pin_removed_containers(analytics, monkeypatch, adapter, capture):
-    structured = {"items": [["old"]]}
-    identity = id(structured["items"][0])
+@pytest.mark.parametrize("accept", [True, False])
+def test_mcp_removed_containers_are_only_pinned_during_accepted_rule_capture(
+    analytics, monkeypatch, adapter, capture, accept
+):
+    class Payload(BaseModel):
+        label: str = "old"
+
+    structured = {"items": [[Payload()]]}
+    witness = weakref.ref(structured["items"][0][0])
     retained = []
 
-    def properties(args, result):
+    def remove(result):
         structured["items"].clear()
         result["items"].clear()
-        retained.append(any(id(obj) == identity for obj in gc.get_objects()))
+        retained.append(witness() is not None)
+
+    def when(args, result):
+        if not accept:
+            remove(result)
+        return accept
+
+    def properties(args, result):
+        remove(result)
         return {"fresh": [{"id": "new", "note": str(i)} for i in range(64)]}
 
     delivered = {"items": [["old-delivered"]]}
     configure(capture_content=capture)
-    serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties=properties), structured, delivered)
-    assert retained == [False]
-    props = analytics.one("looked_up")["properties"]
-    assert "fresh" not in props or props["fresh"] == [{"id": "new", "note": str(i)} for i in range(64)]
+    rule = ToolRule("looked_up", properties=properties, when=when)
+    serve_observed(adapter, monkeypatch, rule, structured, delivered)
+    assert retained == [accept]
+    assert witness() is None
+    if accept:
+        props = analytics.one("looked_up")["properties"]
+        assert props["fresh"] == [{"id": "new", "note": str(i)} for i in range(64)]
+    else:
+        assert not analytics.named("looked_up")
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2047,6 +2134,64 @@ async def test_mcp_replaced_write_does_not_serialize_omitted_model(
     assert (received.structuredContent if V1 else received.structured_content) == delivered
     assert calls == []
     assert analytics.one("looked_up")["properties"]["picked"] == delivered
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("payload_kind", ["structured", "text"])
+async def test_reused_mcp_row_id_does_not_merge_delivered_fields(analytics, capture, payload_kind):
+    await _check_mcp_fresh_row(analytics, capture, payload_kind, replace=False)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("payload_kind", ["structured", "text"])
+async def test_mcp_row_replacement_does_not_merge_delivered_fields(analytics, capture, payload_kind):
+    await _check_mcp_fresh_row(analytics, capture, payload_kind, replace=True)
+
+
+async def _check_mcp_fresh_row(analytics, capture, payload_kind, *, replace):
+    from test_serializer_mcp_delivery import V1, Server, connect_replacing, types
+
+    if V1:
+        pytest.skip("MCP 2.x middleware")
+    from rudderstack.ai import mcp as rmcp
+
+    async def list_tools(*args):
+        return types.ListToolsResult(tools=[types.Tool(name="lookup", input_schema={"type": "object"})])
+
+    async def handler(*args):
+        if payload_kind == "structured":
+            return types.CallToolResult(content=[], structured_content={"row": {"id": 1}})
+        return types.CallToolResult(content=[types.TextContent(type="text", text='{"row": {"id": 1}}')])
+
+    async def outer(ctx, call_next):
+        result = await call_next(ctx)
+        if ctx.method == "tools/call":
+            if payload_kind == "structured":
+                return {**result, "structuredContent": {"row": {"id": 1, "extra": "delivered"}}}
+            return {
+                **result,
+                "content": [{"type": "text", "text": '{"row": {"id": 1, "extra": "delivered"}}'}],
+            }
+        return result
+
+    def properties(args, result):
+        if replace:
+            result["row"] = {"id": 1}
+            return {"picked": result["row"]}
+        del result["row"]
+        return {"picked": {"id": 1}}
+
+    server = Server("row-identity", on_call_tool=handler, on_list_tools=list_tools)
+    server.middleware.append(outer)
+    rule = ToolRule("looked_up", properties=properties)
+    rmcp.wrap_mcp_server(server, capture_content=capture, event_rules={"tools": {"lookup": rule}})
+    async with connect_replacing(server, None) as (client, _):
+        received = await client.call_tool("lookup", {})
+    delivered = (
+        received.structured_content if payload_kind == "structured" else json.loads(received.content[0].text)
+    )
+    assert delivered == {"row": {"id": 1, "extra": "delivered"}}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
 
 
 @pytest.mark.parametrize("capture", [True, False])
