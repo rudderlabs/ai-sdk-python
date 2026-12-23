@@ -14,6 +14,8 @@ from weakref import ReferenceType, ref
 
 from ._call_content import (
     _DROP,
+    _MEDIA_KEYS,
+    _MEDIA_TYPES,
     _PAYLOAD_KEYS,
     MAX_DEPTH,
     _Budget,
@@ -186,8 +188,13 @@ class HandlerRecord:
         if parent is None:
             return root
         target = self.at(root, parent, long_names, fingerprint)
+        return self.field(target, _saved_name(parent.entries[record.path[-1]][0]), long_names, fingerprint)
+
+    @staticmethod
+    def field(
+        target: Any, name: _Name | None, long_names: dict[int, dict[_Name, str]], fingerprint: _Fingerprints
+    ) -> Any:
         if type(target) is dict:
-            name = _saved_name(parent.entries[record.path[-1]][0])
             if isinstance(name, bytes):
                 if id(target) not in long_names:
                     long_names[id(target)] = {
@@ -233,6 +240,14 @@ class HandlerRecord:
         long_names: dict[int, dict[_Name, str]] = {}
         visits: _Visits = {}
         fingerprint = _Fingerprints()
+        opaque: dict[int, tuple[_Container, _Name | None] | None] = {}
+        for container in self.containers.values():
+            for key, (kind, identity, _) in container.entries.values():
+                if not _scalar(kind) and identity not in self.containers:
+                    if identity in opaque or container.kind is not dict or container.under_list:
+                        opaque[identity] = None
+                    else:
+                        opaque[identity] = (container, _saved_name(key))
 
         @cache
         def detached() -> Any:
@@ -242,10 +257,16 @@ class HandlerRecord:
 
         def delivery(identity: int, depth: int, remaining: int) -> tuple[Any, int]:
             record = self.containers.get(identity)
-            if record is None or record.under_list:
+            if record is not None and not record.under_list:
+                full = self.at(detached(), record, long_names, fingerprint)
+                target = delivered() if record.parent is None else full
+            elif (leaf := opaque.get(identity)) is not None and not leaf[0].unplaced():
+                parent, name = leaf
+                full = target = self.field(
+                    self.at(detached(), parent, long_names, fingerprint), name, long_names, fingerprint
+                )
+            else:
                 return _DROP, remaining
-            full = self.at(detached(), record, long_names, fingerprint)
-            target = delivered() if record.parent is None else full
             position = _Budget()
             position.charge_buffers = True
             position.left = min(position.left, remaining)
@@ -254,6 +275,11 @@ class HandlerRecord:
         def intersect(value: Any, target: Any, copy: Callable[[bool], Any]) -> Any:
             record = self.containers.get(id(value))
             if record is None or record.kind is not type(value):
+                if id(value) in opaque:
+                    if target is _DROP:
+                        return _DROP
+                    live = copy(False)
+                    return live if _capture_equal(live, target[1]) else _DROP
                 return copy(True)
             if record.under_list:
                 return _DROP
@@ -261,13 +287,7 @@ class HandlerRecord:
             return self.match(record, value, copy(False), full, bounded, visits, fingerprint, pins)
 
         capture.live, capture.origins = {}, {}
-        recorded = set(self.containers)
-        recorded.update(
-            identity
-            for container in self.containers.values()
-            for _, (kind, identity, _) in container.entries.values()
-            if not _scalar(kind)
-        )
+        recorded = set(self.containers).union(opaque)
         if self.envelope is not None and (envelope := self.envelope()) is not None:
             recorded.add(id(envelope))
         capture.recorded = recorded
@@ -433,11 +453,22 @@ class HandlerRecord:
                     matched[name] = item
         if verified and None not in before and not unknown:
             media = _media_marker(resolved)
+            recorded_type = record.entries.get("type")
+            if recorded_type is not None and recorded_type[1][0] is str:
+                media |= recorded_type[1][1] in _MEDIA_TYPES
+            media |= not _MEDIA_KEYS.isdisjoint(before)
+            stripped = {
+                entry[1]
+                for key, entry in record.entries.values()
+                if media and _saved_name(key) in _PAYLOAD_KEYS and entry[0] is str
+            }
             for name, item in target.items():
                 if name not in full or fingerprint(name) in before or name in current:
                     continue
                 if name == "data" and _is_bytes({"type": resolved.get("type"), "data": item}):
                     return _DROP
+                if isinstance(item, str) and fingerprint(item) in stripped:
+                    continue
                 if not (media and name in _PAYLOAD_KEYS):
                     matched[name] = item
         return matched

@@ -2712,3 +2712,252 @@ def test_a_rejecting_rule_with_properties_does_not_hold_removed_arguments(analyt
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert alive == [False]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("shape", ["map", "list", "row"])
+@pytest.mark.parametrize("editor", ["application", "rule"])
+def test_argument_uri_body_stays_stripped_after_prefix_removal(analytics, capture, emit_spans, shape, editor):
+    @dataclass
+    class Row:
+        uri: str
+
+    uri = f"data:image/png;base64,{CANARY}"
+    args = {"value": {"map": uri, "list": [uri], "row": [Row(uri)]}[shape], "label": "PUBLIC"}
+
+    def strip_prefix():
+        if shape == "map":
+            args["value"] = args["value"].split(",", 1)[1]
+        elif shape == "list":
+            args["value"][0] = args["value"][0].split(",", 1)[1]
+        else:
+            row = args["value"][0]
+            row.uri = row.uri.split(",", 1)[1]
+
+    def properties(args, result):
+        if editor == "rule":
+            strip_prefix()
+        return {"picked": args}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if editor == "application":
+        strip_prefix()
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+
+    mime = "data:image/png"
+    expected = {"map": mime, "list": [mime], "row": [{"uri": mime}]}[shape]
+    assert analytics.one("looked_up")["properties"]["picked"] == {"value": expected, "label": "PUBLIC"}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_observed_media_payload_moved_by_middleware_stays_stripped(
+    analytics, monkeypatch, capture, emit_spans, adapter
+):
+    handler = {"value": [{"type": "image", "base64": CANARY, "label": "PUBLIC"}]}
+    delivered = {"value": [{"type": "image", "moved": CANARY, "label": "PUBLIC"}]}
+    configure(capture_content=capture, emit_spans=emit_spans)
+    serve_observed(
+        adapter,
+        monkeypatch,
+        ToolRule("looked_up", lambda args, result: {"picked": handler}),
+        handler,
+        delivered,
+    )
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "value": [{"type": "image", "label": "PUBLIC"}]
+    }
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("marker", ["image", "audio", "file"])
+def test_argument_media_payload_moved_to_sibling_stays_stripped(analytics, capture, emit_spans, marker):
+    args = {"part": {"type": marker, "base64": CANARY, "label": "PUBLIC"}}
+
+    def properties(args, result):
+        part = args["part"]
+        args["moved"] = part.pop("base64")
+        return {"picked": dict(args), "label": "PUBLIC"}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"part": {"type": marker, "label": "PUBLIC"}}
+    assert props["label"] == "PUBLIC"
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("shape", ["dict", "list"])
+def test_stripped_argument_container_and_nested_text_cannot_be_reused(analytics, capture, emit_spans, shape):
+    inner = {"private": CANARY}
+    payload = inner if shape == "dict" else [inner]
+    args = {"part": {"type": "image", "data": payload, "label": "PUBLIC"}}
+
+    def properties(args, result):
+        part = args["part"]
+        moved = part.pop("data")
+        copied_text = (" " + inner["private"])[1:]
+        return {"picked": {"moved": moved, "copied": [copied_text], "label": part["label"]}}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"copied": [], "label": "PUBLIC"}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_uri_body_stays_stripped_when_argument_list_is_resized(analytics, capture, emit_spans):
+    uri = f"data:image/png;base64,{CANARY}"
+    args = {"items": [uri, "PUBLIC"]}
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda args, _: {"picked": args})}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    body = uri.partition(",")[2]
+    args["items"][:] = ["PUBLIC", body, body]
+    args["moved"] = body
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"items": ["data:image/png", "PUBLIC"]}
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_changed_media_model_keeps_verified_public_field(analytics, capture, emit_spans):
+    calls = []
+
+    class Part(BaseModel):
+        type: str = "image"
+        data: str = CANARY
+        label: str = "PUBLIC"
+
+        @field_serializer("label")
+        def dump_label(self, label):
+            calls.append(label)
+            return label
+
+    def properties(args, result):
+        args["part"].type = "text"
+        return {"picked": args["part"]}
+
+    report(properties, {"part": Part()}, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC", "type": "text"}
+    assert calls == ["PUBLIC", "PUBLIC"]
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("placement", ["root", "nested", "separate"])
+def test_failed_argument_serializer_can_recover_in_result_report(analytics, capture, emit_spans, placement):
+    calls = []
+
+    class Recovering:
+        def model_dump(self):
+            calls.append(True)
+            if len(calls) == 1:
+                raise ValueError("not ready")
+            return {"ok": True}
+
+    value = Recovering()
+    report(
+        lambda args, result: {"picked": value, "nested": {"value": value}},
+        value if placement == "root" else {"value": value},
+        "ok" if placement == "separate" else value,
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"ok": True}
+    assert props["nested"] == {"value": {"ok": True}}
+    assert props["result_size_bytes"] == (2 if placement == "separate" else len('{"ok":true}'))
+    assert calls == [True, True]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+@pytest.mark.parametrize("shape", [tuple, type("ListSubclass", (list,), {})])
+@pytest.mark.parametrize("envelope", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+def test_observed_non_plain_rows_require_a_delivery_match(
+    analytics, monkeypatch, capture, emit_spans, adapter, shape, envelope, changed
+):
+    rows = shape([{"type": "image", "data": CANARY, "label": "PUBLIC"}])
+
+    class Envelope:
+        def model_dump(self):
+            return {"rows": rows}
+
+    configure(capture_content=capture, emit_spans=emit_spans)
+    serve_observed(
+        adapter,
+        monkeypatch,
+        ToolRule("looked_up", properties=lambda args, result: {"picked": Envelope() if envelope else rows}),
+        {"rows": rows},
+        {"rows": [{"type": "image", "data": CANARY, "label": "DELIVERED" if changed else "PUBLIC"}]},
+    )
+
+    props = analytics.one("looked_up")["properties"]
+    expected = [{"type": "image", "label": "PUBLIC"}]
+    if changed:
+        assert props.get("picked") == ({} if envelope else None)
+    else:
+        assert props["picked"] == ({"rows": expected} if envelope else expected)
+    assert CANARY not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_a_withheld_buffer_does_not_shift_a_public_list_sibling(analytics, capture, emit_spans):
+    def properties(args, result):
+        del args["items"][0]["type"]
+        return {"picked": dict(args)}
+
+    args = {"items": [{"type": "Buffer", "data": [65, 66, 67]}, {"label": "PUBLIC"}]}
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"items": [None, {"label": "PUBLIC"}]}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("kind", [bytes, bytearray, memoryview])
+def test_rule_cannot_move_decoded_argument_buffer_to_a_sibling(analytics, capture, emit_spans, kind):
+    def properties(args, result):
+        args["moved"] = bytes(args.pop("value")).decode()
+        return {"picked": args}
+
+    report(
+        properties,
+        {"value": kind(CANARY.encode()), "label": "PUBLIC"},
+        "ok",
+        capture=capture,
+        emit_spans=emit_spans,
+        when=lambda args, result: True,
+    )
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC"}
+    assert CANARY not in json.dumps(analytics.events)
