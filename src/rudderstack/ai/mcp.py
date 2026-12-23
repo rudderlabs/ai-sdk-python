@@ -3094,7 +3094,8 @@ class _Middleware:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 return
-        pins = record.pin(result) if record is not None and record.containers else None
+        memo = None if rule.when is None else capture.memo if capture is not None else {}
+        pins = record.pin(result, memo) if record is not None and record.containers else None
         if rule.properties is not None:
             try:
                 returned = rule.properties(dict(call.args), result)

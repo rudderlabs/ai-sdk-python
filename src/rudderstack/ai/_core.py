@@ -4522,7 +4522,7 @@ class Interaction:
                 opaque = None
                 if rule is not None and rule.properties is not None:
                     stripped = stripped_args[index] = {}
-                    if capture.track_argument_outputs and (type(arg) is dict or type(arg) is list):
+                    if capture.track_argument_outputs:
                         opaque = opaque_args[index] = {}
                 captured_args.append(
                     capture_value({"value": arg}, capture=capture, stripped=stripped, opaque_seeds=opaque)

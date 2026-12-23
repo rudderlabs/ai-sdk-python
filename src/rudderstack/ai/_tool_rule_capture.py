@@ -196,13 +196,13 @@ class HandlerRecord:
             return target.get(name, _DROP)
         return _DROP
 
-    def pin(self, root: Any) -> dict[int, Any]:
-        """Hold recorded containers at their live paths for the accepted properties callback."""
+    def pin(self, root: Any, memo: dict[int, tuple[Any, Any]] | None) -> dict[int, Any]:
+        """Pin live containers; after a user gate, an ID alone cannot prove a child survived."""
         pins: dict[int, Any] = {}
         budget, fingerprint = _Budget(), _Fingerprints()
-        self._pin(root, (), pins, budget, fingerprint)
+        self._pin(root, (), pins, budget, fingerprint, memo)
         if self.envelope is not None and (envelope := self.envelope()) is not None:
-            self._pin(handler_structured(envelope), (), pins, budget, fingerprint)
+            self._pin(handler_structured(envelope), (), pins, budget, fingerprint, memo)
         return pins
 
     def _pin(
@@ -212,19 +212,21 @@ class HandlerRecord:
         pins: dict[int, Any],
         budget: _Budget,
         fingerprint: _Fingerprints,
+        memo: dict[int, tuple[Any, Any]] | None,
     ) -> None:
         identity = id(value)
         record = self.containers.get(identity)
         kind = type(value)
         if record is None or record.kind is not kind or record.path != path or identity in pins:
             return
-        pins[identity] = value
+        if memo is None or ((captured := memo.get(identity)) is not None and captured[0] is value):
+            pins[identity] = value
         items = value.items() if kind is dict else enumerate(value)
         for key, item in items:
             if not budget.take():
                 break
             if id(item) in self.containers:
-                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint)
+                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint, memo)
 
     def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any], pins: dict[int, Any]) -> Any:
         long_names: dict[int, dict[_Name, str]] = {}

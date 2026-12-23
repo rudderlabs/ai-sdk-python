@@ -14,7 +14,7 @@ import logging
 import re
 import types
 from collections.abc import Callable, Mapping, Sequence, Set
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -75,9 +75,10 @@ class _ArgumentOutput:
     identity: int
     value: Any
     witness: ReferenceType[Any] | None
+    cost: int
 
 
-_ArgumentSeeds = dict[int, tuple[ReferenceType[Any] | None, Any]]
+_ArgumentSeeds = dict[int, _ArgumentOutput]
 
 
 def _argument_value(value: Any) -> Any:
@@ -128,12 +129,6 @@ class _Budget:
             origin = self.origins.get(id(value))
             return origin is not None and self.sticky.get(origin[1], False)
         return False
-
-    def omit_argument(self, value: Any) -> None:
-        if self.opaque_seeds is not None:
-            while type(value) is _ArgumentOutput:
-                self.opaque_seeds.setdefault(value.identity, (value.witness, _DROP))
-                value = value.value
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -229,6 +224,7 @@ class _Pass:
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
         self.track_argument_outputs = False
+        self.argument_outputs: _ArgumentSeeds | None = None
         self.argument_seed: tuple[Any, _ArgumentSeeds] | None = None
 
     def clear(self) -> None:
@@ -251,7 +247,7 @@ class _Pass:
 
             report("internal", "content.capture", exc)
             self.serialized.add(id(value))
-            resolved = self._argument_output(value, _NULL)
+            resolved = self._argument_output(value, _NULL, 0)
             self.memo[id(value)] = (value, resolved)
             return resolved
         finally:
@@ -265,16 +261,21 @@ class _Pass:
         mapping = plain_map
         live = self.live is not None and (plain_map or type(value) is list) and key not in self.kept_seeds
         memo = self.live if live and self.live is not None else self.memo
-        if (
-            self.argument_seed is not None
-            and id(self.argument_seed[0]) in self.path
-            and (seed := self.argument_seed[1].get(key)) is not None
-        ):
-            witness, saved = seed
-            if witness is not None and witness() is value:
-                return saved
-            current = self.memo.get(key)
-            return current[1] if current is not None and current[0] is value else _DROP
+        if self.argument_seed is not None and (seed := self.argument_seed[1].get(key)) is not None:
+            if depth >= MAX_DEPTH or key in self.path:
+                return _DROP
+            root = self.argument_seed[0]
+            if seed.value is _NULL or seed.value is None:
+                return seed.value
+            if seed.value is not _DROP and (
+                value is root or (seed.witness is not None and seed.witness() is value)
+            ):
+                if id(root) in self.path:
+                    return seed.value
+                if (current := memo.get(key)) is not None and current[0] is value:
+                    return current[1]
+            self.budget.take(seed.cost)
+            return _DROP
         if key in memo:
             return memo[key][1]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
@@ -316,6 +317,7 @@ class _Pass:
             dump = getattr(value, "model_dump", None)
             legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
             if callable(dump) or legacy:
+                before = self.budget.left
                 if (
                     self.recorded is not None
                     and key not in self.dumped
@@ -352,6 +354,7 @@ class _Pass:
                 finally:
                     marker.active = False
                     _running.reset(token)
+                resolved = self._argument_output(value, resolved, before - self.budget.left)
             elif isinstance(value, Mapping):
                 mapping = True
                 resolved = {}
@@ -396,8 +399,6 @@ class _Pass:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
                 mapping = type(resolved) is dict
-            if key in self.serialized:
-                resolved = self._argument_output(value, resolved)
             if self.origins is not None and (mapping or (self.alias is not None and type(value) is list)):
                 output = _argument_value(resolved)
                 self.origins[id(output)] = ((output, value) if self.live is not None else None, key)
@@ -407,14 +408,19 @@ class _Pass:
         finally:
             self.path.remove(key)
 
-    def _argument_output(self, value: Any, resolved: Any) -> Any:
+    def _argument_output(self, value: Any, resolved: Any, cost: int) -> Any:
         if not self.track_argument_outputs or type(value) is dict or type(value) is list:
             return resolved
         try:
             witness = ref(value)
         except TypeError:
             witness = None
-        return _ArgumentOutput(id(value), resolved, witness)
+        identity = id(value)
+        output = _ArgumentOutput(identity, resolved, witness, cost)
+        if self.argument_outputs is not None:
+            fallback = _NULL if resolved is _NULL else _DROP
+            self.argument_outputs.setdefault(identity, replace(output, value=fallback))
+        return output
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
@@ -464,10 +470,12 @@ def capture_value(
     """Serialize once per identity, project, then detach and strip bytes in one report."""
     capture = capture or _Pass()
     capture.stripped = stripped
+    capture.argument_outputs = opaque_seeds
     try:
         resolved = capture.resolve(value)
     finally:
         capture.stripped = None
+        capture.argument_outputs = None
     if resolved is _DROP:
         return None
     if project is not None:
@@ -558,6 +566,7 @@ def capture_properties(
         custom = capture.resolve(properties)
     finally:
         capture.live = None
+        capture.argument_seed = None
     copied = None
     if stripped:
         copied = _Budget()
@@ -697,11 +706,13 @@ def _object_state(value: Any) -> Any:
 
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     if type(value) is _ArgumentOutput:
-        if budget.opaque_seeds is not None:
-            budget.opaque_seeds.setdefault(value.identity, (value.witness, _DROP))
+        if budget.opaque_seeds is not None and value.identity not in budget.opaque_seeds:
+            budget.opaque_seeds[value.identity] = replace(
+                value, value=_NULL if value.value is _NULL else _DROP
+            )
         plain = _plain(value.value, budget, path, depth)
         if budget.opaque_seeds is not None and plain is not _DROP:
-            return _ArgumentOutput(value.identity, plain, value.witness)
+            return replace(value, value=plain)
         return plain
     return _plain_value(value, budget, path, depth)
 
@@ -752,7 +763,6 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
             if (not budget.charge_buffers and budget.is_bytes(item)) or budget.drops(item):
                 budget.stripped_map(item, drop=True)
                 budget.remember(item, None, depth + 1, budget.left)
-                budget.omit_argument(item)
                 continue
             if id(item) in inner:
                 continue
@@ -1025,7 +1035,7 @@ def _strip_binary(
     if type(value) is _ArgumentOutput:
         output = _strip_binary(value.value, budget, intersect, merging)
         if budget is not None and budget.opaque_seeds is not None:
-            budget.opaque_seeds[value.identity] = (value.witness, output)
+            budget.opaque_seeds[value.identity] = replace(value, value=output)
         return output
     if isinstance(value, str):
         uri = _DATA_URI.match(value)
