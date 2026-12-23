@@ -4501,7 +4501,7 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import _Pass, capture_value
+        from ._call_content import Projection, _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
@@ -4511,6 +4511,10 @@ class Interaction:
         stripped_args: dict[int, dict[int, bool]] = {}
         opaque_args: dict[int, dict[int, Any]] = {}
         if rules := _config.tool_rules:
+            capture.track_argument_outputs = _capture_args is None or not any(
+                type(arg) is Projection for arg in capture_args
+            )
+            capture.origins = {}
             for index, arg in enumerate(capture_args):
                 name = names[index] if index < len(names) else None
                 rule = rules.get(str.__str__(name)) if name is not None else None
@@ -4518,16 +4522,8 @@ class Interaction:
                 opaque = None
                 if rule is not None and rule.properties is not None:
                     stripped = stripped_args[index] = {}
-                    if type(arg) is dict or type(arg) is list:
+                    if capture.track_argument_outputs and (type(arg) is dict or type(arg) is list):
                         opaque = opaque_args[index] = {}
-                        if capture.opaque_outputs is None:
-                            capture.opaque_outputs = {}
-                    if capture.origins is None:
-                        capture.origins = {
-                            id(output): (None, identity)
-                            for identity, (source, output) in capture.memo.items()
-                            if type(source) is dict
-                        }
                 captured_args.append(
                     capture_value({"value": arg}, capture=capture, stripped=stripped, opaque_seeds=opaque)
                 )

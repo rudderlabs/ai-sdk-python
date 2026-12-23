@@ -6,8 +6,9 @@ import gc
 import hashlib
 import importlib
 import json
+import tracemalloc
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -1164,6 +1165,126 @@ async def test_mcp_normalized_key_collision_keeps_matching_fields(analytics, cap
     assert CANARY not in json.dumps(analytics.events)
 
 
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("case", ["empty", "empty_edited", "grown"])
+async def test_mcp_matches_replaced_write(analytics, monkeypatch, capture, case):
+    from rudderstack.ai import _tool_rule_capture
+    from rudderstack.ai import mcp as rmcp
+    from test_serializer_mcp_delivery import V1, connect_replacing, structured_server
+
+    handler = {
+        "empty": {},
+        "empty_edited": {},
+        "grown": {"keep": {"nested": "visible"}},
+    }[case]
+    delivered = {"only_middleware": "visible"} if not handler else handler.copy()
+    if case == "empty_edited":
+        delivered["edited"] = CANARY
+    names_visited = 0
+    name = _tool_rule_capture._name
+
+    def counted(key):
+        nonlocal names_visited
+        if type(key) is str and key.startswith("noise_"):
+            names_visited += 1
+        return name(key)
+
+    monkeypatch.setattr(_tool_rule_capture, "_name", counted)
+
+    def properties(args, result):
+        if case == "grown":
+            result.update((f"noise_{index}", index) for index in range(MAX_NODES * 2))
+        elif case == "empty_edited":
+            result["edited"] = "redacted"
+        return {"picked": result}
+
+    server = structured_server(handler)
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    async with connect_replacing(server, mcp_wire(delivered)) as (client, wrapper):
+        wrapper.armed = True
+        received = await client.call_tool("lookup", {})
+    assert (received.structuredContent if V1 else received.structured_content) == delivered
+    expected = {"only_middleware": "visible"} if case == "empty_edited" else delivered
+    assert analytics.one("looked_up")["properties"]["picked"] == expected
+    assert names_visited <= MAX_NODES
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize(
+    ("marker", "data", "expected"),
+    [
+        ({"type": "image"}, CANARY, {"label": "public"}),
+        ({"mime_type": "image/png"}, CANARY, {"label": "public"}),
+        ({"type": "Buffer"}, [1, 2, 3], None),
+        ({"type": "Buffer"}, "ordinary text", {"label": "public", "data": "ordinary text"}),
+    ],
+)
+async def test_middleware_only_payload_obeys_the_rule_edited_media_marker(
+    analytics, capture, marker, data, expected
+):
+    from rudderstack.ai import mcp as rmcp
+    from test_serializer_mcp_delivery import V1, connect_replacing, structured_server
+
+    handler = {"row": {"label": "public"}}
+    delivered = {"row": {"label": "public", "data": data}}
+
+    def properties(args, result):
+        result["row"].update(marker)
+        return {"picked": result, "row": result["row"], "sibling": "safe"}
+
+    server = structured_server(handler)
+    rmcp.wrap_mcp_server(
+        server, capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}}
+    )
+    async with connect_replacing(server, mcp_wire(delivered)) as (client, wrapper):
+        wrapper.armed = True
+        received = await client.call_tool("lookup", {})
+    assert (received.structuredContent if V1 else received.structured_content) == delivered
+    props = analytics.one("looked_up")["properties"]
+    assert props["sibling"] == "safe"
+    if expected is None:
+        assert props["picked"] == {} and "row" not in props
+    else:
+        assert props["picked"] == {"row": expected}
+        assert props["row"] == expected
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_mcp_rule_does_not_refingerprint_aliased_long_text(analytics, monkeypatch, accepted):
+    from rudderstack.ai import _tool_rule_capture
+    from rudderstack.ai import mcp as rmcp
+    from test_mcp_error_message import connect
+    from test_serializer_mcp_delivery import structured_server
+
+    shared = "z" * (1 << 20)
+    fingerprints = []
+    fingerprint = _tool_rule_capture._text
+
+    def counted(value):
+        if len(value) == len(shared):
+            fingerprints.append(len(value))
+        return fingerprint(value)
+
+    monkeypatch.setattr(_tool_rule_capture, "_text", counted)
+    server = structured_server({"items": [shared] * 32})
+    property_reads = []
+
+    def properties(args, result):
+        property_reads.append(True)
+        return {"picked": result["items"]}
+
+    rule = ToolRule("looked_up", properties, when=lambda *_: accepted)
+    rmcp.wrap_mcp_server(server, capture_content=False, event_rules={"tools": {"lookup": rule}})
+    async with connect(server, "legacy") as client:
+        await client.call_tool("lookup", {})
+    assert bool(analytics.named("looked_up")) is accepted
+    assert property_reads == ([True] if accepted else [])
+    assert analytics.one("mcp_tool_called")["properties"]["result_size_bytes"] > 32 * len(shared)
+    assert sum(fingerprints) <= (3 if accepted else 2) * len(shared)
+
+
 async def _call_tool_over_transport(server, transport, replacement=None):
     from test_serializer_mcp_delivery import V1, connect_replacing
 
@@ -1528,7 +1649,8 @@ def test_mcp_tuple_mismatch_omits_the_containing_list(analytics, monkeypatch, ca
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_a_late_named_tool_keeps_its_argument_snapshot(analytics, capture):
+@pytest.mark.parametrize("name_first", [True, False])
+def test_a_tool_named_in_a_separate_report_keeps_its_argument_snapshot(analytics, capture, name_first):
     args = {"id": 1}
 
     def properties(args, result):
@@ -1537,24 +1659,144 @@ def test_a_late_named_tool_keeps_its_argument_snapshot(analytics, capture):
 
     configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
     interaction = start_interaction(user_id="u", emit_prompt=False)
-    interaction.record_tool_call(tool_call_ids=["t"], tool_args=[args])
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+    reports = [{"tool_names": ["lookup"]}, {"tool_args": [args]}]
+    for details in reports if name_first else reversed(reports):
+        interaction.record_tool_call(tool_call_ids=["t"], **details)
     interaction.record_tool_result("t", result="ok")
     interaction.end()
     assert analytics.one("looked_up")["properties"]["picked"] == {"id": 1}
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_rule_cannot_revive_a_dropped_buffer(analytics, capture):
-    args = {"buffer": {"type": "Buffer", "data": [1, 2, 3]}}
+@pytest.mark.parametrize("marker", ["image", "Buffer"])
+@pytest.mark.parametrize("outcome", ["success", "error", "timeout", "cancelled", "empty", "unknown"])
+def test_rule_cannot_revive_a_stripped_object_payload(analytics, capture, marker, outcome):
+    @dataclass(slots=True)
+    class Part:
+        type: str
+        data: Any
+
+    class NativePart:
+        def __init__(self, kind, data):
+            self.type = kind
+            self.data = data
+
+    buffer = marker == "Buffer"
+    data = [1, 2, 3] if buffer else CANARY
+    args = {"parts": [Part(marker, data), NativePart(marker, data)]}
 
     def properties(args, result):
-        del args["buffer"]["type"]
-        args["buffer"]["data"] = CANARY
+        allocations = {str(index): {"hold": index} for index in range(64)}
+        for part in args["parts"]:
+            part.type = "text"
+        return {"picked": args, "count": len(allocations)}
+
+    configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if outcome in {"error", "timeout", "cancelled"}:
+        interaction.record_tool_result("t", error=True, error_type=outcome)
+    elif outcome != "unknown":
+        interaction.record_tool_result("t", result=None if outcome == "empty" else "ok")
+    interaction.end()
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"parts": [] if buffer else [{"type": "text"}] * 2}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("echo", ["unrelated", "child", "root", "wrapper"])
+def test_rule_argument_serializers_keep_their_snapshot_when_result_aliases_them(analytics, capture, echo):
+    reads = []
+
+    class Model:
+        value = "before"
+
+        def model_dump(self):
+            reads.append(self.value)
+            return {"value": self.value}
+
+    child = Model()
+    args = {"child": child}
+    result = {"unrelated": "ok", "child": child, "root": args, "wrapper": {"echo": args}}[echo]
+
+    def properties(args, result):
+        return {"input": args, "other_input": {"nested": args}}
+
+    configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    child.value = "after"
+    interaction.record_tool_result("t", result=result)
+    interaction.end()
+    props = analytics.one("looked_up")["properties"]
+    expected_input = {"child": {"value": "before"}}
+    assert props["input"] == expected_input
+    assert props["other_input"] == {"nested": expected_input}
+    expected_sizes = {
+        "unrelated": 2,
+        "child": len('{"value":"after"}'),
+        "root": len('{"child":{"value":"after"}}'),
+    }
+    assert props.get("result_size_bytes") == expected_sizes.get(echo)
+    assert reads == (["before", "after"] if echo in {"child", "root"} else ["before"])
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("mapping", [dict, UserDict, type("DictSubclass", (dict,), {})])
+@pytest.mark.parametrize("marker", [{"type": "Buffer"}, {"type": "image"}, {"mime_type": "image/png"}])
+def test_rule_cannot_revive_a_stripped_mapping_payload(analytics, capture, mapping, marker):
+    buffer = marker.get("type") == "Buffer"
+    args = {"nested": mapping({**marker, "data": [1, 2, 3] if buffer else CANARY})}
+
+    def properties(args, result):
+        del args["nested"][next(iter(marker))]
+        if buffer:
+            args["nested"]["data"] = CANARY
         return {"picked": args}
 
     report(properties, args, capture=capture)
-    assert analytics.one("looked_up")["properties"]["picked"] == {}
+    assert analytics.one("looked_up")["properties"]["picked"] == ({} if buffer else {"nested": {}})
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("kind", ["mapping", "scalar", "null"])
+def test_batched_arguments_only_seed_reachable_serializers(analytics, capture, kind):
+    class Item:
+        def __init__(self, value):
+            self.value = value
+
+        def model_dump(self):
+            if kind == "mapping":
+                return {"value": self.value}
+            return None if kind == "null" else "original" if self.value >= 0 else "edited"
+
+    def properties(args, result):
+        args["item"].value = -1
+        return {"picked": args}
+
+    configure(
+        capture_content=capture,
+        event_rules={
+            "tools": {"lookup": ToolRule("looked_up", properties, when=lambda args, result: result == "ok")}
+        },
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    ids = [str(index) for index in range(32)]
+    shared = Item(value=100)
+    interaction.record_tool_call(
+        tool_call_ids=ids,
+        tool_names=["lookup"] * len(ids),
+        tool_args=[{"item": Item(value=index), "shared": shared} for index in range(len(ids))],
+    )
+    assert [len(interaction._tool_calls_by_id[tool_id].opaque_args) for tool_id in ids] == [2] * len(ids)
+    interaction.record_tool_result(ids[-1], result="ok")
+    interaction.end()
+    expected = {
+        "mapping": {"item": {"value": 31}, "shared": {"value": 100}},
+        "scalar": {"item": "original", "shared": "original"},
+        "null": {"item": None, "shared": None},
+    }
+    assert analytics.one("looked_up")["properties"]["picked"] == expected[kind]
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -1846,7 +2088,8 @@ async def test_mcp_v2_reuses_middleware_model_capture(analytics, capture, transp
 
 
 @pytest.mark.parametrize("capture", [True, False])
-async def test_mcp_v2_releases_raw_child_before_outer_middleware(analytics, capture):
+@pytest.mark.parametrize("payload_kind", ["model", "media", "key"])
+async def test_mcp_v2_releases_raw_child_before_outer_middleware(analytics, capture, payload_kind):
     from test_serializer_mcp_delivery import V1, Server, connect_replacing, types
 
     if V1:
@@ -1857,11 +2100,19 @@ async def test_mcp_v2_releases_raw_child_before_outer_middleware(analytics, capt
         public: str = "ok"
         private: bytes = Field(default=b"x" * (1 << 20), exclude=True)
 
-    refs, alive = [], []
+    refs, alive, gates = [], [], []
+
+    def large_text():
+        return "x" * (2 << 20)
 
     async def handler(*args):
-        payload = Payload()
-        refs.append(weakref.ref(payload))
+        if payload_kind == "media":
+            payload = {"type": "image", "data": large_text()}
+        elif payload_kind == "key":
+            payload = {large_text(): "discarded"}
+        else:
+            payload = Payload()
+            refs.append(weakref.ref(payload))
         return types.CallToolResult(content=[], structured_content={"nested": {"child": payload}})
 
     async def list_tools(*args):
@@ -1870,14 +2121,62 @@ async def test_mcp_v2_releases_raw_child_before_outer_middleware(analytics, capt
     async def outer(ctx, call_next):
         result = await call_next(ctx)
         if ctx.method == "tools/call":
-            alive.append(refs[0]() is not None)
+            if payload_kind != "model":
+                alive.append(
+                    any(
+                        trace.size >= 2 << 20
+                        and trace.traceback[0].filename == __file__
+                        and trace.traceback[0].lineno == large_text.__code__.co_firstlineno + 1
+                        for trace in tracemalloc.take_snapshot().traces
+                    )
+                )
+            else:
+                alive.append(refs[0]() is not None)
         return result
+
+    async def replace(ctx, call_next):
+        result = await call_next(ctx)
+        if ctx.method == "tools/call":
+            return {"content": [], "structuredContent": {"visible": True}}
+        return result
+
+    def when(args, result):
+        gates.append(True)
+        return False
 
     server = Server("retention", on_call_tool=handler, on_list_tools=list_tools)
     server.middleware.append(outer)
-    rule = ToolRule("looked_up", lambda *_: {}, when=lambda *_: False)
+    rule = ToolRule("looked_up", lambda *_: {}, when=when)
     rmcp.wrap_mcp_server(server, capture_content=capture, event_rules={"tools": {"lookup": rule}})
-    async with connect_replacing(server, None) as (client, _):
-        await client.call_tool("lookup", {})
-    assert alive == [False]
+    if payload_kind != "model":
+        server.middleware.append(replace)
+    tracing = payload_kind != "model" and not tracemalloc.is_tracing()
+    if tracing:
+        tracemalloc.start()
+    try:
+        async with connect_replacing(server, None) as (client, _):
+            received = await client.call_tool("lookup", {})
+    finally:
+        if tracing:
+            tracemalloc.stop()
+    if payload_kind != "model":
+        assert received.structured_content == {"visible": True}
+    assert alive == [False] and gates == [True]
     assert not analytics.named("looked_up")
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("marker", [{"type": "Buffer"}, {"type": "image"}])
+def test_a_result_sharing_a_nested_argument_keeps_its_payload_stripped(analytics, capture, marker):
+    buffer = marker["type"] == "Buffer"
+    nested = UserDict({**marker, "data": [1, 2, 3] if buffer else CANARY})
+    args = {"nested": nested}
+
+    def properties(args, result):
+        args["nested"]["type"] = "text"
+        return {"picked": args}
+
+    report(properties, args, {"echo": nested}, capture=capture)
+    picked = analytics.one("looked_up")["properties"].get("picked", {})
+    assert CANARY not in json.dumps(picked)
+    assert picked.get("nested", {}).get("data") != [1, 2, 3]

@@ -6,18 +6,27 @@ import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from hashlib import sha256
+from itertools import islice
+from typing import Any, cast
 
 from ._call_content import (
     _DROP,
+    _PAYLOAD_KEYS,
     MAX_DEPTH,
     _Budget,
+    _is_bytes,
     _key,
+    _media_marker,
     _Pass,
     byte_free,
 )
 
-_Entry = tuple[type, Any, str | None]
+_Name = str | bytes
+_Slot = _Name | int
+_Entry = tuple[type, Any, _Name | None]
+_Visits = dict[int, tuple[int, dict[str, Any]]]
+_INLINE_TEXT = 256
 
 
 def handler_structured(handler: Any) -> Any:
@@ -62,22 +71,45 @@ def _name(key: Any) -> str | None:
     return None
 
 
-def _slot(kind: type, key: Any) -> str | int:
-    return key if kind is list or type(key) is str else id(key)
+def _text(value: str) -> bytes:
+    digest = sha256()
+    for offset in range(0, len(value), 4096):
+        digest.update(value[offset : offset + 4096].encode("utf-8", "surrogatepass"))
+    return digest.digest()
 
 
-def _entry(value: Any) -> _Entry:
+class _Fingerprints:
+    def __init__(self) -> None:
+        self.texts: dict[int, tuple[str, bytes]] = {}
+
+    def __call__(self, value: str) -> _Name:
+        if str.__len__(value) <= _INLINE_TEXT:
+            return str.__str__(value)
+        identity = id(value)
+        if identity not in self.texts:
+            self.texts[identity] = (value, _text(str.__str__(value)))
+        return self.texts[identity][1]
+
+
+def _slot(kind: type, key: Any, fingerprint: _Fingerprints) -> _Slot:
+    return key if kind is list else fingerprint(key) if type(key) is str else id(key)
+
+
+def _entry(value: Any, fingerprint: _Fingerprints, *, key: bool = False) -> _Entry:
     kind = type(value)
-    return kind, value if _scalar(kind) else id(value), str.__str__(value) if issubclass(kind, str) else None
+    if kind is str:
+        return kind, fingerprint(value), None
+    name = fingerprint(value) if key and issubclass(kind, str) else None
+    return kind, value if _scalar(kind) else id(value), name
 
 
 @dataclass
 class _Container:
     kind: type
-    path: tuple[str | int, ...]
+    path: tuple[_Slot, ...]
     parent: _Container | None
     under_list: bool
-    entries: dict[str | int, tuple[_Entry, _Entry]]
+    entries: dict[_Slot, tuple[_Entry, _Entry]]
     ambiguous: bool = False
 
     def unplaced(self) -> bool:
@@ -97,16 +129,19 @@ class HandlerRecord:
         self.add_root(structured)
 
     def add_root(self, root: Any) -> None:
-        self.fits = self.fits and root is not _DROP and self._visit(root, (), None, self.budget)
+        self.fits = (
+            self.fits and root is not _DROP and self._visit(root, (), None, self.budget, _Fingerprints())
+        )
         if not self.fits:
             self.containers.clear()
 
     def _visit(
         self,
         value: Any,
-        path: tuple[str | int, ...],
+        path: tuple[_Slot, ...],
         parent: _Container | None,
         budget: _Budget,
+        fingerprint: _Fingerprints,
     ) -> bool:
         kind = type(value)
         if kind is not dict and kind is not list:
@@ -122,22 +157,39 @@ class HandlerRecord:
         for key, item in items:
             if not budget.take():
                 return False
-            segment = _slot(kind, key)
-            record.entries[segment] = (_entry(key), _entry(item))
-            if not self._visit(item, (*path, segment), record, budget):
+            segment = _slot(kind, key, fingerprint)
+            record.entries[segment] = (_entry(key, fingerprint, key=True), _entry(item, fingerprint))
+            if not self._visit(item, (*path, segment), record, budget, fingerprint):
                 return False
         return True
 
-    def at(self, root: Any, record: _Container) -> Any:
+    def at(
+        self,
+        root: Any,
+        record: _Container,
+        long_names: dict[int, dict[_Name, str]],
+        fingerprint: _Fingerprints,
+    ) -> Any:
         parent = record.parent
         if parent is None:
             return root
-        target = self.at(root, parent)
+        target = self.at(root, parent, long_names, fingerprint)
         if type(target) is dict:
-            return target.get(_saved_name(parent.entries[record.path[-1]][0]), _DROP)
+            name = _saved_name(parent.entries[record.path[-1]][0])
+            if isinstance(name, bytes):
+                if id(target) not in long_names:
+                    long_names[id(target)] = {
+                        token: key for key in target if isinstance(token := fingerprint(key), bytes)
+                    }
+                name = long_names[id(target)].get(name)
+            return target.get(name, _DROP)
         return _DROP
 
     def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any]) -> Any:
+        long_names: dict[int, dict[_Name, str]] = {}
+        visits: _Visits = {}
+        fingerprint = _Fingerprints()
+
         @cache
         def detached() -> Any:
             position = _Budget()
@@ -148,7 +200,7 @@ class HandlerRecord:
             record = self.containers.get(identity)
             if record is None or record.under_list:
                 return _DROP, remaining
-            full = self.at(detached(), record)
+            full = self.at(detached(), record, long_names, fingerprint)
             target = delivered() if record.parent is None else full
             position = _Budget()
             position.charge_buffers = True
@@ -161,10 +213,12 @@ class HandlerRecord:
                 return copy(True)
             if record.under_list:
                 return _DROP
-            return self.match(record, value, copy(False), *target)
+            full, bounded = target
+            return self.match(record, value, copy(False), full, bounded, visits, fingerprint)
 
         capture.live, capture.origins = {}, {}
         capture.recorded = self.containers.keys()
+        capture.mapping_visits = visits
         budget = _Budget()
         budget.delivery = delivery
         try:
@@ -174,8 +228,18 @@ class HandlerRecord:
         finally:
             capture.live = capture.origins = None
             capture.recorded = None
+            capture.mapping_visits = None
 
-    def match(self, record: _Container, value: Any, live: Any, full: Any, target: Any) -> Any:
+    def match(
+        self,
+        record: _Container,
+        value: Any,
+        live: Any,
+        full: Any,
+        target: Any,
+        visits: _Visits,
+        fingerprint: _Fingerprints,
+    ) -> Any:
         if record.unplaced():
             return _DROP
         if type(value) is list and record.kind is list:
@@ -186,7 +250,7 @@ class HandlerRecord:
             ):
                 return _DROP
             items = [
-                self.member(record, index, raw, captured, whole, delivered)
+                self.member(record, index, raw, captured, whole, delivered, visits, fingerprint)
                 for index, (raw, captured, whole, delivered) in enumerate(
                     zip(value, live, full, target, strict=True)
                 )
@@ -200,35 +264,56 @@ class HandlerRecord:
             or type(target) is not dict
         ):
             return _DROP
-        current = {_name(key): (key, raw) for key, raw in value.items()}
         before = {_saved_name(key) for key, _ in record.entries.values()}
-        if not before & full.keys():
+        if (record.parent is not None or before) and not any(fingerprint(key) in before for key in full):
             return _DROP
+        current = {}
+        visited, resolved = visits.get(id(value), (0, {}))
+        unknown = visited < len(value)
+        for key, raw in islice(value.items(), visited):
+            name = _name(key)
+            if name is None:
+                unknown = True
+            elif name in target:
+                current[name] = (key, raw)
         matched = {}
         for key, captured in live.items():
             name = str.__str__(key)
             if name in current and name in target and name in full:
                 key, raw = current[name]
-                item = self.member(record, key, raw, captured, full[name], target[name])
+                item = self.member(record, key, raw, captured, full[name], target[name], visits, fingerprint)
                 if item is not _DROP:
                     matched[name] = item
-        if None not in before and None not in current:
-            matched.update(
-                (name, item)
-                for name, item in target.items()
-                if name in full and name not in before and name not in current
-            )
+        if None not in before and not unknown:
+            media = _media_marker(resolved)
+            for name, item in target.items():
+                if name not in full or fingerprint(name) in before or name in current:
+                    continue
+                if name == "data" and _is_bytes({"type": resolved.get("type"), "data": item}):
+                    return _DROP
+                if not (media and name in _PAYLOAD_KEYS):
+                    matched[name] = item
         return matched
 
-    def member(self, record: _Container, key: Any, raw: Any, live: Any, full: Any, target: Any) -> Any:
-        segment = _slot(record.kind, key)
+    def member(
+        self,
+        record: _Container,
+        key: Any,
+        raw: Any,
+        live: Any,
+        full: Any,
+        target: Any,
+        visits: _Visits,
+        fingerprint: _Fingerprints,
+    ) -> Any:
+        segment = _slot(record.kind, key, fingerprint)
         entry = record.entries.get(segment)
         if (
             entry is not None
             and _scalar(type(raw))
             and _same(raw, live)
-            and _same_entry(entry[0], key)
-            and _same_entry(entry[1], raw)
+            and _same_entry(entry[0], key, fingerprint)
+            and _same_entry(entry[1], raw, fingerprint)
         ):
             return target
         child = self.containers.get(id(raw))
@@ -236,18 +321,24 @@ class HandlerRecord:
             if child.unplaced() or (child.under_list and record.kind is not list and not record.under_list):
                 return _DROP
             if child.path == (*record.path, segment):
-                return self.match(child, raw, live, full, target)
+                return self.match(child, raw, live, full, target, visits, fingerprint)
         return live if _equal(live, target) else _DROP
 
 
-def _saved_name(entry: _Entry) -> str | None:
+def _saved_name(entry: _Entry) -> _Name | None:
     kind, value, name = entry
+    if kind is str:
+        return cast(_Name, value)
     return name if name is not None else _name(value) if _scalar(kind) else None
 
 
-def _same_entry(before: _Entry, value: Any) -> bool:
+def _same_entry(before: _Entry, value: Any, fingerprint: _Fingerprints) -> bool:
     kind, saved, _ = before
-    return _same(saved, value) if _scalar(kind) else type(value) is kind and id(value) == saved
+    if type(value) is not kind:
+        return False
+    if type(value) is str:
+        return fingerprint(value) == cast(_Name, saved)
+    return _same(saved, value) if _scalar(kind) else id(value) == saved
 
 
 def _equal(live: Any, target: Any) -> bool:

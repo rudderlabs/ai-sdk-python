@@ -14,7 +14,7 @@ import logging
 import re
 import types
 from collections.abc import Callable, Mapping, Sequence, Set
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -69,6 +69,18 @@ _OPAQUE = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _ArgumentOutput:
+    identity: int
+    value: Any
+
+
+def _argument_value(value: Any) -> Any:
+    while type(value) is _ArgumentOutput:
+        value = value.value
+    return value
+
+
 class _Budget:
     """What one captured value may still keep: the root counts itself, then each value a walk reaches."""
 
@@ -82,8 +94,6 @@ class _Budget:
         self.sticky: dict[int, bool] | None = None
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
         self.charge_buffers = False
-        self.opaque_sources: dict[int, list[int]] | None = None
-        self.opaque_copies: dict[int, tuple[Any, list[int]]] = {}
         self.opaque_seeds: dict[int, Any] | None = None
 
     def remember(self, source: Any, copy: Any, depth: int, before: int) -> None:
@@ -104,7 +114,7 @@ class _Budget:
         if (
             self.stripped is not None
             and self.origins is not None
-            and (origin := self.origins.get(id(source))) is not None
+            and (origin := self.origins.get(id(_argument_value(source)))) is not None
         ):
             self.stripped[origin[1]] = drop or self.stripped.get(origin[1], False)
 
@@ -114,15 +124,22 @@ class _Budget:
             return origin is not None and self.sticky.get(origin[1], False)
         return False
 
+    def omit_argument(self, value: Any) -> None:
+        if self.opaque_seeds is not None:
+            while type(value) is _ArgumentOutput:
+                self.opaque_seeds.setdefault(value.identity, _DROP)
+                value = value.value
+
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
-        data = v.get("data") if isinstance(v, dict) and v.get("type") == "Buffer" else None
+        v = _argument_value(v)
+        data = _buffer_data(v)
         if not isinstance(data, list):
             return _is_bytes(v)
         if self.buffers is None:
             self.buffers = {}
         if id(data) not in self.buffers:
-            self.buffers[id(data)] = all(_is_byte(n) for n in data)
+            self.buffers[id(data)] = all(_is_byte(_argument_value(n)) for n in data)
         return self.buffers[id(data)]
 
     def take(self, values: int = 1) -> bool:
@@ -202,10 +219,11 @@ class _Pass:
         self.origins: dict[int, tuple[Any, int]] | None = None
         self.live: dict[int, tuple[Any, Any]] | None = None
         self.recorded: Set[int] | None = None
+        self.mapping_visits: dict[int, tuple[int, dict[str, Any]]] | None = None
         self.stripped: dict[int, bool] | None = None
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
-        self.opaque_outputs: dict[int, list[int]] | None = None
+        self.track_argument_outputs = False
         self.argument_seed: tuple[Any, dict[int, Any]] | None = None
 
     def clear(self) -> None:
@@ -238,14 +256,15 @@ class _Pass:
             return _NULL
         key = id(value)
         plain_map = type(value) is dict
+        mapping = plain_map
         live = self.live is not None and (plain_map or type(value) is list) and key not in self.kept_seeds
         memo = self.live if live and self.live is not None else self.memo
-        if key in memo:
-            return memo[key][1]
         if self.argument_seed is not None and id(self.argument_seed[0]) in self.path:
             seeds = self.argument_seed[1]
             if key in seeds:
                 return seeds[key]
+        if key in memo:
+            return memo[key][1]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
             alias, self.alias = self.alias, None
             try:
@@ -322,11 +341,14 @@ class _Pass:
                     marker.active = False
                     _running.reset(token)
             elif isinstance(value, Mapping):
+                mapping = True
                 resolved = {}
+                visited = 0
                 for k, v in value.items():
                     if not self.budget.take():
                         self.cut.update(self.path)
                         break
+                    visited += 1
                     if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
                         return _DROP
                     key_text = _key(k) if self.portable else str(k)
@@ -335,8 +357,10 @@ class _Pass:
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
+                if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
+                    self.mapping_visits[key] = (visited, resolved)
                 if key in self.cut and _is_media(value):
-                    if plain_map and self.stripped is not None:
+                    if self.stripped is not None:
                         self.stripped.setdefault(key, False)
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
@@ -359,15 +383,17 @@ class _Pass:
             else:
                 state = _object_state(value)
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
+                mapping = type(resolved) is dict
             if (
-                self.opaque_outputs is not None
+                self.track_argument_outputs
                 and key in self.serialized
                 and not plain_map
                 and type(value) is not list
             ):
-                self.opaque_outputs.setdefault(id(resolved), []).append(key)
-            if self.origins is not None and (plain_map or (self.alias is not None and type(value) is list)):
-                self.origins[id(resolved)] = ((resolved, value) if self.live is not None else None, key)
+                resolved = _ArgumentOutput(key, resolved)
+            if self.origins is not None and (mapping or (self.alias is not None and type(value) is list)):
+                output = _argument_value(resolved)
+                self.origins[id(output)] = ((output, value) if self.live is not None else None, key)
             if key not in self.cut:
                 memo[key] = (value, resolved)
             return resolved
@@ -433,10 +459,9 @@ def capture_value(
     if stripped is not None:
         budget = budget or _Budget()
         budget.origins, budget.stripped = capture.origins, stripped
-    if opaque_seeds is not None and capture.opaque_outputs:
+    if opaque_seeds is not None:
         budget = budget or _Budget()
-        budget.opaque_sources, budget.opaque_seeds = capture.opaque_outputs, opaque_seeds
-        opaque_seeds.update((key, _DROP) for keys in capture.opaque_outputs.values() for key in keys)
+        budget.opaque_seeds = opaque_seeds
     return byte_free(resolved, budget)
 
 
@@ -488,6 +513,8 @@ def capture_properties(
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, stored_result[0])
+    if stripped:
+        capture.origins = {}  # before the result pass, whose copies the rule pass can reuse
     resolved = capture.resolve(source) if has_result else None
     cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
@@ -509,10 +536,8 @@ def capture_properties(
             for k, v in properties.items()
         }
     capture.live = {}
-    if opaque_arguments and arguments is not result:
+    if opaque_arguments:
         capture.argument_seed = (arguments, opaque_arguments)
-    if stripped:
-        capture.origins = {}
     try:
         custom = capture.resolve(properties)
     finally:
@@ -655,14 +680,14 @@ def _object_state(value: Any) -> Any:
 
 
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
-    plain = _plain_value(value, budget, path, depth)
-    if (
-        budget.opaque_sources is not None
-        and plain is not _DROP
-        and (identities := budget.opaque_sources.get(id(value)))
-    ):
-        budget.opaque_copies.setdefault(id(plain), (plain, []))[1].extend(identities)
-    return plain
+    if type(value) is _ArgumentOutput:
+        if budget.opaque_seeds is not None:
+            budget.opaque_seeds.setdefault(value.identity, _DROP)
+        plain = _plain(value.value, budget, path, depth)
+        if budget.opaque_seeds is not None and plain is not _DROP:
+            return _ArgumentOutput(value.identity, plain)
+        return plain
+    return _plain_value(value, budget, path, depth)
 
 
 def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) -> Any:
@@ -711,6 +736,7 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
             if (not budget.charge_buffers and budget.is_bytes(item)) or budget.drops(item):
                 budget.stripped_map(item, drop=True)
                 budget.remember(item, None, depth + 1, budget.left)
+                budget.omit_argument(item)
                 continue
             if id(item) in inner:
                 continue
@@ -939,14 +965,17 @@ def _is_byte(n: Any) -> bool:
 
 def _is_media(v: Mapping[Any, Any]) -> bool:
     """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
-    kind = v.get("type")
+    kind = _argument_value(v.get("type"))
     return any(k in v for k in _MEDIA_KEYS) or (
         isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
     )
 
 
 def _media_marker(v: dict[Any, Any]) -> bool:
-    return any(k in _MEDIA_KEYS for k in v) or (isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES)
+    if any(k in _MEDIA_KEYS for k in v):
+        return True
+    kind = _argument_value(v.get("type"))
+    return isinstance(kind, str) and kind in _MEDIA_TYPES
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
@@ -954,15 +983,21 @@ def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
     return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
 
 
+def _buffer_data(value: Any) -> Any:
+    if isinstance(value, dict) and _argument_value(value.get("type")) == "Buffer":
+        return _argument_value(value.get("data"))
+    return None
+
+
 def _is_bytes(v: Any) -> bool:
-    """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
+    """Native byte buffers and ``{"type": "Buffer", "data": [...]}``."""
+    v = _argument_value(v)
     if isinstance(v, bytes | bytearray | memoryview):
         return True
     if not isinstance(v, dict) or not v:
         return False
-    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
-        return all(_is_byte(n) for n in v["data"])
-    return False
+    data = _buffer_data(v)
+    return isinstance(data, list) and all(_is_byte(_argument_value(n)) for n in data)
 
 
 def byte_free(
@@ -975,14 +1010,12 @@ def byte_free(
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any, merging: bool = True) -> Any:
-        output = strip(v, merging)
-        if (
-            budget is not None
-            and budget.opaque_seeds is not None
-            and (opaque := budget.opaque_copies.get(id(v)))
-        ):
-            budget.opaque_seeds.update((key, output) for key in opaque[1])
-        return output
+        if type(v) is _ArgumentOutput:
+            output = walk(v.value, merging)
+            if budget is not None and budget.opaque_seeds is not None:
+                budget.opaque_seeds[v.identity] = output
+            return output
+        return strip(v, merging)
 
     def strip(v: Any, merging: bool) -> Any:
         if isinstance(v, str):
