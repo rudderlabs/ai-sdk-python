@@ -56,6 +56,8 @@ KNOWN_CASE_IDS = frozenset(
         "M8-first-item-removed",
         "M9-bytes-first-list",
         "M20-middleware-added-key",
+        "M21-reordered-list-keeps-rule-deletion",
+        "M22-masked-scalar-copied-out",
         "S1-fits-after-deletions",
     ]
 )
@@ -184,7 +186,7 @@ def test_tool_rule_properties_fixture_rejects_unknown_applicable_id():
 
 def test_every_fixture_case_runs_or_says_why():
     assert hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest() == (
-        "a8bce720cd9df3c9e9854d61128e6da2be4b271c098ed9f088165ff508c567f5"
+        "8265c18583d72e255a1d99aafc6479dbeb8830a50dcde9383a5133017da75faf"
     )
     for case in FIXTURE["cases"]:
         assert "python" in case["applies_to"] or case["not_applicable"].get("python"), case["id"]
@@ -867,7 +869,8 @@ def test_main_parity_for_v1_handler_envelope(analytics, monkeypatch, capture):
     middleware = driver._middleware(monkeypatch, True, rule)
     asyncio.run(driver.serve(middleware, True, 1, handler, mcp_wire({"value": "public"}), lambda: None))
     assert calls == ["json", "python"]
-    assert analytics.one("looked_up")["properties"]["envelope"]["structuredContent"] == {"value": "handler"}
+    # The client never received "handler", so the string guard leaves it out of the serialized envelope.
+    assert analytics.one("looked_up")["properties"]["envelope"]["structuredContent"] == {}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2180,3 +2183,31 @@ def test_a_result_sharing_a_nested_argument_keeps_its_payload_stripped(analytics
     picked = analytics.one("looked_up")["properties"].get("picked", {})
     assert CANARY not in json.dumps(picked)
     assert picked.get("nested", {}).get("data") != [1, 2, 3]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_rejecting_rule_with_properties_does_not_hold_removed_arguments(analytics, capture):
+    class Blob(bytearray):
+        pass
+
+    args = {"child": {"blob": Blob(1 << 20)}}
+    blob = weakref.ref(args["child"]["blob"])
+    alive = []
+
+    def when(args, result):
+        gc.collect()
+        alive.append(blob() is not None)
+        return False
+
+    configure(
+        capture_content=capture,
+        event_rules={
+            "tools": {"lookup": ToolRule("looked_up", when=when, properties=lambda a, r: {"input": a})}
+        },
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    del args["child"]
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+    assert alive == [False]

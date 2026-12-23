@@ -801,13 +801,18 @@ the rule returned, as it is after the rule ran, captured under the normal
 capture rules (stripping, masking, serializer calls and limits), so the rule's
 deletions and changes apply, in objects and lists alike. A payload the SDK
 stripped from a reported object, such as a media object's data, stays stripped
-when the rule removes its marker. On an observed MCP write, a handler value the
+when the rule removes its marker, unless a capture limit cut that object at
+report time. On an observed MCP write, a handler value the
 rule left unchanged sends what the client received: an object key by key (a key
 the rule changed or added is sent only when it matches what the client
 received, one it deleted is left out, one middleware added is sent), a list
-whole. A handler object or list with nothing delivered behind it, one under a
-list, one reached by two paths, and any property that reaches one of them, are
-left out.
+whole when every item can be kept. A handler object or list with nothing
+delivered behind it, one reached separately from its list, or one reached by
+two paths is left out without suppressing its parent or siblings. A string in
+the rule's output that equals a handler string the client received nowhere in
+the response, or a string the rule deleted or changed in a handler object it
+returned, is left out wherever it appears: its key, list item or property is
+dropped. App serializers keep the existing capture behaviour.
 
 Top level: `version: "0.1"`, `description`, `cases`. Each case has `id`,
 `group` (`A` deletions, `B` content policy, `M` MCP delivery, `S` size),

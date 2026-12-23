@@ -1,6 +1,6 @@
 {
   "version": "0.1",
-  "description": "Tool-rule properties: a rule property is the value the rule returned, as it is after the rule ran, captured under the normal rules, so the rule's deletions and changes apply. A payload the SDK stripped from a reported object stays stripped. On an observed MCP write, a handler value the rule left unchanged sends what the client received, a value the rule changed or added in a handler object is sent only when it matches what the client received, and a handler value with nothing delivered behind it is left out. SDK-7553, SDK-7692, SDK-7696.",
+  "description": "Tool-rule properties: a rule property is the value the rule returned, as it is after the rule ran, captured under the normal rules, so the rule's deletions and changes apply. A payload the SDK stripped from a reported object stays stripped. On an observed MCP write, a handler value the rule left unchanged sends what the client received, a value the rule changed or added in a handler object is sent only when it matches what the client received, and a handler value with nothing delivered behind it is left out. A string in the rule's output that equals a handler string the client received nowhere in the response, or a string the rule deleted or changed in a handler object it returned, is left out wherever it appears. SDK-7553, SDK-7692, SDK-7696.",
   "cases": [
     {
       "id": "A1-delete-nested-key",
@@ -445,6 +445,38 @@
         "returns": { "person": { "$ref": "handler.user" } }
       },
       "expect": { "properties": { "person": { "name": "Ada", "tier": "gold" } } }
+    },
+    {
+      "id": "M21-reordered-list-keeps-rule-deletion",
+      "group": "M",
+      "title": "MCP: a value the rule deleted is not sent through another item when middleware reorders a list",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "rows": [{ "id": "a", "note": "public" }, { "id": "b", "note": "b-secret" }] },
+        "delivered": { "rows": [{ "id": "b", "note": "b-secret" }, { "id": "a", "note": "public" }] },
+        "edits": [{ "op": "delete", "ref": "handler.rows.1", "key": "note" }],
+        "returns": { "rows": { "$ref": "handler.rows" } }
+      },
+      "expect": { "properties": { "rows": [{ "id": "b" }, { "id": "a" }] } }
+    },
+    {
+      "id": "M22-masked-scalar-copied-out",
+      "group": "M",
+      "title": "MCP: a handler string middleware masked is not sent when the rule copies it out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "***" } },
+        "edits": [],
+        "returns": { "name": { "$ref": "handler.user.name" }, "ssn": { "$ref": "handler.user.ssn" } }
+      },
+      "expect": { "properties": { "name": "Ada" } }
     },
     {
       "id": "S1-fits-after-deletions",

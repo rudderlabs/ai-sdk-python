@@ -223,12 +223,82 @@ class HandlerRecord:
         budget.delivery = delivery
         try:
             resolved = capture.resolve(custom)
+            hidden = self.rule_texts(capture.origins or {}, visits, fingerprint)
             budget.origins = capture.origins
-            return byte_free(resolved, budget, intersect=intersect)
+            matched = byte_free(resolved, budget, intersect=intersect)
+            return self.guard(matched, hidden, detached, fingerprint)
         finally:
             capture.live = capture.origins = None
             capture.recorded = None
             capture.mapping_visits = None
+
+    def rule_texts(
+        self, origins: dict[int, tuple[Any, int]], visits: _Visits, fingerprint: _Fingerprints
+    ) -> set[_Name]:
+        """Recorded strings the rule deleted or changed in handler containers its output reaches."""
+        texts: set[_Name] = set()
+        removed: list[tuple[type, Any]] = []
+        seen: set[int] = set()
+        for pair, identity in origins.values():
+            record = self.containers.get(identity)
+            if pair is None or record is None or type(pair[1]) is not record.kind or identity in seen:
+                continue
+            seen.add(identity)
+            raw: Any = pair[1]
+            if record.kind is list:
+                current = {index: raw[index] for index in record.entries if cast(int, index) < len(raw)}
+            else:  # past what the walk visited counts as changed
+                visited = visits.get(identity, (0, {}))[0]
+                current = {_slot(dict, key, fingerprint): item for key, item in islice(raw.items(), visited)}
+            for segment, (_, entry) in record.entries.items():
+                if segment not in current or not _same_entry(entry, current[segment], fingerprint):
+                    removed.append(entry[:2])
+        seen.clear()
+        while removed:  # a deleted or replaced child takes every string recorded beneath it
+            kind, saved = removed.pop()
+            if kind is str:
+                texts.add(saved)
+            elif (
+                (child := self.containers.get(saved)) is not None and child.kind is kind and saved not in seen
+            ):
+                seen.add(saved)
+                removed.extend(entry[:2] for _, entry in child.entries.values())
+        return texts
+
+    def guard(
+        self, output: Any, hidden: set[_Name], delivered: Callable[[], Any], fingerprint: _Fingerprints
+    ) -> Any:
+        """Leave out strings the rule took out of handler values, or the client received nowhere."""
+        handler = {
+            entry[1]
+            for record in self.containers.values()
+            for _, entry in record.entries.values()
+            if entry[0] is str
+        }
+
+        @cache
+        def received() -> set[_Name]:
+            texts: set[_Name] = set()
+            pending = [delivered()]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, str):
+                    texts.add(fingerprint(value))
+                elif type(value) is dict or type(value) is list:
+                    pending.extend(value.values() if type(value) is dict else value)
+            return texts
+
+        def keep(value: Any) -> Any:
+            if isinstance(value, str):
+                text = fingerprint(value)
+                return _DROP if text in hidden or (text in handler and text not in received()) else value
+            if type(value) is dict:
+                return {key: out for key, item in value.items() if (out := keep(item)) is not _DROP}
+            if type(value) is list:
+                return [out for item in value if (out := keep(item)) is not _DROP]
+            return value
+
+        return keep(output) if type(output) is dict else output
 
     def match(
         self,
