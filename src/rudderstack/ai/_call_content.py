@@ -1373,14 +1373,15 @@ def _strip_binary(
             )
         if budget.recorded is not None and not budget.in_arguments:  # else an outer snapshot covers it
             entry = budget.recorded.get(origin[1])
-            if entry is not None and (entry[0] is not None or _shares(value, entry[1])):
+            # An app value's own output is sent as it is; the containers inside it are still checked.
+            app_value = origin[2] is not None and not isinstance(origin[2], dict | list | tuple)
+            if not app_value and entry is not None and (entry[0] is not None or _shares(value, entry[1])):
                 budget.in_arguments = True
                 try:
                     live = _strip_binary_children(value, media, budget, intersect, merging)
                 finally:
                     budget.in_arguments = False
                 return _argument_snapshot(live, entry[1], budget.identities or {}, budget.snapshot_identities)
-            app_value = origin[2] is not None and not isinstance(origin[2], dict | list | tuple)
             if budget.cut_snapshot and origin[1] != budget.returned and not app_value:
                 return _containers_only(_strip_binary_children(value, media, budget, intersect, merging))
     output = _strip_binary_children(value, media, budget, intersect, merging)

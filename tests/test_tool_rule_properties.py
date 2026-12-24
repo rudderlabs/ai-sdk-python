@@ -3907,3 +3907,37 @@ def test_containers_inside_app_values_follow_the_snapshot(analytics, monkeypatch
 
     held = analytics.one("looked_up")["properties"].get("h", {})
     assert ("IVATE" not in json.dumps(held)) if expected == "omitted" else held == expected
+
+
+@dataclass
+class _Held:
+    label: str
+
+
+class _HeldModel(BaseModel):
+    label: str
+
+
+# Returned on their own, app values are sent as main sends them, beside a payload too.
+@pytest.mark.parametrize("cut", [False, True], ids=["snapshot-whole", "snapshot-cut"])
+@pytest.mark.parametrize(
+    "held",
+    [_Held(label="A"), _HeldModel(label="A"), collections.UserDict(label="A")],
+    ids=["dataclass", "pydantic", "userdict"],
+)
+def test_an_app_value_returned_on_its_own_is_sent_as_it_is(analytics, monkeypatch, held, cut):
+    if cut:
+        monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
+    held = copy.deepcopy(held)
+    args = {"media": {"type": "image", "data": "PRIVATE"}, "held": held, "pad": [1, 2, 3, 4, 5, 6]}
+
+    def properties(a, _):
+        if isinstance(held, collections.UserDict):
+            held["label"] = "IVATE"
+        else:
+            held.label = "IVATE"
+        return {"h": held}
+
+    report(properties, args, "ok")
+
+    assert analytics.one("looked_up")["properties"]["h"] == {"label": "IVATE"}
