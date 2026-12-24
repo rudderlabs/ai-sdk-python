@@ -2839,7 +2839,7 @@ def test_uri_body_stays_stripped_when_argument_list_is_resized(analytics, captur
     interaction.record_tool_result("t", result="ok")
     interaction.end()
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"items": ["data:image/png", "PUBLIC"]}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"items": ["PUBLIC"]}
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -3181,12 +3181,80 @@ def test_argument_snapshot_omits_late_fields_but_keeps_live_projections(
     props = analytics.one("looked_up")["properties"]
     assert props["picked"] == {
         "media": "data:image/png" if payload_kind == "uri" else {"type": "image"},
-        "nested": {"bbox": [10, 20, 90, 120]},
+        "nested": {"bbox": [20, 90, 120] if replace else [10, 20, 90, 120]},
     }
     assert props["derived"] == [123, 243, 79, 37, 243, 214, 39]
     assert props["nested"] == {
         "bbox": [64 if replace else 10, 20, 90, 120, 123, 243, 79, 37, 243, 214, 39],
         "fresh": [255, 255, 255],
+    }
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("mask", ["***", "[REDACTED]", None, "", "S***T", 0, False, "replacement"])
+def test_argument_snapshot_uses_live_scalar_overwrites(analytics, capture, emit_spans, mask):
+    args = {
+        "media": {"type": "image", "data": b"PRIVATE"},
+        "email": "SECRET",
+        "number": 123456,
+        "nested": {"email": "SECRET"},
+        "object": {"email": "SECRET"},
+        "item": ["SECRET", "b"],
+        "list": ["SECRET"],
+    }
+
+    def properties(args, _):
+        args["email"] = args["number"] = args["object"] = args["list"] = mask
+        args["nested"]["email"] = args["item"][0] = mask
+        return {"picked": args}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "media": {"type": "image"},
+        "email": mask,
+        "number": mask,
+        "nested": {"email": mask},
+        "object": mask,
+        "item": ["b"] if type(mask) is int else [mask, "b"],
+        "list": mask,
+    }
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_argument_snapshot_omits_unverified_replacements_without_restoring_values(
+    analytics, capture, emit_spans
+):
+    args = {
+        "media": {"type": "image", "data": b"PRIVATE"},
+        "scalar": "SECRET",
+        "object": {"email": "SECRET"},
+        "same_length": [1, 2, 3],
+        "shorter": [1, {"a": 1}, "b"],
+        "longer": ["a", "b", "c"],
+        "nested": {"email": "SECRET", "public": "PUBLIC"},
+    }
+
+    def properties(args, _):
+        args["scalar"] = list(b"PRIVATE")
+        args["object"] = ["PUBLIC"]
+        args["same_length"][:] = [1, 7, 3]
+        del args["shorter"][0]
+        args["longer"][:] = ["new", "a", "c", "new"]
+        del args["nested"]["email"]
+        args["nested"]["late"] = "PRIVATE"
+        return {"picked": args}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "media": {"type": "image"},
+        "same_length": [1, 3],
+        "shorter": [{"a": 1}, "b"],
+        "longer": ["a", "c"],
+        "nested": {"public": "PUBLIC"},
     }
 
 

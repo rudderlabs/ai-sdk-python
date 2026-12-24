@@ -14,7 +14,8 @@ import logging
 import re
 import sys
 import types
-from collections.abc import Callable, Mapping, Sequence, Set
+from bisect import bisect_left
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -105,36 +106,6 @@ class _ArgumentRestrictions:
         return bool(self.maps or self.slots or self.hidden_text or self.hidden_bytes)
 
 
-def _plain_argument_state(value: Any, budget: _Budget, depth: int = 0) -> Any:
-    """Compare plain argument edits across a rule without running application code."""
-    if depth >= MAX_DEPTH or not budget.take():
-        return _DROP
-    kind = type(value)
-    if kind is dict or kind is list or kind is tuple:
-        state = []
-        for key, item in value.items() if kind is dict else enumerate(value):
-            if type(key) is not str and type(key) is not int:
-                return _DROP
-            child = _plain_argument_state(item, budget, depth + 1)
-            if child is _DROP:
-                return _DROP
-            state.append((key, child))
-        return kind, dict(state) if kind is dict else [child for _, child in state]
-    if value is None or kind is str or kind is int or kind is bool or kind is float or kind is bytes:
-        return kind, value
-    if isinstance(value, int):
-        return kind, int.__int__(value)
-    if isinstance(value, bytes) and bytes.__len__(value) <= 64:
-        return kind, bytes.__getitem__(value, slice(None))
-    if (
-        inspect.getattr_static(kind, "__getattribute__", None) is object.__getattribute__
-        and isinstance(inspect.getattr_static(value, "__dict__", None), types.GetSetDescriptorType)
-        and is_dataclass(kind)
-    ):
-        return _plain_argument_state(vars(value), budget, depth + 1)
-    return _DROP
-
-
 def _argument_value(value: Any) -> Any:
     while type(value) is _ArgumentOutput:
         value = value.value
@@ -163,7 +134,7 @@ class _Budget:
         self.hidden_text: set[int] | None = None
         self.hidden_bytes: set[_ByteFingerprint] | None = None
         self.argument_root: int | None = None
-        self.argument_snapshot: tuple[Any, Any] | None = None
+        self.argument_snapshot: Any = _DROP
         self.in_arguments = False
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
         self.charge_buffers = False
@@ -725,7 +696,6 @@ def capture_properties(
     stored_result: Any = _DROP,
     restrictions: _ArgumentRestrictions | None = None,
     keep_argument_seed: bool = False,
-    argument_state: Any = _DROP,
     opaque_arguments: _ArgumentSeeds | None = None,
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
@@ -779,7 +749,7 @@ def capture_properties(
         copied.hidden_bytes = restrictions.hidden_bytes
         copied.argument_root = id(arguments)
         if restrictions and (not has_result or arguments is not result):
-            copied.argument_snapshot = (captured_arguments, argument_state)
+            copied.argument_snapshot = captured_arguments
         capture.origins = None
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
@@ -1373,9 +1343,9 @@ def _strip_binary(
                 origin[3],
                 lambda descend: _strip_binary_children(value, media, budget, intersect, descend),
             )
-        if origin[1] == budget.argument_root and budget.argument_snapshot is not None:
+        if origin[1] == budget.argument_root and budget.argument_snapshot is not _DROP:
             live = _strip_binary_children(value, media, budget, intersect, merging)
-            return _argument_snapshot(live, *budget.argument_snapshot)
+            return _argument_snapshot(live, budget.argument_snapshot)
     return _strip_binary_children(value, media, budget, intersect, merging)
 
 
@@ -1446,51 +1416,56 @@ def _verified_fields(live: Any, snapshot: Any) -> Any:
     return live if _capture_equal(live, snapshot) else _DROP
 
 
-def _argument_snapshot(live: Any, snapshot: Any, before: Any) -> Any:
-    """A memoized argument keeps its report-time fields, minus rule deletions and masks."""
-    prior = before[1] if before is not _DROP else None
-    if type(live) is dict and type(snapshot) is dict:
-        fields = {
-            key: _argument_snapshot(
-                item, snapshot[key], prior.get(key, _DROP) if type(prior) is dict else _DROP
-            )
+def _argument_snapshot(live: Any, snapshot: Any) -> Any:
+    """Verify positions in the argument snapshot without returning its old values."""
+    if type(live) is dict:
+        if type(snapshot) is not dict:
+            return _DROP
+        return {
+            key: child
             for key, item in live.items()
-            if key in snapshot
+            if key in snapshot and (child := _argument_snapshot(item, snapshot[key])) is not _DROP
         }
-        if (
-            "type" in fields
-            and type(live.get("type")) is str
-            and live["type"] == "text"
-            and _media_marker(snapshot)
-        ):
-            fields["type"] = "text"
-        return fields
-    if type(live) is list and type(snapshot) is list:
-        if (
-            type(prior) is list
-            and len(live) >= len(prior)
-            and all(_capture_equal(item, saved) for item, (_, saved) in zip(live, prior, strict=False))
-        ):
-            return snapshot
-        items = []
-        index = 0
-        for position, saved in enumerate(snapshot):
-            if index == len(live):
-                break
-            item = live[index]
-            if (
-                (type(item) is type(saved) and type(item) in (dict, list))
-                or _capture_equal(item, saved)
-                or (position == index and _is_argument_mask(item))
-            ):
-                items.append(_argument_snapshot(item, saved, _DROP))
-                index += 1
-        return items
-    return live if _is_argument_mask(live) else snapshot
+    if type(live) is not list:
+        return live
+    if type(snapshot) is not list:
+        return _DROP
+    pairs: Iterator[tuple[Any, Any]]
+    if len(live) == len(snapshot):
+        pairs = zip(live, snapshot, strict=True)
+    else:
+        pairs = _argument_list_pairs(live, snapshot)
+    return [
+        child
+        for item, saved in pairs
+        if (type(item) is bool or not isinstance(item, int | float) or _capture_equal(item, saved))
+        and (child := _argument_snapshot(item, saved)) is not _DROP
+    ]
 
 
-def _is_argument_mask(value: Any) -> bool:
-    return type(value) is str and value.startswith("*") and not value.strip("*")
+def _argument_list_key(value: Any) -> tuple[type, Any]:
+    if type(value) is dict or type(value) is list:
+        return type(value), None
+    if isinstance(value, str):
+        return str, str.__str__(value)
+    if isinstance(value, float):
+        return float, float.__float__(value)
+    if isinstance(value, int) and type(value) is not bool:
+        return int, int.__int__(value)
+    return type(value), value
+
+
+def _argument_list_pairs(live: list[Any], snapshot: list[Any]) -> Iterator[tuple[Any, Any]]:
+    positions: dict[tuple[type, Any], list[int]] = {}
+    for index, saved in enumerate(snapshot):
+        positions.setdefault(_argument_list_key(saved), []).append(index)
+    next_index = 0
+    for item in live:
+        matches = positions.get(_argument_list_key(item))
+        if matches is not None and (offset := bisect_left(matches, next_index)) < len(matches):
+            index = matches[offset]
+            yield item, snapshot[index]
+            next_index = index + 1
 
 
 def strip_binary(value: Any) -> Any:
