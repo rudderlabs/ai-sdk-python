@@ -4873,10 +4873,8 @@ class Interaction:
                 report("user_callback", "event_rules.when", exc)
                 return {"suppressed": True, "properties": {}}
         before = _DROP
-        if restrictions and call.args is not call.result and not call.projected_args:
-            state = _plain_argument_state(call.args, _Budget(), hidden_text=restrictions.hidden_text)
-            if rule.when is None:
-                before = state
+        if restrictions and rule.when is None and call.args is not call.result and not call.projected_args:
+            before = _plain_argument_state(call.args, _Budget())
         if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)

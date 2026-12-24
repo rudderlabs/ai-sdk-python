@@ -19,7 +19,6 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import blake2b
-from itertools import pairwise
 from typing import Any
 from weakref import ReferenceType, ref
 
@@ -82,7 +81,10 @@ class _ArgumentOutput:
 
 
 _ArgumentSeeds = dict[int, _ArgumentOutput]
-_ByteFingerprint = tuple[int, bytes | None, int | None]
+_ByteFingerprint = tuple[int, bytes | None]
+_MAX_INDEXED_BYTES = 64
+_MAX_INDEXED_BUFFERS = 4
+_PADDED_WINDOW = 3
 _BASE64_URL = str.maketrans("+/", "-_")
 
 
@@ -90,18 +92,46 @@ def _byte_hash(value: memoryview) -> bytes:
     return blake2b(value, digest_size=16).digest()
 
 
-def _byte_mask(value: memoryview) -> int:
-    """Summarize byte membership and adjacent pairs for fail-closed slice matching."""
-    mask = 0
-    for item in value:
-        mask |= 1 << item
-    for left, right in pairwise(value):
-        mask |= 1 << (256 + ((left * 31 + right) & 255))
-    return mask
+def _byte_number(value: Any) -> int | None:
+    value = _argument_value(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = int.__int__(value)
+        if 0 <= number <= 255:
+            return number
+    return None
 
 
-def _byte_list(value: list[Any]) -> bool:
-    return bool(value) and all(type(item) is int and 0 <= item <= 255 for item in value)
+@dataclass(frozen=True, slots=True)
+class _ByteWindows:
+    """Keyed hashes of contiguous windows, with no raw bytes or backing storage retained."""
+
+    members: int
+    windows: frozenset[int]
+
+    @classmethod
+    def index(cls, value: bytes) -> _ByteWindows:
+        return cls(
+            sum(1 << number for number in set(value)),
+            frozenset(
+                hash(value[end - width : end])
+                for end in range(1, len(value) + 1)
+                for width in range(1, min(end, _PADDED_WINDOW) + 1)
+            ),
+        )
+
+    def matches(self, run: bytes, size: int) -> bool:
+        width = min(size, _PADDED_WINDOW)
+        if len(run) < width:
+            return hash(run) in self.windows
+        if any(hash(run[start : start + width]) in self.windows for start in range(len(run) - width + 1)):
+            return True
+        start = 0
+        for index, number in enumerate(run):
+            if not self.members & (1 << number):
+                if start < index and hash(run[start:index]) in self.windows:
+                    return True
+                start = index + 1
+        return start != 0 and start < len(run) and hash(run[start:]) in self.windows
 
 
 def _base64_text(value: str) -> str:
@@ -114,15 +144,13 @@ class _ArgumentRestrictions:
     slots: dict[int, dict[str | int, Any]] = field(default_factory=dict)
     lists: dict[int, tuple[int, frozenset[str]]] = field(default_factory=dict)
     hidden_text: set[int] = field(default_factory=set)
-    hidden_bytes: set[_ByteFingerprint] = field(default_factory=set)
+    hidden_bytes: dict[_ByteFingerprint, _ByteWindows | None] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return bool(self.maps or self.slots or self.hidden_text or self.hidden_bytes)
 
 
-def _plain_argument_state(
-    value: Any, budget: _Budget, depth: int = 0, hidden_text: set[int] | None = None
-) -> Any:
+def _plain_argument_state(value: Any, budget: _Budget, depth: int = 0) -> Any:
     """Compare plain argument edits across a rule without running application code."""
     if depth >= MAX_DEPTH or not budget.take():
         return _DROP
@@ -132,26 +160,23 @@ def _plain_argument_state(
         for key, item in value.items() if kind is dict else enumerate(value):
             if type(key) is not str and type(key) is not int:
                 return _DROP
-            child = _plain_argument_state(item, budget, depth + 1, hidden_text)
+            child = _plain_argument_state(item, budget, depth + 1)
             if child is _DROP:
                 return _DROP
             state.append((key, child))
         return kind, state
-    if hidden_text is not None and (kind is bytes or kind is bytearray or kind is memoryview):
-        try:
-            with memoryview(value) as view:
-                if view.nbytes <= MAX_CHARS:
-                    hidden_text.add(hash(view.tobytes().decode()))
-        except (UnicodeDecodeError, ValueError):
-            pass
     if value is None or kind is str or kind is int or kind is bool or kind is float or kind is bytes:
         return kind, value
+    if isinstance(value, int):
+        return kind, int.__int__(value)
+    if isinstance(value, bytes) and bytes.__len__(value) <= _MAX_INDEXED_BYTES:
+        return kind, bytes.__getitem__(value, slice(None))
     if (
         inspect.getattr_static(kind, "__getattribute__", None) is object.__getattribute__
         and isinstance(inspect.getattr_static(value, "__dict__", None), types.GetSetDescriptorType)
         and is_dataclass(kind)
     ):
-        return _plain_argument_state(vars(value), budget, depth + 1, hidden_text)
+        return _plain_argument_state(vars(value), budget, depth + 1)
     return _DROP
 
 
@@ -181,7 +206,7 @@ class _Budget:
         self.sticky_slots: dict[int, dict[str | int, Any]] | None = None
         self.restricted_lists: dict[int, tuple[int, frozenset[str]]] | None = None
         self.hidden_text: set[int] | None = None
-        self.hidden_bytes: set[_ByteFingerprint] | None = None
+        self.hidden_bytes: dict[_ByteFingerprint, _ByteWindows | None] | None = None
         self.argument_root: int | None = None
         self.in_arguments = False
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
@@ -255,8 +280,8 @@ class _Budget:
                     self.stripped[copy[1]] = True
                 elif not detached:
                     self.stripped_map(item, drop=True)
-                if type(item) is list and _byte_list(item):
-                    self.hide_bytes(bytes(item))
+                if type(item) is list and item and all(_byte_number(number) is not None for number in item):
+                    self.hide_bytes(bytes(int.__int__(_argument_value(number)) for number in item))
                 else:
                     pending.extend(item if isinstance(item, list) else item.values())
 
@@ -274,29 +299,51 @@ class _Budget:
             if view.nbytes == 0:
                 return
             if not view.c_contiguous:
-                self.hidden_bytes.add((view.nbytes, None, None))
+                self.hidden_bytes[view.nbytes, None] = None
                 return
             with view.cast("B") as data:
-                mask = _byte_mask(data) if len(data) <= MAX_CHARS else None
-                self.hidden_bytes.add((len(data), _byte_hash(data), mask))
+                key = len(data), _byte_hash(data)
+                if key not in self.hidden_bytes:
+                    self.hidden_bytes[key] = (
+                        _ByteWindows.index(bytes(data))
+                        if len(data) <= _MAX_INDEXED_BYTES and len(self.hidden_bytes) < _MAX_INDEXED_BUFFERS
+                        else None
+                    )
 
-    def hides_bytes(self, value: bytes, *, slices: bool) -> bool:
+    def hides_byte_text(self, value: bytes) -> bool:
         if not self.hidden_bytes or not value:
             return False
-        candidate_mask = None
         with memoryview(value) as data:
-            for length, digest, mask in self.hidden_bytes:
-                if len(data) >= length:
-                    if digest is None or _byte_hash(data[:length]) == digest:
-                        return True
-                elif slices:
-                    if mask is None:
-                        return True
-                    if candidate_mask is None:
-                        candidate_mask = _byte_mask(data)
-                    if candidate_mask & ~mask == 0:
-                        return True
-        return False
+            return any(
+                len(data) >= length
+                and (len(data) == length or length >= _PADDED_WINDOW)
+                and (digest is None or _byte_hash(data[:length]) == digest)
+                for length, digest in self.hidden_bytes
+            )
+
+    def first_hidden_run(self, value: list[Any]) -> int | None:
+        """Locate a copied or undecidable byte run without shifting the remaining list positions."""
+        profiles = self.hidden_bytes
+        if not profiles:
+            return None
+        if any(windows is None for windows in profiles.values()):
+            return next((index for index, item in enumerate(value) if _byte_number(item) is not None), None)
+
+        def hidden(run: bytearray) -> bool:
+            data = bytes(run)
+            return any(
+                windows is not None and windows.matches(data, size) for (size, _), windows in profiles.items()
+            )
+
+        run = bytearray()
+        for index, item in enumerate(value):
+            if (number := _byte_number(item)) is not None:
+                run.append(number)
+            elif run:
+                if hidden(run):
+                    return index - len(run)
+                run.clear()
+        return len(value) - len(run) if run and hidden(run) else None
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
@@ -1365,7 +1412,7 @@ def _strip_binary(
         if budget is not None and budget.hidden_text is not None and budget.stripped is None:
             text = str.__str__(value)
             if hash(text) in budget.hidden_text or (
-                budget.hidden_bytes and budget.hides_bytes(text.encode(errors="surrogatepass"), slices=False)
+                budget.hidden_bytes and budget.hides_byte_text(text.encode(errors="surrogatepass"))
             ):
                 return _DROP
         uri = _DATA_URI.match(value)
@@ -1377,12 +1424,10 @@ def _strip_binary(
     if (
         budget is not None
         and budget.stripped is None
-        and budget.hidden_bytes
         and isinstance(value, list)
-        and _byte_list(value)
-        and budget.hides_bytes(bytes(value), slices=True)
+        and (first := budget.first_hidden_run(value)) is not None
     ):
-        return _DROP
+        return _strip_binary_children(value[:first], False, budget, intersect, merging) if first else _DROP
     media = isinstance(value, dict) and _media_marker(value)
     origin = budget.copies.get(id(value)) if budget is not None else None
     if budget is not None and origin is not None:

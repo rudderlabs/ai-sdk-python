@@ -3044,3 +3044,139 @@ def test_argument_payload_fingerprint_does_not_call_app_buffer(analytics, captur
     assert calls == []
     picked = analytics.one("looked_up")["properties"]["picked"]
     assert picked == {"part": {"type": "image"}, "label": "PUBLIC"}
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_disjoint_payload_pairs_do_not_hide_bbox(analytics, capture, emit_spans):
+    args = {"media": {"type": "image", "data": bytes([10, 20, 0, 20, 90, 0, 90, 120])}}
+    report(
+        lambda args, result: {"bbox": [10, 20, 90, 120]}, args, "ok", capture=capture, emit_spans=emit_spans
+    )
+
+    assert analytics.one("looked_up")["properties"]["bbox"] == [10, 20, 90, 120]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("live_args", [False, True])
+def test_deleted_argument_payload_stays_hidden_after_label(analytics, capture, emit_spans, live_args):
+    args = {"list": ["PUBLIC"], "media": {"type": "image", "data": b"PRIVATE"}}
+    configure(
+        analytics=analytics,
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={
+            "tools": {
+                "lookup": ToolRule(
+                    "looked_up",
+                    when=(lambda args, _: True) if live_args else None,
+                    properties=lambda args, _: {"picked": args},
+                )
+            }
+        },
+    )
+    run = start_interaction(user_id="u", emit_prompt=False)
+    run.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    args["list"].extend(args["media"]["data"])
+    del args["media"]
+    run.record_tool_result("t", result="ok")
+    run.end()
+
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked["list"] == ["PUBLIC"]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("position", ["first", "middle", "last", "several", "nested"])
+def test_copied_padded_payload_stays_hidden_in_fresh_list(analytics, capture, emit_spans, position):
+    class ByteInt(int):
+        pass
+
+    args = {"media": {"type": "image", "data": b"PRIVATE"}}
+
+    def properties(args, result):
+        copied = [254, *map(ByteInt, args["media"]["data"][1:-1]), 253]
+        items = {
+            "first": ["PUBLIC", *copied],
+            "middle": [*copied[:3], "PUBLIC", *copied[3:]],
+            "last": [*copied, "PUBLIC"],
+            "several": ["PUBLIC", *copied[:3], "PUBLIC", *copied[3:], "PUBLIC"],
+            "nested": ["PUBLIC", copied],
+        }[position]
+        return {"picked": {"list": items, "label": "PUBLIC"}}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    expected = {"label": "PUBLIC"}
+    if position in {"first", "several", "nested"}:
+        expected["list"] = ["PUBLIC"]
+    assert analytics.one("looked_up")["properties"]["picked"] == expected
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("source", [b"P", b"PU"])
+def test_short_payload_prefix_does_not_hide_public_label(analytics, capture, emit_spans, source):
+    report(
+        lambda args, _: {"picked": args},
+        {"media": {"type": "image", "data": source}, "list": ["PUBLIC"]},
+        "ok",
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+    assert analytics.one("looked_up")["properties"]["picked"]["list"] == ["PUBLIC"]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("wrapped", ["int", "bytes"])
+def test_appended_byte_subclasses_do_not_bypass_argument_snapshot(analytics, capture, emit_spans, wrapped):
+    class ByteInt(int):
+        pass
+
+    class ByteString(bytes):
+        pass
+
+    args = {"list": ["PUBLIC"], "media": {"type": "image", "data": b"PRIVATE"}}
+    configure(
+        analytics=analytics,
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda args, _: {"picked": args})}},
+    )
+    run = start_interaction(user_id="u", emit_prompt=False)
+    run.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    payload = args["media"]["data"]
+    copied = list(map(ByteInt, payload)) if wrapped == "int" else [ByteString(payload)]
+    args["list"].extend([254, *copied, 253])
+    run.record_tool_result("t", result="ok")
+    run.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "list": ["PUBLIC"],
+        "media": {"type": "image"},
+    }
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_replacement_bytes_do_not_hide_snapshotted_public_label(analytics, capture, emit_spans):
+    args = {"media": {"type": "image", "data": b"PRIVATE"}, "label": "PUBLIC"}
+    configure(
+        analytics=analytics,
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda args, _: {"picked": args})}},
+    )
+    run = start_interaction(user_id="u", emit_prompt=False)
+    run.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    args["media"]["data"] = b"PUBLIC"
+    run.record_tool_result("t", result="ok")
+    run.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "label": "PUBLIC",
+        "media": {"type": "image"},
+    }
