@@ -108,7 +108,6 @@ class _ArgumentRestrictions:
     identities: dict[int, int] = field(default_factory=dict)
     removed: bool = False
     cut: bool = False  # the snapshot left containers out
-    unwalked: bool = False  # the walk for recorded containers stopped short
 
     def __bool__(self) -> bool:
         return bool(self.removed or self.maps)
@@ -141,6 +140,8 @@ class _Budget:
         self.fingerprinted: dict[int, Any] = {}
         self.uris: dict[int, str] = {}  # data URIs whose body is indexed
         self.recorded: dict[int, tuple[Any, Any]] | None = None
+        self.cut_snapshot = False  # a container without a snapshot may be one the capture left out
+        self.returned: int | None = None  # the mapping the rule returned
         self.snapshot_identities: dict[int, int] = {}
         self.identities: dict[int, int] | None = None
         self.restrictions: _ArgumentRestrictions | None = None
@@ -681,7 +682,11 @@ def capture_value(
 def recorded_containers(
     restrictions: _ArgumentRestrictions, snapshot: Any, arguments: Any, result: Any
 ) -> dict[int, tuple[Any, Any]]:
-    """Call-start containers a rule can reach, with their snapshots; held so no new object takes an id."""
+    """Every container saved at call start, with its snapshot.
+
+    Those the arguments or the result still reach are held, so no new object takes their ids. The others
+    carry no object: one found at their id may be new.
+    """
     saved: dict[int, Any] = {}
     pending, seen = [snapshot], set()
     while pending:
@@ -691,25 +696,24 @@ def recorded_containers(
             if (identity := restrictions.identities.get(id(item))) is not None:
                 saved.setdefault(identity, item)
             pending.extend(item.values() if type(item) is dict else item)
-    found: dict[int, tuple[Any, Any]] = {id(arguments): (arguments, snapshot)}
+    found: dict[int, tuple[Any, Any]] = {identity: (None, item) for identity, item in saved.items()}
+    found[id(arguments)] = (arguments, snapshot)
     budget, seen = whole_budget(), set()
-    for root, unsaved in ((arguments, restrictions.cut), (result, False)):
-        pending = [root]
-        while pending:
-            item = pending.pop()
-            kind = type(item)
-            if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
-                continue
-            seen.add(id(item))
-            if (id(item) in saved or unsaved) and issubclass(kind, (dict, list, tuple, Mapping)):
-                found.setdefault(id(item), (item, saved.get(id(item), _DROP)))
-            # What the object holds, without running its code: app values keep containers too.
-            for child in gc.get_referents(item):
-                if type(child) not in _ATOMS:
-                    if not budget.take():
-                        break
-                    pending.append(child)
-    restrictions.unwalked = budget.cut
+    pending = [arguments, result]
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
+            continue
+        seen.add(id(item))
+        if id(item) in saved and issubclass(kind, (dict, list, tuple)):
+            found[id(item)] = (item, saved[id(item)])
+        # What the object holds, without running its code: app values keep containers too.
+        for child in gc.get_referents(item):
+            if type(child) not in _ATOMS:
+                if not budget.take():
+                    break
+                pending.append(child)
     return found
 
 
@@ -799,6 +803,8 @@ def capture_properties(
         copied.hidden_bytes = restrictions.hidden_bytes
         if recorded is not None:
             copied.recorded = recorded
+            copied.cut_snapshot = restrictions.cut
+            copied.returned = id(properties)
             copied.snapshot_identities = restrictions.identities
             copied.identities = {}
         capture.origins = None
@@ -823,9 +829,6 @@ def capture_properties(
     if stored_result is not _DROP:
         size = stored_result[1]
     detached = byte_free(custom, copied)
-    if restrictions is not None and restrictions.unwalked and isinstance(detached, Mapping):
-        # A container the walk missed can't be told from a new one, so none is sent.
-        detached = {k: v for k, v in detached.items() if type(v) is not dict and type(v) is not list}
     return detached if isinstance(detached, Mapping) else {}, size
 
 
@@ -999,6 +1002,8 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
         budget.hide_bytes(value)
         return _DROP
     if id(value) in path or depth >= MAX_DEPTH:
+        if depth >= MAX_DEPTH and budget.restrictions is not None:
+            budget.restrictions.cut = True  # a memo can bring a container deeper than it was first read
         return _DROP
     if budget.sticky is not None and budget.drops(value):
         return _DROP
@@ -1366,21 +1371,38 @@ def _strip_binary(
                 origin[3],
                 lambda descend: _strip_binary_children(value, media, budget, intersect, descend),
             )
-        if (
-            not budget.in_arguments  # inside a recorded container, its snapshot covers the children
-            and budget.recorded is not None
-            and (entry := budget.recorded.get(origin[1])) is not None
-        ):
-            budget.in_arguments = True
-            try:
-                live = _strip_binary_children(value, media, budget, intersect, merging)
-            finally:
-                budget.in_arguments = False
-            return _argument_snapshot(live, entry[1], budget.identities or {}, budget.snapshot_identities)
+        if budget.recorded is not None and not budget.in_arguments:  # else an outer snapshot covers it
+            entry = budget.recorded.get(origin[1])
+            if entry is not None and (entry[0] is not None or _shares(value, entry[1])):
+                budget.in_arguments = True
+                try:
+                    live = _strip_binary_children(value, media, budget, intersect, merging)
+                finally:
+                    budget.in_arguments = False
+                return _argument_snapshot(live, entry[1], budget.identities or {}, budget.snapshot_identities)
+            app_value = origin[2] is not None and not isinstance(origin[2], dict | list | tuple)
+            if budget.cut_snapshot and origin[1] != budget.returned and not app_value:
+                return _containers_only(_strip_binary_children(value, media, budget, intersect, merging))
     output = _strip_binary_children(value, media, budget, intersect, merging)
     if origin is not None and budget is not None and budget.identities is not None:
         budget.identities[id(output)] = origin[1]
     return output
+
+
+def _shares(value: Any, snapshot: Any) -> bool:
+    """Whether an object found at a saved id still has a key or a list item of that snapshot."""
+    if type(value) is dict and type(snapshot) is dict:
+        return not value.keys().isdisjoint(snapshot)
+    return type(value) is list and type(snapshot) is list and any(map(_capture_equal, value, snapshot))
+
+
+def _containers_only(value: Any) -> Any:
+    """What an unverified container may still send: the containers in it, each already checked."""
+    if type(value) is dict:
+        out = {k: v for k, v in value.items() if type(v) is dict or type(v) is list}
+        return out or _DROP
+    items = [v for v in value if type(v) is dict or type(v) is list]
+    return items or _DROP
 
 
 def _strip_binary_children(
