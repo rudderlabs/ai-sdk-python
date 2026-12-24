@@ -3224,7 +3224,12 @@ class Interaction:
                 if skipped:
                     calls = [call for index, call in enumerate(calls) if index not in skipped]
                 # Merged reports past the cap wait for their credits; end() counts them as they are.
-                calls += [call for call in self._unadmitted_calls.values() if call.matched]
+                # A sequence means end() already admitted the call.
+                calls += [
+                    call
+                    for call in self._unadmitted_calls.values()
+                    if call.matched and call.report_sequence < 0
+                ]
                 return _usage_snapshot(_usage_properties(calls))
         except Exception:
             return InteractionUsage()

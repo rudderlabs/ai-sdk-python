@@ -250,7 +250,19 @@ def test_overlapping_twins_count_once_at_full_cap(analytics, report_order, end_t
             assert merged_release.wait(5)
         return basis.input_tokens
 
-    configure(emit_llm_calls=True, credits=hook, limits={"max_calls_per_interaction": 1})
+    during_end = []
+
+    def redact(text):
+        during_end.append(interaction.usage())
+        return text
+
+    configure(
+        emit_llm_calls=True,
+        credits=hook,
+        limits={"max_calls_per_interaction": 1},
+        capture_content=True,
+        redact=redact,
+    )
     interaction = start_interaction(user_id="u")
     filler = {**CALL, "response_id": "filler", "input_tokens": 1}
     assert interaction.record_call(**filler, credits=1)
@@ -270,7 +282,8 @@ def test_overlapping_twins_count_once_at_full_cap(analytics, report_order, end_t
                 assert first_future.result(timeout=5)
             snapshot = interaction.usage()
             if end_timing != "after-pricing":
-                interaction.end()
+                interaction.end(response_text="answer")
+                assert during_end and all(usage == snapshot for usage in during_end)
                 assert snapshot == interaction.usage()
         finally:
             first_release.set()
