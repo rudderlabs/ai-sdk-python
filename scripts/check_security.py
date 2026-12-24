@@ -39,11 +39,15 @@ _ORJSON_4406 = (
     "and the lock moves to it."
 )
 SKIPS: list[dict[str, Any]] = [
-    {"ids": [pysec], "package": "orjson", "version": "3.13.0", "fixed": [], "note": _ORJSON}
-    for pysec in ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405"]
+    {"ids": ids, "package": "orjson", "version": "3.13.0", "fixed": [], "note": _ORJSON}
+    for ids in [
+        ["GHSA-8w9h-qcf8-jg86", "PYSEC-2026-4403"],
+        ["GHSA-gxwc-9pfr-x84p", "PYSEC-2026-4404"],
+        ["PYSEC-2026-4405"],
+    ]
 ] + [
     {
-        "ids": ["PYSEC-2026-4406"],
+        "ids": ["GHSA-x24x-6cph-g679", "PYSEC-2026-4406"],
         "package": "orjson",
         "version": "3.13.0",
         "fixed": ["506b3fa44aee9c6e2eb09255270a7d40a5fd5e45"],
