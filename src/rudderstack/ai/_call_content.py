@@ -16,13 +16,13 @@ import re
 import sys
 import types
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import blake2b
-from itertools import islice, repeat
-from operator import is_
+from itertools import compress, islice, repeat
+from operator import is_, not_
 from typing import Any
 from weakref import ReferenceType, ref
 
@@ -62,7 +62,7 @@ MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
 MAX_SOURCE_NODES = MAX_NODES * MAX_DEPTH
-_MAX_HOLD_STEPS = 10_000  # a few milliseconds of looking for saved containers
+_MAX_HOLD_STEPS = 3_000  # a few milliseconds of looking for saved containers
 """Values the provider responses a captured value's projections read may hold together."""
 _BYTES = (bytes, bytearray, memoryview)
 # Runtime machinery, not data: left out like a function, never walked (a module reaches sys.modules).
@@ -111,6 +111,7 @@ class _ArgumentRestrictions:
     cut: bool = False  # the snapshot left containers out
     saved: dict[int, Any] = field(default_factory=dict)  # source container id -> its captured copy
     held: dict[int, Any] | None = None  # saved containers found again, so their ids are still theirs
+    walk_cut: bool = False  # the walk that fills ``held`` stopped short
 
     def __bool__(self) -> bool:
         return bool(self.removed or self.maps)
@@ -144,6 +145,7 @@ class _Budget:
         self.uris: dict[int, str] = {}  # data URIs whose body is indexed
         self.recorded: dict[int, Any] | None = None
         self.held: dict[int, Any] = {}
+        self.walk_cut = False
         self.cut_snapshot = False  # a container without a snapshot may be one the capture left out
         self.returned: int | None = None  # the mapping the rule returned
         self.snapshot_identities: dict[int, int] = {}
@@ -688,16 +690,16 @@ def hold_containers(restrictions: _ArgumentRestrictions, snapshot: Any, argument
     """Hold the saved containers the arguments or the result still reach, so their ids stay theirs.
 
     One freed or not reached may share its id with a new object, so it is checked only while the two
-    still share a key or an item.
+    still share a key or an item. After a walk that stopped short, every id match is checked: a reused
+    id then loses values, where a missed container would send them.
     """
     saved, held = restrictions.saved, {id(arguments): arguments}
     saved[id(arguments)] = snapshot
     restrictions.held = held
     # Breadth first and briefly: the app's containers are near the top, but it may link to any graph.
-    pending, seen, steps = [arguments, result], set[int](), _MAX_HOLD_STEPS
+    pending, seen = [arguments, result], set[int]()
+    steps, scan = _MAX_HOLD_STEPS, 10 * _MAX_HOLD_STEPS  # containers to visit, values to look at
     for item in pending:  # grows while it is walked
-        if steps <= 0:
-            break
         kind = type(item)
         if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
             continue
@@ -706,15 +708,17 @@ def hold_containers(restrictions: _ArgumentRestrictions, snapshot: Any, argument
             held[id(item)] = item
         # What the object holds, without running its code: app values keep containers too.
         if issubclass(kind, dict):
-            children: Iterable[Any] = dict.values(item)
-        elif issubclass(kind, (list, tuple)):
-            children = item if kind is list or kind is tuple else gc.get_referents(item)
+            children: Any = dict.values(item)
         else:
-            children = gc.get_referents(item)
-        for child in islice(children, steps):
-            steps -= 1
-            if type(child) not in _ATOMS:
-                pending.append(child)
+            children = item if kind is list or kind is tuple else gc.get_referents(item)
+        looked = list(islice(children, scan))
+        scan -= len(looked)
+        # Scalars cost no step, so a long list of numbers can't use up the visits.
+        nested = list(compress(looked, map(not_, map(_ATOMS.__contains__, map(type, looked)))))
+        pending.extend(nested[:steps])
+        if len(looked) < len(children) or len(nested) > steps:
+            restrictions.walk_cut = True
+        steps = max(0, steps - len(nested))
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -802,6 +806,7 @@ def capture_properties(
         copied.hidden_bytes = restrictions.hidden_bytes
         if restrictions.held is not None:
             copied.recorded, copied.held = restrictions.saved, restrictions.held
+            copied.walk_cut = restrictions.walk_cut
             copied.cut_snapshot = restrictions.cut
             copied.returned = id(properties)
             copied.snapshot_identities = restrictions.identities
@@ -1374,7 +1379,11 @@ def _strip_binary(
             entry = budget.recorded.get(origin[1])
             # An app value's own output is sent as it is; the containers inside it are still checked.
             app_value = origin[2] is not None and not isinstance(origin[2], dict | list | tuple)
-            if not app_value and entry is not None and (origin[1] in budget.held or _shares(value, entry)):
+            if (
+                not app_value
+                and entry is not None
+                and (budget.walk_cut or origin[1] in budget.held or _shares(value, entry))
+            ):
                 budget.in_arguments = True
                 try:
                     live = _strip_binary_children(value, media, budget, intersect, merging)

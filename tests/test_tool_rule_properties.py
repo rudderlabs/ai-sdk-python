@@ -3965,3 +3965,24 @@ def test_the_walk_for_saved_containers_stops_early_on_a_large_graph(analytics, m
     props = analytics.one("looked_up")["properties"]
     assert props["picked"] == {"keep": "kept"} and props["n"] == 1
     assert len(walked) <= 3
+
+
+@pytest.mark.parametrize("ahead", ["numbers", "containers", "numbers-past-the-scan"])
+def test_a_row_the_walk_reaches_late_or_not_at_all_is_still_checked(analytics, ahead):
+    filler = {
+        "numbers": [1] * 20_000,
+        "containers": [[index] for index in range(20_000)],
+        "numbers-past-the-scan": [1] * 200_000,
+    }[ahead]
+    row = {"label": "PUBLIC"}
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "pad": filler, "nest": {"in": {"row": row}}}
+
+    def properties(a, _):
+        row.clear()
+        row["other"] = _PAYLOAD[2:]
+        return {"picked": row, "n": 1}
+
+    report(properties, args, "ok")
+
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+    assert analytics.one("looked_up")["properties"]["n"] == 1
