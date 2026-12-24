@@ -21,6 +21,8 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import blake2b
+from itertools import repeat
+from operator import is_
 from typing import Any
 from weakref import ReferenceType, ref
 
@@ -135,7 +137,8 @@ class _Budget:
         self.sticky: dict[int, bool] | None = None
         self.hidden_text: set[int] | None = None
         self.hidden_bytes: set[_ByteFingerprint] | None = None
-        self.fingerprinted: dict[int, str | bytes] = {}
+        self.fingerprinted: dict[int, Any] = {}
+        self.uris: dict[int, str] = {}  # data URIs whose body is indexed
         self.recorded: dict[int, tuple[Any, Any]] | None = None
         self.snapshot_identities: dict[int, int] = {}
         self.identities: dict[int, int] | None = None
@@ -174,8 +177,8 @@ class _Budget:
             return origin is not None and self.sticky.get(origin[1], False)
         return False
 
-    def seen_payload(self, value: str | bytes) -> bool:
-        """Whether this object was already fingerprinted; kept for the capture so its id stays unique."""
+    def seen_payload(self, value: Any) -> bool:
+        """Whether this object was already indexed; kept for the capture so its id stays unique."""
         if id(value) in self.fingerprinted:
             return True
         self.fingerprinted[id(value)] = value
@@ -186,36 +189,27 @@ class _Budget:
         if self.stripped is None or self.hidden_text is None:
             return
         pending = [_argument_value(value)]
-        seen = set()
         while pending:
             item = _argument_value(pending.pop())
             if isinstance(item, str):
-                text = str.__str__(item)
-                if len(text) <= MAX_CHARS and not self.seen_payload(text):
+                if str.__len__(item) <= MAX_CHARS and not self.seen_payload(item):
+                    text = str.__str__(item)
                     self.hidden_text.add(hash(text))
                     self.hidden_text.add(hash(_base64_text(text)))
             elif type(item) is list or type(item) is dict:
-                identity = id(item)
-                if identity in seen:
+                if self.seen_payload(item):  # one object at many places is indexed once
                     continue
-                seen.add(identity)
+                identity = id(item)
                 if detached and (copy := self.copies.get(identity)) is not None:
                     self.stripped[copy[1]] = True
                 elif not detached:
                     self.stripped_map(item, drop=True)
-                if isinstance(item, list):
-                    numbers = (_argument_value(number) for number in item)
-                    if item and all(
-                        isinstance(number, int)
-                        and type(number) is not bool
-                        and 0 <= int.__int__(number) <= 255
-                        for number in numbers
-                    ):
-                        self.hide_bytes(bytes(int.__int__(_argument_value(number)) for number in item))
-                    else:
-                        pending.extend(item)
-                else:
+                if not isinstance(item, list):
                     pending.extend(item.values())
+                elif len(item) <= MAX_CHARS and (run := _byte_run(item)) is not None:
+                    self.hide_bytes(run)
+                elif not _exact_ints(item):  # a longer run is past the cap, and ints hold nothing else
+                    pending.extend(item)
 
     def hide_bytes(self, value: bytes | bytearray | memoryview) -> None:
         if self.hidden_bytes is None or self.stripped is None:
@@ -227,7 +221,7 @@ class _Budget:
             return
         if (kind is bytes or kind is bytearray) and len(value) > MAX_CHARS:
             return
-        if type(value) is bytes and self.seen_payload(value):
+        if self.seen_payload(value):
             return
         try:
             view = memoryview(value)
@@ -261,6 +255,25 @@ class _Budget:
             return False
         self.left -= values
         return True
+
+
+def _exact_ints(items: list[Any]) -> bool:
+    return all(map(is_, map(type, items), repeat(int)))
+
+
+def _byte_run(items: list[Any]) -> bytes | None:
+    """The bytes a list of byte values spells, else ``None``."""
+    if not items:
+        return None
+    if not _exact_ints(items):
+        items = [_argument_value(n) for n in items]
+        if not all(isinstance(n, int) and type(n) is not bool for n in items):
+            return None
+        items = [int.__int__(n) for n in items]
+    try:
+        return bytes(items)
+    except ValueError:  # out of a byte's range
+        return None
 
 
 def _key(value: Any) -> str | None:
@@ -1332,7 +1345,8 @@ def _strip_binary(
         uri = _DATA_URI.match(value)
         if uri and budget is not None and budget.restrictions is not None:
             budget.restrictions.removed = True
-            if budget.hidden_text is not None:
+            if budget.hidden_text is not None and id(value) not in budget.uris:
+                budget.uris[id(value)] = value
                 budget.hidden_text.add(hash(str.__str__(value)[uri.end() :]))
         return f"data:{uri[1] or ''}" if uri else value
     if not isinstance(value, list | dict):

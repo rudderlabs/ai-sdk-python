@@ -3693,3 +3693,51 @@ def test_an_incomplete_walk_still_checks_recorded_containers(analytics, monkeypa
     report(properties, args, "ok")
 
     assert analytics.one("looked_up")["properties"]["picked"] == {"keep": "kept"}
+
+
+def _media(data):
+    return {"type": "image", "data": data}
+
+
+_REPEATED = {
+    "buffer": lambda n: [{"type": "Buffer", "data": [65] * 64}] * n,
+    "buffer-data": lambda n: [{"type": "Buffer", "data": data} for data in [[65] * 64] for _ in range(n)],
+    "number-list": lambda n: [_media([65] * 64)] * n,
+    "nested-list": lambda n: [_media([[65] * 64])] * n,
+    "bytearray": lambda n: [_media(bytearray(64))] * n,
+    "bare-bytearray": lambda n: [bytearray(64)] * n,
+    "memoryview": lambda n: [_media(memoryview(bytearray(64)))] * n,
+    "base64": lambda n: [_media("QUJD" * 100)] * n,
+    "data-uri": lambda n: ["data:image/png;base64," + "QUJD" * 100] * n,
+}
+
+
+@pytest.mark.parametrize("form", _REPEATED)
+def test_a_repeated_payload_costs_the_same_as_one_before_when(analytics, monkeypatch, form):
+    work = []
+    byte_hash = _call_content._byte_hash
+    monkeypatch.setattr(_call_content, "_byte_hash", lambda v: work.append("bytes") or byte_hash(v))
+
+    def counted(value):
+        if isinstance(value, str) and len(value) >= 100:
+            work.append("text")
+        return hash(value)
+
+    monkeypatch.setattr(_call_content, "hash", counted, raising=False)
+    seen = []
+    for count in (1, 50):
+        work.clear()
+        report(lambda *_: {}, {"photos": _REPEATED[form](count)}, "ok", when=lambda *_: False)
+        seen.append(sorted(work))
+
+    assert seen[0] and seen[0] == seen[1]
+
+
+def test_an_oversized_byte_list_is_not_converted(analytics, monkeypatch):
+    converted = []
+    byte_run = _call_content._byte_run
+    monkeypatch.setattr(_call_content, "_byte_run", lambda v: converted.append(len(v)) or byte_run(v))
+    args = {"photos": [_media([65] * 64), _media([65] * (_call_content.MAX_CHARS + 1))]}
+    report(lambda *_: {}, args, "ok", when=lambda *_: False)
+
+    assert converted == [64]
