@@ -3798,3 +3798,27 @@ def test_an_oversized_byte_list_is_not_converted(analytics, monkeypatch):
     report(lambda *_: {}, args, "ok", when=lambda *_: False)
 
     assert converted == [64]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_a_freed_record_does_not_apply_to_the_object_at_its_address(
+    analytics, monkeypatch, capture, adapter
+):
+    from rudderstack.ai._tool_rule_capture import HandlerRecord
+
+    records = []
+    pin = HandlerRecord.pin
+    monkeypatch.setattr(HandlerRecord, "pin", lambda self, *args: records.append(self) or pin(self, *args))
+
+    def properties(args, result):
+        custom = {"picked": result}
+        # As if a handler container, freed since delivery was recorded, had held this address.
+        records[0].containers[id(custom)] = records[0].containers[id(result)]
+        return custom
+
+    configure(capture_content=capture)
+    content = {"label": "public", "keep": True}
+    serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties), dict(content), content)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == content

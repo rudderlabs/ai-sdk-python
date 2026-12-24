@@ -18,6 +18,7 @@ from ._call_content import (
     _MEDIA_TYPES,
     _PAYLOAD_KEYS,
     MAX_DEPTH,
+    MAX_NODES,
     _Budget,
     _capture_equal,
     _is_bytes,
@@ -132,6 +133,8 @@ class HandlerRecord:
         self.budget = _Budget()
         self.envelope: ReferenceType[Any] | None = None
         self.fits = True
+        # Records reachable at report time. Others may be of freed objects, whose ids new ones can take.
+        self.reached: set[int] = set()
         self.add_root(structured)
 
     @classmethod
@@ -208,10 +211,33 @@ class HandlerRecord:
         """Pin live containers; after a user gate, an ID alone cannot prove a child survived."""
         pins: dict[int, Any] = {}
         budget, fingerprint = _Budget(), _Fingerprints()
-        self._pin(root, (), pins, budget, fingerprint, memo)
+        self._pin(root, (), pins, budget, fingerprint, memo, set())
         if self.envelope is not None and (envelope := self.envelope()) is not None:
-            self._pin(handler_structured(envelope), (), pins, budget, fingerprint, memo)
+            self._pin(handler_structured(envelope), (), pins, budget, fingerprint, memo, set())
         return pins
+
+    def known(self, value: Any, fingerprint: _Fingerprints) -> _Container | None:
+        """This object's record.
+
+        A new object can take a freed one's id, so a record the report didn't reach applies only to an
+        object that still shares a key or an item with it.
+        """
+        record = self.containers.get(id(value))
+        if record is None or record.kind is not type(value):
+            return None
+        if id(value) in self.reached:
+            return record
+        if record.kind is dict:
+            shared = any(
+                _slot(dict, key, fingerprint) in record.entries
+                for key in islice(cast(dict[Any, Any], value), MAX_NODES)
+            )
+        else:
+            shared = any(
+                index in record.entries and _same_entry(record.entries[index][1], item, fingerprint)
+                for index, item in enumerate(islice(cast(list[Any], value), MAX_NODES))
+            )
+        return record if shared else None
 
     def _pin(
         self,
@@ -221,20 +247,25 @@ class HandlerRecord:
         budget: _Budget,
         fingerprint: _Fingerprints,
         memo: dict[int, tuple[Any, Any]] | None,
+        seen: set[int],
     ) -> None:
         identity = id(value)
         record = self.containers.get(identity)
         kind = type(value)
-        if record is None or record.kind is not kind or record.path != path or identity in pins:
+        if record is None or record.kind is not kind or identity in seen:
             return
-        if memo is None or ((captured := memo.get(identity)) is not None and captured[0] is value):
+        seen.add(identity)
+        self.reached.add(identity)
+        if record.path == path and (
+            memo is None or ((captured := memo.get(identity)) is not None and captured[0] is value)
+        ):
             pins[identity] = value
         items = value.items() if kind is dict else enumerate(value)
         for key, item in items:
             if not budget.take():
                 break
             if id(item) in self.containers:
-                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint, memo)
+                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint, memo, seen)
 
     def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any], pins: dict[int, Any]) -> Any:
         long_names: dict[int, dict[_Name, str]] = {}
@@ -273,9 +304,10 @@ class HandlerRecord:
             return (full, byte_free(target, position, depth=depth)), position.left
 
         def intersect(value: Any, target: Any, copy: Callable[[bool], Any]) -> Any:
-            record = self.containers.get(id(value))
-            if record is None or record.kind is not type(value):
-                if id(value) in opaque:
+            record = self.known(value, fingerprint)
+            if record is None:
+                # An exact container is never opaque: its id was a freed object's.
+                if id(value) in opaque and type(value) is not dict and type(value) is not list:
                     if target is _DROP:
                         return _DROP
                     live = copy(False)
@@ -313,8 +345,8 @@ class HandlerRecord:
         removed: list[tuple[type, Any]] = []
         seen: set[int] = set()
         for pair, identity in origins.values():
-            record = self.containers.get(identity)
-            if pair is None or record is None or type(pair[1]) is not record.kind or identity in seen:
+            record = self.known(pair[1], fingerprint) if pair is not None else None
+            if pair is None or record is None or identity in seen:
                 continue
             seen.add(identity)
             raw: Any = pair[1]
@@ -498,8 +530,8 @@ class HandlerRecord:
             and _same_entry(entry[1], raw, fingerprint)
         ):
             return target
-        child = self.containers.get(id(raw))
-        if child is not None and child.kind is type(raw):
+        child = self.known(raw, fingerprint)
+        if child is not None:
             if child.unplaced() or (child.under_list and record.kind is not list and not record.under_list):
                 return _DROP
             if child.path == (*record.path, segment):
