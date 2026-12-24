@@ -39,6 +39,7 @@ from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.bedrock import wrap_bedrock
 from rudderstack.ai.google_genai import wrap_google_genai
 from rudderstack.ai.openai import wrap_openai
+from test_interaction_usage import assert_usage_matches
 
 FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.4.json").read_text()
@@ -1041,7 +1042,7 @@ PLATFORM_LIMITS = {
 
 @pytest.mark.filterwarnings("ignore:The model .* is deprecated:DeprecationWarning")  # fixture model names
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
-async def test_conformance(server, scenario):
+async def test_conformance(server, scenario, monkeypatch):
     if scenario["name"] in PLATFORM_LIMITS:
         pytest.skip(PLATFORM_LIMITS[scenario["name"]])
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
@@ -1070,12 +1071,32 @@ async def test_conformance(server, scenario):
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))
     driver = Driver(server, write_key)
+    final_interactions = []
+    send = rudderstack.ai.Interaction._send
+
+    def capture_response(interaction, event, props, timestamp=None):
+        if event == "ai_response_received" and props["response_status"] != "paused":
+            final_interactions.append(interaction)
+        send(interaction, event, props, timestamp)
+
+    monkeypatch.setattr(rudderstack.ai.Interaction, "_send", capture_response)
     try:
         await driver.run(scenario["steps"])
     finally:
         await driver.close()
         reset()
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
+    final_responses = [
+        event["properties"]
+        for event in emitted
+        if event["event"] == "ai_response_received" and event["properties"]["response_status"] != "paused"
+    ]
+    for interaction, props in zip(final_interactions, final_responses, strict=True):
+        if scenario["name"] == "v04_review_extra_fallback":  # the app supplies total_credits
+            continue
+        assert interaction.ended
+        assert interaction.id == props["interaction_id"]
+        assert_usage_matches(interaction, props)
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
     expected = scenario["expected"]

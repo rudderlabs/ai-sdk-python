@@ -2845,6 +2845,49 @@ class _PricingLock:
                 report("credits_unstable", "credits", notice)
 
 
+@dataclass(frozen=True)
+class InteractionUsageEntry:
+    """Completed model calls grouped by agent, purpose, provider, model and tier."""
+
+    provider: str | None
+    model: str | None
+    call_count: int
+    error_count: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    cached_input_tokens: int
+    cache_write_tokens: int
+    agent_name: str | None = None
+    call_purpose: str | None = None
+    requested_model: str | None = None
+    service_tier: str | None = None
+    reasoning_tokens: int | None = None
+    cache_write_1h_tokens: int | None = None
+    server_tool_call_count: int | None = None
+    server_tool_cost_usd: float | None = None
+    cost_usd: float | None = None
+    cost_source: CostSource | None = None
+    credits: float | None = None
+
+
+@dataclass(frozen=True)
+class InteractionUsage:
+    """Usage and cost for one interaction segment, with unknown values set to ``None``."""
+
+    call_count: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int | None = None
+    total_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None
+    cost_source: CostSource | None = None
+    credits: float | None = None
+    breakdown: tuple[InteractionUsageEntry, ...] = ()
+
+
 class Interaction:
     """One user prompt and one final answer, however many model calls it takes.
 
@@ -3161,6 +3204,35 @@ class Interaction:
     def ended(self) -> bool:
         """Whether ``ai_response_received`` was already emitted."""
         return self._ended
+
+    def usage(self) -> InteractionUsage:
+        """Usage and cost of the model calls finished so far: what ``ai_response_received`` would report now.
+
+        Covers the current segment, so a pause starts it again from zero. Sends and changes nothing,
+        and never waits for pricing. Never raises.
+        """
+        try:
+            with self._lock:
+                calls = self._all_calls()
+                if self._tool_events_closed:  # end() already removed the redundant span calls
+                    return _usage_snapshot(_usage_properties(calls))
+                span_calls = [
+                    replace(call, span_source=call.span_source.copy()) if call.span_source else call
+                    for call in self._calls
+                ]
+                skipped = self._skipped_span_calls(span_calls)
+                if skipped:
+                    calls = [call for index, call in enumerate(calls) if index not in skipped]
+                # Merged reports past the cap wait for their credits; end() counts them as they are.
+                # A sequence means end() already admitted the call.
+                calls += [
+                    call
+                    for call in self._unadmitted_calls.values()
+                    if call.matched and call.report_sequence < 0
+                ]
+                return _usage_snapshot(_usage_properties(calls))
+        except Exception:
+            return InteractionUsage()
 
     @sdk_callback
     def _custom_properties(
@@ -4146,14 +4218,14 @@ class Interaction:
                 f"interaction.spanParents reached limits.max_map_entries ({cap}); dropped its oldest",
             )
 
-    def _complete_span_ancestry(self) -> None:
+    def _complete_span_ancestry(self, calls: list[_Call]) -> None:
         """Resolve bridges before counting or snapshotting (interaction lock held)."""
         parents = dict(self._span_parents)
-        for call in self._calls:
+        for call in calls:
             source = call.span_source
             if source is not None:
                 parents[(source["traceId"], source["spanId"])] = source.get("parentSpanId")
-        for call in self._calls:
+        for call in calls:
             source = call.span_source
             if source is None:
                 continue
@@ -4170,11 +4242,14 @@ class Interaction:
             source["ancestors"] = list(ancestors)
             source["ancestorsComplete"] = source.get("ancestorsComplete") is True or parent is None
 
+    def _skipped_span_calls(self, calls: list[_Call]) -> set[int]:
+        self._complete_span_ancestry(calls)
+        return skipped_span_calls(cast("list[SpanCall]", calls), time.time_ns() // 1_000_000)
+
     def _filter_span_calls(self) -> None:
         """Idempotently filter calls, retaining answer and ancestry evidence until capture finishes."""
-        self._complete_span_ancestry()
         before = self._calls
-        skipped = skipped_span_calls(cast("list[SpanCall]", before), time.time_ns() // 1_000_000)
+        skipped = self._skipped_span_calls(before)
         if not skipped:
             return
 
@@ -5690,7 +5765,7 @@ class Interaction:
             self._stamp_call(call)
 
     def _snapshot(self) -> dict[str, Any]:
-        self._complete_span_ancestry()
+        self._complete_span_ancestry(self._calls)
         snapshot: dict[str, Any] = {
             "pause_token": self._pause_token,
             "interaction_id": self.id,
@@ -6193,25 +6268,12 @@ class Interaction:
         if first_token is not None:
             props["time_to_first_token_ms"] = round_half_up((first_token - self._started) * 1000)
 
-        props["llm_call_count"] = sum(c.call_count for c in calls)
+        props.update(_usage_properties(calls, include_tokens=status != "cancelled" or bool(recorded)))
         # Pending forced tools and tools the pause waits on stay in the snapshot; a later segment counts them.
         if status == "paused":
             with self._lock:
                 tool_calls = [c for c in tool_calls if not self._carried(c)]
         props["tool_call_count"] = sum(c.calls for c in tool_calls)
-        # A cancelled turn with no recorded call has unknown usage: omit it rather than report a free turn.
-        if status != "cancelled" or recorded:
-            props["total_input_tokens"] = sum(c.input_tokens for c in calls)
-            props["total_output_tokens"] = sum(c.output_tokens for c in calls)
-            if any(c.reasoning_tokens is not None for c in calls):
-                props["total_reasoning_tokens"] = sum(c.reasoning_tokens or 0 for c in calls)
-            props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
-            props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
-            props["total_cache_write_tokens"] = sum(c.cache_write_tokens for c in calls)
-        total_cost = _priced_total(calls)
-        if total_cost is not None:
-            props["total_cost_usd"] = total_cost
-            props["total_cost_source"] = _least_certain_source(calls)
         if last_ok is not None and last_ok[0].finish_reason:
             props["finish_reason"] = last_ok[0].finish_reason
         if status not in ("success", "blocked") and error_type:
@@ -6220,16 +6282,10 @@ class Interaction:
             props["intent"] = self.intent
         if self.outcome:
             props["outcome"] = self.outcome
-        total_credits = _credited_total(calls)
-        if total_credits is not None:
-            props["total_credits"] = total_credits
         if self.confidence is not None:
             props["confidence"] = self.confidence
         if self._compactions:
             props["compaction_count"] = self._compactions
-        breakdown = _breakdown(calls)
-        if breakdown:
-            props["usage_breakdown"] = breakdown
         if self.tool_breakdown and tool_calls:
             props["tool_breakdown"] = _tool_breakdown(tool_calls)
         # _capture_response already redacted the surviving answer outside the lock.
@@ -6241,6 +6297,46 @@ class Interaction:
             props["pause_count"] = self._pause_count
             props["total_paused_ms"] = round_half_up(self._paused_ms)
         return props
+
+
+def _usage_properties(calls: list[_Call], *, include_tokens: bool = True) -> dict[str, Any]:
+    """Aggregate the usage fields shared by snapshots and response events."""
+    props: dict[str, Any] = {"llm_call_count": sum(c.call_count for c in calls)}
+    if include_tokens:
+        props["total_input_tokens"] = sum(c.input_tokens for c in calls)
+        props["total_output_tokens"] = sum(c.output_tokens for c in calls)
+        if any(c.reasoning_tokens is not None for c in calls):
+            props["total_reasoning_tokens"] = sum(c.reasoning_tokens or 0 for c in calls)
+        props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
+        props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
+        props["total_cache_write_tokens"] = sum(c.cache_write_tokens for c in calls)
+    total_cost = _priced_total(calls)
+    if total_cost is not None:
+        props["total_cost_usd"] = total_cost
+        props["total_cost_source"] = _least_certain_source(calls)
+    total_credits = _credited_total(calls)
+    if total_credits is not None:
+        props["total_credits"] = total_credits
+    breakdown = _breakdown(calls)
+    if breakdown:
+        props["usage_breakdown"] = breakdown
+    return props
+
+
+def _usage_snapshot(props: dict[str, Any]) -> InteractionUsage:
+    return InteractionUsage(
+        call_count=props.get("llm_call_count", 0),
+        input_tokens=props.get("total_input_tokens", 0),
+        output_tokens=props.get("total_output_tokens", 0),
+        reasoning_tokens=props.get("total_reasoning_tokens"),
+        total_tokens=props.get("total_tokens", 0),
+        cached_input_tokens=props.get("total_cached_input_tokens", 0),
+        cache_write_tokens=props.get("total_cache_write_tokens", 0),
+        cost_usd=props.get("total_cost_usd"),
+        cost_source=props.get("total_cost_source"),
+        credits=props.get("total_credits"),
+        breakdown=tuple(InteractionUsageEntry(**entry) for entry in props.get("usage_breakdown", ())),
+    )
 
 
 def _priced_total(calls: list[_Call]) -> float | None:

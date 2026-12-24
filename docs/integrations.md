@@ -401,6 +401,22 @@ with ai_interaction(user_id=user_id, conversation_id=chat_id) as interaction:
 
 For frameworks with their own lifecycle hooks, `start_interaction()` creates an interaction without entering it: run the work in `with interaction.activate():` and call `interaction.end()`.
 
+### Read usage mid-turn
+
+```python
+cost = interaction.usage().cost_usd
+if cost is not None and cost >= budget_usd:
+    stop_the_agent()
+```
+
+`usage()` returns the tokens, cost and per-model `breakdown` that `ai_response_received` would report now, without sending anything. After `end()` it returns the final numbers.
+
+- `cost_usd` is `None` when a successful call has no price ([Cost](events.md#cost)).
+- Calls still running are not counted. The Claude Agent SDK adapter adds a run's calls when its `ResultMessage` arrives.
+- A pause starts the numbers again from zero, as it does for the event.
+- To tell the agent's own calls from calls made inside tools, label them with `agent_name` or `call_purpose`: each label gets its own `breakdown` entry.
+- The event may drop `breakdown` entries to fit the size limit; `usage()` keeps them all.
+
 ## Gateways and routers
 
 - **OpenRouter**: `wrap_openai(OpenAI(base_url="https://openrouter.ai/api/v1"), provider="openrouter")`. Its `usage.cost` is the call's cost ([example](../examples/openrouter-quickstart)).
