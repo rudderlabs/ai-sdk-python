@@ -903,7 +903,7 @@ def test_shallow_copy_keeps_a_serialized_media_marker(analytics, capture, emit_s
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    expected = {"label": "Ada"} if edit else {"type": "image", "label": "Ada"}
+    expected = {"type": "text" if edit else "image", "label": "Ada"}
     assert analytics.one("looked_up")["properties"]["picked"] == expected
     assert "aGVsbG8=" not in json.dumps(analytics.events)
 
@@ -958,6 +958,35 @@ def test_rule_keeps_a_directly_selected_argument_model(analytics, capture, emit_
     assert props["person"] == expected
     assert props["nested"] == [expected]
     assert calls == ["Ada", "Ada"]
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("emit_spans", [True, False])
+def test_directly_selected_argument_model_sends_the_rules_mask_without_payloads(
+    analytics, capture, emit_spans
+):
+    class Person(BaseModel):
+        name: str
+        details: dict[str, Any]
+        photo: dict[str, Any]
+        copied: Any = "PUBLIC"
+
+    def properties(args, result):
+        user = args["user"]
+        user.name = "[REDACTED]"
+        del user.details["ssn"]
+        user.copied = list(user.photo["data"])
+        user.photo["type"] = "text"
+        return {"person": user, "nested": [user]}
+
+    person = Person(
+        name=CANARY, details={"ssn": CANARY, "id": 1}, photo={"type": "image", "data": b"PRIVATE"}
+    )
+    report(properties, {"user": person}, "ok", capture=capture, emit_spans=emit_spans)
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["person"] == {"name": "[REDACTED]", "details": {"id": 1}, "photo": {"type": "text"}}
+    assert props["nested"] == [props["person"]]
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -1806,7 +1835,7 @@ def test_picking_a_changed_nested_model_does_not_replay_its_input_snapshot(analy
         return {"picked": args["child"]}
 
     report(properties, {"child": Model(label=CANARY)}, capture=capture)
-    assert "picked" not in analytics.one("looked_up")["properties"]
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "**********"}
     assert CANARY not in json.dumps(analytics.events)
 
 

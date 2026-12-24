@@ -493,7 +493,7 @@ class _Pass:
                     detached = byte_free(resolved)
                     if not _capture_equal(detached, model_seed.value):
                         self.budget.take(max(0, model_seed.cost - (before - self.budget.left)))
-                        resolved = _verified_fields(detached, model_seed.value)
+                        resolved = _argument_snapshot(detached, model_seed.value)
                 resolved = self._argument_output(value, resolved, before - self.budget.left)
             elif isinstance(value, Mapping):
                 mapping = True
@@ -1401,19 +1401,6 @@ def _capture_equal(live: Any, target: Any) -> bool:
     if type(target) is float and isinstance(live, float):
         return float.__float__(live) == target
     return live is target
-
-
-def _verified_fields(live: Any, snapshot: Any) -> Any:
-    if type(live) is dict and type(snapshot) is dict:
-        fields = {
-            key: field
-            for key, item in live.items()
-            if key in snapshot and (field := _verified_fields(item, snapshot[key])) is not _DROP
-        }
-        if _media_marker(snapshot) and type(live.get("type")) is str and live["type"] == "text":
-            fields["type"] = "text"
-        return fields if fields or (not live and not snapshot) else _DROP
-    return live if _capture_equal(live, snapshot) else _DROP
 
 
 def _argument_snapshot(live: Any, snapshot: Any) -> Any:
