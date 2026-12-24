@@ -16,12 +16,12 @@ import re
 import sys
 import types
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import blake2b
-from itertools import repeat
+from itertools import islice, repeat
 from operator import is_
 from typing import Any
 from weakref import ReferenceType, ref
@@ -62,6 +62,7 @@ MAX_DEPTH = 64
 MAX_NODES = 100_000
 """Values one captured value keeps, counted depth-first per place: shared references count each time."""
 MAX_SOURCE_NODES = MAX_NODES * MAX_DEPTH
+_MAX_HOLD_STEPS = 10_000  # a few milliseconds of looking for saved containers
 """Values the provider responses a captured value's projections read may hold together."""
 _BYTES = (bytes, bytearray, memoryview)
 # Runtime machinery, not data: left out like a function, never walked (a module reaches sys.modules).
@@ -108,6 +109,8 @@ class _ArgumentRestrictions:
     identities: dict[int, int] = field(default_factory=dict)
     removed: bool = False
     cut: bool = False  # the snapshot left containers out
+    saved: dict[int, Any] = field(default_factory=dict)  # source container id -> its captured copy
+    held: dict[int, Any] | None = None  # saved containers found again, so their ids are still theirs
 
     def __bool__(self) -> bool:
         return bool(self.removed or self.maps)
@@ -139,7 +142,8 @@ class _Budget:
         self.hidden_bytes: set[_ByteFingerprint] | None = None
         self.fingerprinted: dict[int, Any] = {}
         self.uris: dict[int, str] = {}  # data URIs whose body is indexed
-        self.recorded: dict[int, tuple[Any, Any]] | None = None
+        self.recorded: dict[int, Any] | None = None
+        self.held: dict[int, Any] = {}
         self.cut_snapshot = False  # a container without a snapshot may be one the capture left out
         self.returned: int | None = None  # the mapping the rule returned
         self.snapshot_identities: dict[int, int] = {}
@@ -665,6 +669,7 @@ def capture_value(
         budget = budget or _Budget()
         restrictions.removed |= bool(restrictions.maps)
         budget.restrictions = restrictions
+        budget.returned = id(value)  # the caller's wrapper, not an argument container
         budget.identities = restrictions.identities
         budget.snapshot_copies = {}
         budget.origins, budget.stripped = capture.origins, restrictions.maps
@@ -679,42 +684,37 @@ def capture_value(
     return detached
 
 
-def recorded_containers(
-    restrictions: _ArgumentRestrictions, snapshot: Any, arguments: Any, result: Any
-) -> dict[int, tuple[Any, Any]]:
-    """Every container saved at call start, with its snapshot.
+def hold_containers(restrictions: _ArgumentRestrictions, snapshot: Any, arguments: Any, result: Any) -> None:
+    """Hold the saved containers the arguments or the result still reach, so their ids stay theirs.
 
-    Those the arguments or the result still reach are held, so no new object takes their ids. The others
-    carry no object: one found at their id may be new.
+    One freed or not reached may share its id with a new object, so it is checked only while the two
+    still share a key or an item.
     """
-    saved: dict[int, Any] = {}
-    pending, seen = [snapshot], set()
-    while pending:
-        item = pending.pop()
-        if (type(item) is dict or type(item) is list) and id(item) not in seen:
-            seen.add(id(item))
-            if (identity := restrictions.identities.get(id(item))) is not None:
-                saved.setdefault(identity, item)
-            pending.extend(item.values() if type(item) is dict else item)
-    found: dict[int, tuple[Any, Any]] = {identity: (None, item) for identity, item in saved.items()}
-    found[id(arguments)] = (arguments, snapshot)
-    budget, seen = whole_budget(), set()
-    pending = [arguments, result]
-    while pending:
-        item = pending.pop()
+    saved, held = restrictions.saved, {id(arguments): arguments}
+    saved[id(arguments)] = snapshot
+    restrictions.held = held
+    # Breadth first and briefly: the app's containers are near the top, but it may link to any graph.
+    pending, seen, steps = [arguments, result], set[int](), _MAX_HOLD_STEPS
+    for item in pending:  # grows while it is walked
+        if steps <= 0:
+            break
         kind = type(item)
         if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
             continue
         seen.add(id(item))
         if id(item) in saved and issubclass(kind, (dict, list, tuple)):
-            found[id(item)] = (item, saved[id(item)])
+            held[id(item)] = item
         # What the object holds, without running its code: app values keep containers too.
-        for child in gc.get_referents(item):
+        if issubclass(kind, dict):
+            children: Iterable[Any] = dict.values(item)
+        elif issubclass(kind, (list, tuple)):
+            children = item if kind is list or kind is tuple else gc.get_referents(item)
+        else:
+            children = gc.get_referents(item)
+        for child in islice(children, steps):
+            steps -= 1
             if type(child) not in _ATOMS:
-                if not budget.take():
-                    break
                 pending.append(child)
-    return found
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -752,7 +752,6 @@ def capture_properties(
     restrictions: _ArgumentRestrictions | None = None,
     keep_argument_seed: bool = False,
     opaque_arguments: _ArgumentSeeds | None = None,
-    recorded: dict[int, tuple[Any, Any]] | None = None,
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass."""
     capture = _Pass()
@@ -801,8 +800,8 @@ def capture_properties(
         copied.origins, copied.sticky = capture.origins, restrictions.maps
         copied.hidden_text = restrictions.hidden_text
         copied.hidden_bytes = restrictions.hidden_bytes
-        if recorded is not None:
-            copied.recorded = recorded
+        if restrictions.held is not None:
+            copied.recorded, copied.held = restrictions.saved, restrictions.held
             copied.cut_snapshot = restrictions.cut
             copied.returned = id(properties)
             copied.snapshot_identities = restrictions.identities
@@ -1375,18 +1374,21 @@ def _strip_binary(
             entry = budget.recorded.get(origin[1])
             # An app value's own output is sent as it is; the containers inside it are still checked.
             app_value = origin[2] is not None and not isinstance(origin[2], dict | list | tuple)
-            if not app_value and entry is not None and (entry[0] is not None or _shares(value, entry[1])):
+            if not app_value and entry is not None and (origin[1] in budget.held or _shares(value, entry)):
                 budget.in_arguments = True
                 try:
                     live = _strip_binary_children(value, media, budget, intersect, merging)
                 finally:
                     budget.in_arguments = False
-                return _argument_snapshot(live, entry[1], budget.identities or {}, budget.snapshot_identities)
+                return _argument_snapshot(live, entry, budget.identities or {}, budget.snapshot_identities)
             if budget.cut_snapshot and origin[1] != budget.returned and not app_value:
                 return _containers_only(_strip_binary_children(value, media, budget, intersect, merging))
     output = _strip_binary_children(value, media, budget, intersect, merging)
     if origin is not None and budget is not None and budget.identities is not None:
         budget.identities[id(output)] = origin[1]
+        restrictions = budget.restrictions
+        if restrictions is not None and origin[1] != budget.returned and isinstance(output, dict | list):
+            restrictions.saved.setdefault(origin[1], output)
     return output
 
 

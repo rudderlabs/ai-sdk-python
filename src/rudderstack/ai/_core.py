@@ -4862,7 +4862,6 @@ class Interaction:
         captured_args, call.captured_args = call.captured_args, None
         captured_result, call.captured_result = call.captured_result, _UNSET
         custom: Mapping[str, Any] = {}
-        recorded = None
         if rule.when is not None:
             try:
                 if not rule.when(call.args, call.result):
@@ -4872,9 +4871,9 @@ class Interaction:
                 return {"suppressed": True, "properties": {}}
         if rule.properties is not None:
             if restrictions is not None and restrictions.removed:
-                from ._call_content import recorded_containers
+                from ._call_content import hold_containers
 
-                recorded = recorded_containers(restrictions, captured_args, call.args, call.result)
+                hold_containers(restrictions, captured_args, call.args, call.result)
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):
@@ -4902,7 +4901,6 @@ class Interaction:
             captured_arguments=captured_args,
             restrictions=restrictions,
             opaque_arguments=opaque,
-            recorded=recorded,
             # An unnamed report had no rule with which to track stripped identities.
             keep_argument_seed=call.projected_args or (restrictions is None and captured_args is not None),
             **capture_options,

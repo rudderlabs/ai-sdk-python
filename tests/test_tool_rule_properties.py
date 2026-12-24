@@ -3941,3 +3941,27 @@ def test_an_app_value_returned_on_its_own_is_sent_as_it_is(analytics, monkeypatc
     report(properties, args, "ok")
 
     assert analytics.one("looked_up")["properties"]["h"] == {"label": "IVATE"}
+
+
+def test_the_walk_for_saved_containers_stops_early_on_a_large_graph(analytics, monkeypatch):
+    class Client:
+        def __init__(self):
+            self.cache = {index: {"v": [index]} for index in range(20_000)}
+
+    referents = gc.get_referents
+    walked = []
+    monkeypatch.setattr(gc, "get_referents", lambda item: walked.append(item) or referents(item))
+    row = {"label": "A", "keep": "kept"}
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": row, "client": Client()}
+
+    def properties(a, _):
+        row["label"] = _PAYLOAD[2:]
+        del a["client"]
+        return {"picked": row, "n": 1}
+
+    monkeypatch.setattr(_call_content, "_MAX_HOLD_STEPS", 3)
+    report(properties, args, "ok")
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"keep": "kept"} and props["n"] == 1
+    assert len(walked) <= 3
