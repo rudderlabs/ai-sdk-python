@@ -2070,7 +2070,7 @@ def test_rule_cannot_revive_a_stripped_object_payload(analytics, capture, marker
         interaction.record_tool_result("t", result=None if outcome == "empty" else "ok")
     interaction.end()
     props = analytics.one("looked_up")["properties"]
-    assert props["picked"] == {"parts": [] if buffer else [{"type": "text"}] * 2}
+    assert props["picked"] == {"parts": [] if buffer else [{}, {}]}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2783,9 +2783,8 @@ def test_argument_uri_body_stays_stripped_after_prefix_removal(analytics, captur
     interaction.record_tool_result("t", result="ok")
     interaction.end()
 
-    mime = "data:image/png"
-    expected = {"map": mime, "list": [mime], "row": [{"uri": mime}]}[shape]
-    assert analytics.one("looked_up")["properties"]["picked"] == {"value": expected, "label": "PUBLIC"}
+    expected = {"map": {}, "list": {"value": []}, "row": {"value": [{}]}}[shape]
+    assert analytics.one("looked_up")["properties"]["picked"] == {**expected, "label": "PUBLIC"}
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -3222,7 +3221,7 @@ def test_argument_snapshot_omits_late_fields_but_keeps_live_projections(
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("mask", ["***", "[REDACTED]", None, "", "S***T", 0, False, "replacement"])
-def test_argument_snapshot_uses_live_scalar_overwrites(analytics, capture, emit_spans, mask):
+def test_argument_snapshot_omits_live_scalar_overwrites(analytics, capture, emit_spans, mask):
     args = {
         "media": {"type": "image", "data": b"PRIVATE"},
         "email": "SECRET",
@@ -3242,13 +3241,150 @@ def test_argument_snapshot_uses_live_scalar_overwrites(analytics, capture, emit_
 
     assert analytics.one("looked_up")["properties"]["picked"] == {
         "media": {"type": "image"},
-        "email": mask,
-        "number": mask,
-        "nested": {"email": mask},
-        "object": mask,
-        "item": ["b"] if type(mask) is int else [mask, "b"],
-        "list": mask,
+        "nested": {},
+        "item": ["b"],
     }
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize(
+    ("order", "style"),
+    [
+        ((1, 2), "original"),
+        ((0, 2), "original"),
+        ((1, 0, 2), "original"),
+        ((2, 1, 0), "original"),
+        ((1, 2), "shallow"),
+        ((1,), "equal"),
+        ((1, 2), "nested"),
+        ((1, 0, 2), "nested"),
+        ((1, 0, 2), "mask"),
+    ],
+)
+def test_snapshot_rows_keep_survivors_in_live_order(analytics, capture, emit_spans, order, style):
+    rows = [
+        {"id": "a", "bbox": [10, 5, 90, 50]},
+        {"id": "b", "bbox": [10, 20, 90, 120]},
+        {"id": "c", "bbox": [1, 2, 3, 4]},
+    ]
+    if style == "nested":
+        rows = [row["bbox"] for row in rows]
+    expected = copy.deepcopy([rows[index] for index in order])
+    if style == "mask":
+        del expected[0]["id"]
+
+    def properties(args, _):
+        chosen = [args["rows"][index] for index in order]
+        if style == "shallow":
+            chosen = [dict(row) for row in chosen]
+        if style == "equal":
+            chosen = copy.deepcopy(chosen)
+        if style == "mask":
+            chosen[0]["id"] = "MASKED"
+        args["rows"] = chosen
+        return {"picked": args}
+
+    report(
+        properties,
+        {"rows": rows, "media": {"type": "image", "data": b"PRIVATE"}},
+        "ok",
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+    assert analytics.one("looked_up")["properties"]["picked"]["rows"] == expected
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("with_media", [False, True])
+@pytest.mark.parametrize(
+    ("target", "mask"),
+    [("email", "[REDACTED]"), ("email", None), ("email", 0), ("email", "S***T"), ("user", "[REDACTED]")],
+)
+def test_snapshot_masks_depend_on_stripping(analytics, capture, emit_spans, with_media, target, mask):
+    args = {"user": {"email": "SECRET", "k": 1}}
+    media = {"media": {"type": "image"}} if with_media else {}
+    if with_media:
+        args.update(media={"type": "image", "data": b"PRIVATE"})
+
+    def properties(args, _):
+        (args if target == "user" else args["user"])[target] = mask
+        return {"picked": args}
+
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+    expected = (
+        ({"user": {"k": 1}} if target == "email" else {})
+        if with_media
+        else {"user": {"email": mask, "k": 1} if target == "email" else mask}
+    )
+    assert analytics.one("looked_up")["properties"]["picked"] == {**media, **expected}
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("axis", ["picked-first", "user-first", "marker", "echo", "mime", "reject"])
+def test_snapshot_review_cases(analytics, monkeypatch, capture, emit_spans, axis):
+    calls = []
+
+    class User:
+        field = "PRIVATE"
+
+        def model_dump(self):
+            calls.append("user")
+            return {"field": "MASKED"}
+
+    args = {"media": {"type": "image", "data": b"OTHER"}, "user": {"field": "SECRET"}}
+    expected = {"picked": {"media": {"type": "image"}, "user": {}}, "user": {"field": "MASKED"}}
+    result = "ok"
+    if axis == "marker":
+        args["blob"] = {"data": "public-data"}
+        expected = {
+            "picked": {"media": {"type": "image"}, "user": {"field": "SECRET"}, "blob": {}},
+            "blob": {"mime_type": "image/png"},
+        }
+    elif axis == "echo":
+        args["media"]["data"] = list(b"PRIVATE")
+        result = args
+        expected = {"picked": {"media": {}, "user": {"field": "SECRET"}}}
+    elif axis == "mime":
+        args["fmt"] = RootModel[str]("image/png")
+        expected = {"built": {"mime_type": "image/jpeg"}}
+    elif axis == "reject":
+        payload = {"type": "image", "data": b"x" * (1024 * 1024)}
+        args = {"photos": [payload] * 1024}
+        monkeypatch.setattr(_call_content, "_byte_hash", lambda value: calls.append(len(value)) or b"")
+
+    def properties(args, _):
+        if axis == "marker":
+            args["blob"].update(mime_type="image/png", data="PRIVATE")
+            return {"picked": args, "blob": args["blob"]}
+        if axis == "echo":
+            args["media"] = copy.deepcopy(args["media"])
+            del args["media"]["type"]
+            return {"picked": args}
+        if axis == "mime":
+            args["fmt"].root = "image/jpeg"
+            return {"built": {"mime_type": args["fmt"], "data": "UFJJVkFURQ=="}}
+        args["user"] = User()
+        pairs = [("picked", args), ("user", args["user"])]
+        return dict(reversed(pairs) if axis == "user-first" else pairs)
+
+    report(
+        properties,
+        args,
+        result,
+        capture=capture,
+        emit_spans=emit_spans,
+        when=(lambda *_: False) if axis == "reject" else None,
+    )
+    if axis == "reject":
+        assert calls == []
+        assert not any(event["event"] == "looked_up" for event in analytics.events)
+    else:
+        props = analytics.one("looked_up")["properties"]
+        assert {key: props[key] for key in expected} == expected
+        assert calls == (["user"] if axis in {"picked-first", "user-first"} else [])
 
 
 @pytest.mark.parametrize("capture", [False, True])

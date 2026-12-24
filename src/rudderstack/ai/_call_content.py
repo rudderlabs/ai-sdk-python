@@ -14,7 +14,7 @@ import logging
 import re
 import sys
 import types
-from bisect import bisect_left
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -101,9 +101,11 @@ class _ArgumentRestrictions:
     lists: dict[int, tuple[int, frozenset[str]]] = field(default_factory=dict)
     hidden_text: set[int] = field(default_factory=set)
     hidden_bytes: set[_ByteFingerprint] = field(default_factory=set)
+    identities: dict[int, int] = field(default_factory=dict)
+    removed: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.maps or self.slots or self.hidden_text or self.hidden_bytes)
+        return bool(self.removed or self.maps or self.slots)
 
 
 def _argument_value(value: Any) -> Any:
@@ -135,6 +137,10 @@ class _Budget:
         self.hidden_bytes: set[_ByteFingerprint] | None = None
         self.argument_root: int | None = None
         self.argument_snapshot: Any = _DROP
+        self.snapshot_identities: dict[int, int] = {}
+        self.identities: dict[int, int] | None = None
+        self.restrictions: _ArgumentRestrictions | None = None
+        self.snapshot_copies: dict[tuple[int, int], tuple[Any, int]] | None = None
         self.in_arguments = False
         self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
         self.charge_buffers = False
@@ -195,8 +201,8 @@ class _Budget:
             item = _argument_value(pending.pop())
             if isinstance(item, str):
                 text = str.__str__(item)
-                self.hidden_text.add(hash(text))
                 if len(text) <= MAX_CHARS:
+                    self.hidden_text.add(hash(text))
                     self.hidden_text.add(hash(_base64_text(text)))
             elif type(item) is list or type(item) is dict:
                 identity = id(item)
@@ -224,15 +230,19 @@ class _Budget:
     def hide_bytes(self, value: bytes | bytearray | memoryview) -> None:
         if self.hidden_bytes is None or self.stripped is None:
             return
+        if self.restrictions is not None:
+            self.restrictions.removed = True
         kind = type(value)
         if kind is not bytes and kind is not bytearray and kind is not memoryview:
+            return
+        if (kind is bytes or kind is bytearray) and len(value) > MAX_CHARS:
             return
         try:
             view = memoryview(value)
         except ValueError:
             return
         with view:
-            if view.nbytes == 0:
+            if not 0 < view.nbytes <= MAX_CHARS:
                 return
             if not view.c_contiguous:
                 self.hidden_bytes.add((view.nbytes, None))
@@ -240,23 +250,12 @@ class _Budget:
             with view.cast("B") as data:
                 self.hidden_bytes.add((len(data), _byte_hash(data)))
 
-    def hides_byte_text(self, value: bytes) -> bool:
-        if not self.hidden_bytes or not value:
-            return False
-        with memoryview(value) as data:
-            return any(
-                len(data) >= length
-                and (len(data) == length or length >= 3)
-                and (digest is None or _byte_hash(data[:length]) == digest)
-                for length, digest in self.hidden_bytes
-            )
-
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
         v = _argument_value(v)
         data = _buffer_data(v)
         if not isinstance(data, list):
-            return _is_bytes(v)
+            return isinstance(v, _BYTES)
         if self.buffers is None:
             self.buffers = {}
         if id(data) not in self.buffers:
@@ -493,7 +492,7 @@ class _Pass:
                     detached = byte_free(resolved)
                     if not _capture_equal(detached, model_seed.value):
                         self.budget.take(max(0, model_seed.cost - (before - self.budget.left)))
-                        resolved = _argument_snapshot(detached, model_seed.value)
+                        resolved = _argument_snapshot(detached, model_seed.value, {}, {}, selected=True)
                 resolved = self._argument_output(value, resolved, before - self.budget.left)
             elif isinstance(value, Mapping):
                 mapping = True
@@ -526,11 +525,13 @@ class _Pass:
                             if id(self.argument_seed[0]) not in self.path:
                                 continue
                         elif type(prior) is str and (prior in _MEDIA_TYPES or prior == "Buffer"):
-                            unresolved_marker = not (
+                            unresolved_marker |= not (
                                 type(item) is str and (item in _MEDIA_TYPES or item == "Buffer")
                             )
                     if item is not _DROP:
                         resolved[key_text] = item
+                    elif self.argument_seed is not None and key_text in _MEDIA_KEYS:
+                        unresolved_marker = True
                 if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
                     self.mapping_visits[key] = (visited, resolved)
                 if key in self.cut and _is_media(value):
@@ -651,6 +652,10 @@ def capture_value(
         resolved = project(resolved)
     if restrictions is not None:
         budget = budget or _Budget()
+        restrictions.removed |= bool(restrictions.maps)
+        budget.restrictions = restrictions
+        budget.identities = restrictions.identities
+        budget.snapshot_copies = {}
         budget.origins, budget.stripped = capture.origins, restrictions.maps
         budget.record_slots = restrictions.slots
         budget.restricted_lists = restrictions.lists
@@ -748,8 +753,10 @@ def capture_properties(
         copied.hidden_text = restrictions.hidden_text
         copied.hidden_bytes = restrictions.hidden_bytes
         copied.argument_root = id(arguments)
-        if restrictions and (not has_result or arguments is not result):
+        if restrictions.removed:
             copied.argument_snapshot = captured_arguments
+            copied.snapshot_identities = restrictions.identities
+            copied.identities = {}
         capture.origins = None
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
@@ -899,6 +906,15 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         if budget.opaque_seeds is not None and plain is not _DROP:
             return replace(value, value=plain)
         return plain
+    cached = budget.snapshot_copies
+    if (
+        cached is not None
+        and type(value) is dict
+        and budget.record_slots is not None
+        and budget.origins is not None
+        and id(value) in budget.origins
+    ):
+        return _snapshot_copy(value, budget, path, depth, cached)
     if (
         budget.argument_root is not None
         and not budget.in_arguments
@@ -912,6 +928,25 @@ def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), dept
         finally:
             budget.in_arguments = False
     return _plain_value(value, budget, path, depth)
+
+
+def _snapshot_copy(
+    value: dict[str, Any],
+    budget: _Budget,
+    path: frozenset[int],
+    depth: int,
+    cached: dict[tuple[int, int], tuple[Any, int]],
+) -> Any:
+    """Reuse a complete detached map at the same depth, charging each occurrence."""
+    key = (id(value), depth)
+    if (entry := cached.get(key)) is not None and budget.left >= entry[1]:
+        budget.take(entry[1])
+        return entry[0]
+    before = budget.left
+    output = _plain_value(value, budget, path, depth)
+    if not budget.cut and _media_marker(value):
+        cached[key] = (output, before - budget.left)
+    return output
 
 
 def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) -> Any:
@@ -935,9 +970,11 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
         return _DROP
     inner = path | {id(value)}
     before = budget.left
-    restricted = budget.restrictions_at(value) if budget.sticky_slots else None
+    restricted = budget.restrictions_at(value) if budget.sticky_slots and not budget.in_arguments else None
     if isinstance(value, Mapping):
         if not budget.charge_buffers and budget.is_bytes(value):
+            if budget.restrictions is not None:
+                budget.restrictions.removed = True
             budget.stripped_map(value, drop=True)
             if isinstance(value, dict) and budget.stripped is not None:
                 budget.hide_payload(_buffer_data(value))
@@ -949,12 +986,18 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
             if not budget.take():
                 if _is_media(value):
                     budget.stripped_map(value)
+                    if budget.restrictions is not None:
+                        budget.restrictions.removed |= any(key in value for key in _PAYLOAD_KEYS)
                     out = _without_payload(out)
                 break
             key = _key(k)
             if key is None:
                 continue
             if media and key in _PAYLOAD_KEYS:
+                budget.stripped_map(value)
+                if isinstance(v, _BYTES):
+                    budget.hide_bytes(v)
+                    continue
                 records, budget.record_slots = budget.record_slots, None
                 try:
                     plain = _plain(v, budget, inner, depth + 1)
@@ -972,7 +1015,7 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list: list[Any] = []
-        lists = budget.restricted_lists
+        lists = budget.restricted_lists if not budget.in_arguments else None
         origin = budget.origins.get(id(value)) if lists is not None and budget.origins is not None else None
         identity = origin[1] if origin is not None else None
         recorded = lists.get(identity) if lists is not None and identity is not None else None
@@ -983,6 +1026,8 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
             if not budget.take():
                 break
             if not budget.charge_buffers and budget.is_bytes(item):
+                if budget.restrictions is not None:
+                    budget.restrictions.removed = True
                 budget.record_slot(value, index, _DROP)
                 budget.stripped_map(item, drop=True)
                 if isinstance(item, dict) and budget.stripped is not None:
@@ -992,7 +1037,7 @@ def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) 
                 budget.remember(item, None, depth + 1, budget.left)
                 continue
             if budget.drops(item):
-                if recorded is not None and not budget.in_arguments:
+                if recorded is not None:
                     out_list.append(None)
                 continue
             if id(item) in inner:
@@ -1039,20 +1084,18 @@ def _plain_slot(
         saved = restricted[slot]
         if saved is _DROP and (not isinstance(value, str) or budget.drops(value)):
             return _DROP
-        if saved is not _DROP and isinstance(value, str):
-            mime, body = saved
-            if hash(str.__str__(value)) == body:
-                return mime if budget.in_arguments else _DROP
     plain = _plain(value, budget, path, depth)
     if budget.record_slots is not None:
         if plain is _DROP and budget.is_bytes(value):
             budget.record_slot(parent, slot, _DROP)
         elif isinstance(plain, str) and (uri := _DATA_URI.match(plain)):
+            if budget.restrictions is not None:
+                budget.restrictions.removed = True
             body = hash(str.__str__(plain)[uri.end() :])
             if budget.hidden_text is not None:
                 budget.hidden_text.add(body)
             plain = f"data:{uri[1] or ''}"
-            budget.record_slot(parent, slot, (plain, body))
+            budget.record_slot(parent, slot, body)
     return plain
 
 
@@ -1317,26 +1360,36 @@ def _strip_binary(
             budget.opaque_seeds[value.identity] = replace(value, value=output)
         return output
     if isinstance(value, str):
-        if budget is not None and budget.hidden_text is not None and budget.stripped is None:
+        if (
+            budget is not None
+            and budget.hidden_text is not None
+            and budget.stripped is None
+            and not budget.in_arguments
+        ):
             text = str.__str__(value)
-            if hash(text) in budget.hidden_text or (
-                budget.hidden_bytes and budget.hides_byte_text(text.encode(errors="surrogatepass"))
-            ):
+            if hash(text) in budget.hidden_text:
                 return _DROP
+            if budget.hidden_bytes and len(text) <= MAX_CHARS:
+                with memoryview(text.encode(errors="surrogatepass")) as encoded:
+                    length = len(encoded)
+                    if (length, None) in budget.hidden_bytes or (
+                        length,
+                        _byte_hash(encoded),
+                    ) in budget.hidden_bytes:
+                        return _DROP
         uri = _DATA_URI.match(value)
-        if uri and budget is not None and budget.stripped is not None and budget.hidden_text is not None:
-            budget.hidden_text.add(hash(str.__str__(value)[uri.end() :]))
+        if uri and budget is not None and budget.restrictions is not None:
+            budget.restrictions.removed = True
+            if budget.hidden_text is not None:
+                budget.hidden_text.add(hash(str.__str__(value)[uri.end() :]))
         return f"data:{uri[1] or ''}" if uri else value
     if not isinstance(value, list | dict):
         return value
     media = isinstance(value, dict) and _media_marker(value)
     origin = budget.copies.get(id(value)) if budget is not None else None
     if budget is not None and origin is not None:
-        if isinstance(value, dict):
-            if media and budget.stripped is not None:
-                budget.stripped.setdefault(origin[1], False)
-            if budget.sticky is not None and origin[1] in budget.sticky:
-                media = True
+        if isinstance(value, dict) and budget.sticky is not None and origin[1] in budget.sticky:
+            media = True
         if merging and intersect is not None:
             return intersect(
                 origin[2],
@@ -1344,9 +1397,18 @@ def _strip_binary(
                 lambda descend: _strip_binary_children(value, media, budget, intersect, descend),
             )
         if origin[1] == budget.argument_root and budget.argument_snapshot is not _DROP:
-            live = _strip_binary_children(value, media, budget, intersect, merging)
-            return _argument_snapshot(live, budget.argument_snapshot)
-    return _strip_binary_children(value, media, budget, intersect, merging)
+            inside, budget.in_arguments = budget.in_arguments, True
+            try:
+                live = _strip_binary_children(value, media, budget, intersect, merging)
+            finally:
+                budget.in_arguments = inside
+            return _argument_snapshot(
+                live, budget.argument_snapshot, budget.identities or {}, budget.snapshot_identities
+            )
+    output = _strip_binary_children(value, media, budget, intersect, merging)
+    if origin is not None and budget is not None and budget.identities is not None:
+        budget.identities[id(output)] = origin[1]
+    return output
 
 
 def _strip_binary_children(
@@ -1365,6 +1427,8 @@ def _strip_binary_children(
     if media and budget is not None and budget.stripped is not None:
         for key, item in value.items():
             if key in _PAYLOAD_KEYS:
+                if budget.restrictions is not None:
+                    budget.restrictions.removed = True
                 budget.hide_payload(item, detached=True)
     return {
         key: out
@@ -1403,7 +1467,14 @@ def _capture_equal(live: Any, target: Any) -> bool:
     return live is target
 
 
-def _argument_snapshot(live: Any, snapshot: Any) -> Any:
+def _argument_snapshot(
+    live: Any,
+    snapshot: Any,
+    live_ids: dict[int, int],
+    snapshot_ids: dict[int, int],
+    *,
+    selected: bool = False,
+) -> Any:
     """Verify positions in the argument snapshot without returning its old values."""
     if type(live) is dict:
         if type(snapshot) is not dict:
@@ -1411,28 +1482,39 @@ def _argument_snapshot(live: Any, snapshot: Any) -> Any:
         return {
             key: child
             for key, item in live.items()
-            if key in snapshot and (child := _argument_snapshot(item, snapshot[key])) is not _DROP
+            if key in snapshot
+            and (child := _argument_snapshot(item, snapshot[key], live_ids, snapshot_ids, selected=selected))
+            is not _DROP
         }
     if type(live) is not list:
-        return live
+        return live if selected or _capture_equal(live, snapshot) else _DROP
     if type(snapshot) is not list:
         return _DROP
-    pairs: Iterator[tuple[Any, Any]]
-    if len(live) == len(snapshot):
-        pairs = zip(live, snapshot, strict=True)
-    else:
-        pairs = _argument_list_pairs(live, snapshot)
+    pairs = (
+        zip(live, snapshot, strict=True)
+        if selected and len(live) == len(snapshot)
+        else _argument_list_pairs(live, snapshot, live_ids, snapshot_ids, selected=selected)
+    )
     return [
         child
         for item, saved in pairs
-        if (type(item) is bool or not isinstance(item, int | float) or _capture_equal(item, saved))
-        and (child := _argument_snapshot(item, saved)) is not _DROP
+        if (
+            not selected
+            or type(item) is bool
+            or not isinstance(item, int | float)
+            or _capture_equal(item, saved)
+        )
+        and (child := _argument_snapshot(item, saved, live_ids, snapshot_ids, selected=selected)) is not _DROP
     ]
 
 
-def _argument_list_key(value: Any) -> tuple[type, Any]:
-    if type(value) is dict or type(value) is list:
+def _argument_list_key(value: Any, *, selected: bool = False) -> tuple[type, Any]:
+    if selected and (type(value) is dict or type(value) is list):
         return type(value), None
+    if type(value) is dict:
+        return dict, frozenset((key, _argument_list_key(child)) for key, child in value.items())
+    if type(value) is list:
+        return list, tuple(map(_argument_list_key, value))
     if isinstance(value, str):
         return str, str.__str__(value)
     if isinstance(value, float):
@@ -1442,17 +1524,48 @@ def _argument_list_key(value: Any) -> tuple[type, Any]:
     return type(value), value
 
 
-def _argument_list_pairs(live: list[Any], snapshot: list[Any]) -> Iterator[tuple[Any, Any]]:
-    positions: dict[tuple[type, Any], list[int]] = {}
-    for index, saved in enumerate(snapshot):
-        positions.setdefault(_argument_list_key(saved), []).append(index)
+def _argument_list_pairs(
+    live: list[Any],
+    snapshot: list[Any],
+    live_ids: dict[int, int],
+    snapshot_ids: dict[int, int],
+    *,
+    selected: bool,
+) -> Iterator[tuple[Any, Any]]:
+    identities: dict[int, deque[int]] = {}
+    for index, item in enumerate(snapshot):
+        if (identity := snapshot_ids.get(id(item))) is not None:
+            identities.setdefault(identity, deque()).append(index)
+    paired: dict[int, int] = {}
+    used: set[int] = set()
+    for index, item in enumerate(live):
+        if (identity := live_ids.get(id(item))) is not None and (matches := identities.get(identity)):
+            paired[index] = matches.popleft()
+            used.add(paired[index])
+    equal: dict[tuple[type, Any], deque[int]] = {}
+    for index, item in enumerate(snapshot):
+        if index not in used:
+            equal.setdefault(_argument_list_key(item, selected=selected), deque()).append(index)
     next_index = 0
-    for item in live:
-        matches = positions.get(_argument_list_key(item))
-        if matches is not None and (offset := bisect_left(matches, next_index)) < len(matches):
-            index = matches[offset]
+    for index, item in enumerate(live):
+        if index in paired or not (matches := equal.get(_argument_list_key(item, selected=selected))):
+            continue
+        while selected and matches and matches[0] < next_index:
+            matches.popleft()
+        if matches:
+            matched = paired[index] = matches.popleft()
+            used.add(matched)
+            next_index = matched + 1
+    for index, item in enumerate(live):
+        if index in paired:
+            yield item, snapshot[paired[index]]
+        elif (
+            not selected
+            and len(live) == len(snapshot)
+            and index not in used
+            and (type(item) is dict or type(item) is list)
+        ):
             yield item, snapshot[index]
-            next_index = index + 1
 
 
 def strip_binary(value: Any) -> Any:
