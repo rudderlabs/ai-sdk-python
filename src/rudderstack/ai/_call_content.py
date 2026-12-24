@@ -108,6 +108,7 @@ class _ArgumentRestrictions:
     identities: dict[int, int] = field(default_factory=dict)
     removed: bool = False
     cut: bool = False  # the snapshot left containers out
+    unwalked: bool = False  # the walk for recorded containers stopped short
 
     def __bool__(self) -> bool:
         return bool(self.removed or self.maps)
@@ -340,7 +341,7 @@ class _Pass:
         self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
-        self.deep = False  # the root held something past MAX_DEPTH, so left out
+        self.truncated = False  # sticky for the report: a memo can hand back what an earlier root cut
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
         self.origins: dict[int, tuple[Any, int]] | None = None
         self.live: dict[int, tuple[Any, Any]] | None = None
@@ -364,7 +365,7 @@ class _Pass:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
             self.cut.clear()
-            self.media_cut = self.deep = False
+            self.media_cut = False
         self.nesting += 1
         try:
             return self._resolve(value, depth)
@@ -446,7 +447,7 @@ class _Pass:
         if any(marker.key == key and marker.active for marker in _running.get()):
             return _NULL
         if key in self.path or depth >= MAX_DEPTH:
-            self.deep = self.deep or depth >= MAX_DEPTH
+            self.truncated = self.truncated or depth >= MAX_DEPTH
             return _DROP
         if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
             return _DROP
@@ -509,6 +510,7 @@ class _Pass:
                 for k, v in value.items():
                     if not self.budget.take():
                         self.cut.update(self.path)
+                        self.truncated = True
                         break
                     visited += 1
                     if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
@@ -553,6 +555,7 @@ class _Pass:
                 for v in value:
                     if not self.budget.take():
                         self.cut.update(self.path)
+                        self.truncated = True
                         break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
@@ -671,7 +674,7 @@ def capture_value(
         budget.opaque_seeds = opaque_seeds
     detached = byte_free(resolved, budget)
     if restrictions is not None and budget is not None:
-        restrictions.cut |= budget.cut or bool(capture.cut) or capture.deep
+        restrictions.cut |= budget.cut or capture.truncated
     return detached
 
 
@@ -706,9 +709,7 @@ def recorded_containers(
                     if not budget.take():
                         break
                     pending.append(child)
-    if budget.cut:  # an unreached container can't be told from a new one, so it is still checked
-        for identity, recorded in saved.items():
-            found.setdefault(identity, (None, recorded))
+    restrictions.unwalked = budget.cut
     return found
 
 
@@ -822,6 +823,9 @@ def capture_properties(
     if stored_result is not _DROP:
         size = stored_result[1]
     detached = byte_free(custom, copied)
+    if restrictions is not None and restrictions.unwalked and isinstance(detached, Mapping):
+        # A container the walk missed can't be told from a new one, so none is sent.
+        detached = {k: v for k, v in detached.items() if type(v) is not dict and type(v) is not list}
     return detached if isinstance(detached, Mapping) else {}, size
 
 

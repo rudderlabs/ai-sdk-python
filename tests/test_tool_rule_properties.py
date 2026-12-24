@@ -3682,17 +3682,74 @@ def test_a_container_past_the_depth_limit_is_not_sent_unverified(analytics, leve
     assert props["keep"] is True and _PAYLOAD[2:] not in json.dumps(props)
 
 
-def test_an_incomplete_walk_still_checks_recorded_containers(analytics, monkeypatch):
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": {"label": "PUBLIC", "keep": "kept"}}
+@pytest.mark.parametrize("nodes", [None, 8], ids=["snapshot-whole", "snapshot-cut"])
+def test_containers_the_walk_never_reached_are_omitted(analytics, monkeypatch, nodes):
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "pad": [1, 2, 3, 4, 5, 6], "row": {"label": "A"}}
     monkeypatch.setattr(_call_content, "whole_budget", lambda: _call_content._Budget(1))
+    if nodes:
+        monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (nodes,))
 
     def properties(a, _):
+        del a["pad"], a["media"]
         a["row"]["label"] = _PAYLOAD[2:]
-        return {"picked": a["row"]}
+        return {"picked": a["row"], "keep": True}
 
     report(properties, args, "ok")
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"keep": "kept"}
+    props = analytics.one("looked_up")["properties"]
+    assert "picked" not in props and props["keep"] is True
+
+
+def test_a_truncated_container_reused_from_the_memo_keeps_the_snapshot_cut(analytics):
+    row = {"label": "PUBLIC"}
+    shared = {"child": row}
+    deep = shared
+    for _ in range(_call_content.MAX_DEPTH - 3):
+        deep = {"next": deep}
+
+    def properties(a, _):
+        if "shared" not in a:
+            return {}
+        row["label"] = _PAYLOAD[2:]
+        return {"picked": a["shared"]["child"]}
+
+    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    media = {"type": "image", "data": _PAYLOAD}
+    interaction.record_tool_call(
+        tool_call_ids=["deep", "t"],
+        tool_names=["lookup", "lookup"],
+        tool_args=[{"deep": deep}, {"media": media, "shared": shared}],
+    )
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("returned", ["wrapped", "as-the-mapping"])
+def test_a_cut_snapshot_keeps_only_what_it_can_verify(analytics, monkeypatch, returned):
+    monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
+    args = {
+        "media": {"type": "image", "data": _PAYLOAD},
+        "seen": {"label": "A"},
+        "pad": [1, 2, 3, 4, 5, 6],
+        "cut": {"label": "B"},
+    }
+
+    def properties(a, _):
+        a["cut"]["label"] = _PAYLOAD[2:]
+        if returned == "as-the-mapping":
+            return a["cut"]
+        return {"n": 1, "inside": [a["seen"], a["cut"], "text"], "built": {"label": "rule"}}
+
+    report(properties, args, "ok")
+
+    props = analytics.one("looked_up")["properties"]
+    assert _PAYLOAD[2:] not in json.dumps(props)
+    if returned == "wrapped":
+        assert props["n"] == 1 and props["inside"] == [{"label": "A"}, "text"]
+        assert props["built"] == {"label": "rule"}
 
 
 def _media(data):
