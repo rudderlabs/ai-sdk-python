@@ -2,7 +2,9 @@
 
 import asyncio
 import base64
+import collections
 import copy
+import dataclasses
 import gc
 import hashlib
 import importlib
@@ -10,6 +12,7 @@ import itertools
 import json
 import random
 import tracemalloc
+import types
 import weakref
 from collections import OrderedDict, UserDict
 from dataclasses import dataclass
@@ -3863,3 +3866,44 @@ def test_mcp_a_freed_record_does_not_apply_to_the_object_at_its_address(
     serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties), dict(content), content)
 
     assert analytics.one("looked_up")["properties"]["picked"] == content
+
+
+@dataclasses.dataclass
+class _Wrapped:
+    row: object
+
+
+# A wrapper's own view of the row is an app value, sent as main sends it; the plain containers inside
+# it follow the snapshot, where main sends every one of them changed.
+@pytest.mark.parametrize("cut", [False, True], ids=["snapshot-whole", "snapshot-cut"])
+@pytest.mark.parametrize(
+    ("wrap", "shape", "expected"),
+    [
+        (collections.UserDict, "direct", {"label": "IVATE"}),
+        (types.MappingProxyType, "direct", {"label": "IVATE"}),
+        (_Wrapped, "direct", "omitted"),
+        (collections.UserDict, "inner", "omitted"),
+        (types.MappingProxyType, "inner", "omitted"),
+        (_Wrapped, "inner", "omitted"),
+        (collections.UserDict, "list", "omitted"),
+        (types.MappingProxyType, "list", "omitted"),
+        (_Wrapped, "list", "omitted"),
+    ],
+)
+def test_containers_inside_app_values_follow_the_snapshot(analytics, monkeypatch, wrap, shape, expected, cut):
+    if cut:
+        monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
+    row = {"label": "A"}
+    pad = {"pad": [1, 2, 3, 4, 5, 6]} if cut else {}
+    args = {"media": {"type": "image", "data": "PRIVATE"}, **pad, "row": row}
+
+    def properties(a, _):
+        row["label"] = "IVATE"
+        if wrap is _Wrapped:
+            return {"h": wrap([row] if shape == "list" else row)}
+        return {"h": wrap({"direct": row, "inner": {"row": row}, "list": {"row": [row]}}[shape])}
+
+    report(properties, args, "ok")
+
+    held = analytics.one("looked_up")["properties"].get("h", {})
+    assert ("IVATE" not in json.dumps(held)) if expected == "omitted" else held == expected
