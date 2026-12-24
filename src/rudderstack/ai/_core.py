@@ -3223,6 +3223,8 @@ class Interaction:
                 skipped = self._skipped_span_calls(span_calls)
                 if skipped:
                     calls = [call for index, call in enumerate(calls) if index not in skipped]
+                # Merged reports past the cap wait for their credits; end() counts them as they are.
+                calls += [call for call in self._unadmitted_calls.values() if call.matched]
                 return _usage_snapshot(_usage_properties(calls))
         except Exception:
             return InteractionUsage()
