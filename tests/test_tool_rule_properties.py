@@ -7,6 +7,7 @@ import gc
 import hashlib
 import importlib
 import json
+import random
 import tracemalloc
 import weakref
 from collections import OrderedDict, UserDict
@@ -1705,7 +1706,7 @@ async def _call_tool_over_stdio(server):
 
 
 @pytest.mark.parametrize("capture", [True, False])
-def test_argument_field_fits_the_budget_after_rule_deletion(analytics, capture):
+def test_argument_field_beyond_snapshot_budget_stays_out_after_rule_deletion(analytics, capture):
     args = {"prefix": [b"x"] * 100_000, "secret": CANARY}
 
     def properties(args, result):
@@ -1713,7 +1714,7 @@ def test_argument_field_fits_the_budget_after_rule_deletion(analytics, capture):
         return {"picked": args}
 
     report(properties, args, capture=capture)
-    assert analytics.one("looked_up")["properties"]["picked"] == {"secret": CANARY}
+    assert analytics.one("looked_up")["properties"]["picked"] == {}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -3015,6 +3016,8 @@ def test_copied_argument_media_payload_stays_stripped(
     expected = {"label": "PUBLIC"}
     if placement == "sibling":
         expected["part"] = {"type": "image"}
+    elif operation in {"list", "append", "slice"}:
+        expected["moved"] = transform(bytearray(CANARY.encode()))
     assert analytics.one("looked_up")["properties"]["picked"] == expected
 
 
@@ -3090,7 +3093,7 @@ def test_deleted_argument_payload_stays_hidden_after_label(analytics, capture, e
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("position", ["first", "middle", "last", "several", "nested"])
-def test_copied_padded_payload_stays_hidden_in_fresh_list(analytics, capture, emit_spans, position):
+def test_copied_padded_numbers_in_fresh_list_match_main(analytics, capture, emit_spans, position):
     class ByteInt(int):
         pass
 
@@ -3109,10 +3112,82 @@ def test_copied_padded_payload_stays_hidden_in_fresh_list(analytics, capture, em
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    expected = {"label": "PUBLIC"}
-    if position in {"first", "several", "nested"}:
-        expected["list"] = ["PUBLIC"]
-    assert analytics.one("looked_up")["properties"]["picked"] == expected
+    assert analytics.one("looked_up")["properties"]["picked"] == {
+        "label": "PUBLIC",
+        "list": {
+            "first": ["PUBLIC", 254, 82, 73, 86, 65, 84, 253],
+            "middle": [254, 82, 73, "PUBLIC", 86, 65, 84, 253],
+            "last": [254, 82, 73, 86, 65, 84, 253, "PUBLIC"],
+            "several": ["PUBLIC", 254, 82, 73, "PUBLIC", 86, 65, 84, 253, "PUBLIC"],
+            "nested": ["PUBLIC", [254, 82, 73, 86, 65, 84, 253]],
+        }[position],
+    }
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_large_image_keeps_snapshot_and_fresh_numeric_lists(analytics, capture, emit_spans):
+    image = random.Random(7553).randbytes(20_000)
+    args = {"media": {"type": "image", "data": image}, "bbox": [10, 20, 90, 120]}
+
+    report(
+        lambda args, _: {"picked": args, "bbox": args["bbox"], "fresh": [255, 255, 255]},
+        args,
+        "ok",
+        capture=capture,
+        emit_spans=emit_spans,
+    )
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {"media": {"type": "image"}, "bbox": [10, 20, 90, 120]}
+    assert props["bbox"] == [10, 20, 90, 120]
+    assert props["fresh"] == [255, 255, 255]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("payload_kind", ["native", "base64", "uri"])
+@pytest.mark.parametrize("replace", [False, True])
+def test_argument_snapshot_omits_late_fields_but_keeps_live_projections(
+    analytics, capture, emit_spans, payload_kind, replace
+):
+    image = random.Random(7553).randbytes(20_000)
+    encoded = base64.b64encode(image).decode()
+    media = {"type": "image", "data": image if payload_kind == "native" else encoded}
+    if payload_kind == "uri":
+        media = "data:image/png;base64," + encoded
+    args = {"nested": {"bbox": [10, 20, 90, 120]}, "media": media}
+
+    def properties(args, result):
+        added = list(image[:7])
+        args["derived"] = added
+        args["nested"]["fresh"] = [255, 255, 255]
+        return {"picked": args, "derived": added, "nested": args["nested"]}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", when=lambda *_: True, properties=properties)}},
+    )
+    run = start_interaction(user_id="u", emit_prompt=False)
+    run.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if replace:
+        args["nested"]["bbox"][0] = 64
+    args["nested"]["bbox"].extend(image[:7])
+    args["late"] = "PUBLIC"
+    run.record_tool_result("t", result="ok")
+    run.end()
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["picked"] == {
+        "media": "data:image/png" if payload_kind == "uri" else {"type": "image"},
+        "nested": {"bbox": [10, 20, 90, 120]},
+    }
+    assert props["derived"] == [123, 243, 79, 37, 243, 214, 39]
+    assert props["nested"] == {
+        "bbox": [64 if replace else 10, 20, 90, 120, 123, 243, 79, 37, 243, 214, 39],
+        "fresh": [255, 255, 255],
+    }
 
 
 @pytest.mark.parametrize("capture", [False, True])

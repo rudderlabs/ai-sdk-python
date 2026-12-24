@@ -4873,7 +4873,7 @@ class Interaction:
                 report("user_callback", "event_rules.when", exc)
                 return {"suppressed": True, "properties": {}}
         before = _DROP
-        if restrictions and rule.when is None and call.args is not call.result and not call.projected_args:
+        if restrictions and call.args is not call.result and not call.projected_args:
             before = _plain_argument_state(call.args, _Budget())
         if rule.properties is not None:
             try:
@@ -4903,10 +4903,15 @@ class Interaction:
             captured_arguments=captured_args,
             restrictions=restrictions,
             opaque_arguments=opaque,
+            argument_state=before,
             # An unnamed report had no rule with which to track stripped identities.
             keep_argument_seed=call.projected_args
             or (restrictions is None and captured_args is not None)
-            or (before is not _DROP and before == _plain_argument_state(call.args, _Budget())),
+            or (
+                rule.when is None
+                and before is not _DROP
+                and before == _plain_argument_state(call.args, _Budget())
+            ),
             **capture_options,
         )
         outcome: dict[str, Any] = {
