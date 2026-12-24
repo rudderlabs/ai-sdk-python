@@ -3214,7 +3214,7 @@ class Interaction:
         try:
             with self._lock:
                 calls = self._all_calls()
-                if self._ended:  # end() already removed the redundant span calls
+                if self._tool_events_closed:  # end() already removed the redundant span calls
                     return _usage_snapshot(_usage_properties(calls))
                 span_calls = [
                     replace(call, span_source=call.span_source.copy()) if call.span_source else call

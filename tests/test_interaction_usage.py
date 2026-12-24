@@ -67,7 +67,7 @@ def test_usage_is_a_segment_snapshot(analytics):
     assert_usage_matches(interaction, interaction.end())
 
 
-def test_usage_filters_parent_span_without_consuming_it(analytics):
+def test_usage_filters_parent_span_without_consuming_it(analytics, monkeypatch):
     interaction = start_interaction(user_id="u", emit_prompt=False)
     for span_id, parent, tokens in [("parent", None, 0), ("child", "bridge", 10)]:
         assert interaction.record_span_call(
@@ -96,7 +96,10 @@ def test_usage_filters_parent_span_without_consuming_it(analytics):
     usage = interaction.usage()
     assert (usage.call_count, usage.input_tokens) == (1, 10)
     assert [(call, call.span_source) for call in interaction._calls] == before
+    during_end = []
+    monkeypatch.setattr(interaction, "flush_prompt", lambda: during_end.append(interaction.usage()))
     assert_usage_matches(interaction, interaction.end())
+    assert during_end == [usage]
 
 
 def test_usage_after_end_does_not_filter_span_calls_again(analytics, monkeypatch):
