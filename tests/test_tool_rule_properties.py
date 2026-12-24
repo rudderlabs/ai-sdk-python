@@ -3389,6 +3389,19 @@ def test_snapshot_review_cases(analytics, monkeypatch, capture, emit_spans, axis
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
+def test_repeated_payload_is_fingerprinted_once(analytics, monkeypatch, capture, emit_spans):
+    payload, sizes = b"x" * 1024, []
+    byte_hash = _call_content._byte_hash
+    monkeypatch.setattr(
+        _call_content, "_byte_hash", lambda value: sizes.append(len(value)) or byte_hash(value)
+    )
+    args = {"photos": [{"type": "image", "data": payload} for _ in range(100)]}
+    report(lambda *_: {}, args, "ok", capture=capture, emit_spans=emit_spans, when=lambda *_: False)
+    assert sizes == [len(payload)]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
 def test_argument_snapshot_omits_unverified_replacements_without_restoring_values(
     analytics, capture, emit_spans
 ):

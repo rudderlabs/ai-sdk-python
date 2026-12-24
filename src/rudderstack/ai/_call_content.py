@@ -135,6 +135,7 @@ class _Budget:
         self.restricted_lists: dict[int, tuple[int, frozenset[str]]] | None = None
         self.hidden_text: set[int] | None = None
         self.hidden_bytes: set[_ByteFingerprint] | None = None
+        self.fingerprinted: dict[int, str | bytes] = {}
         self.argument_root: int | None = None
         self.argument_snapshot: Any = _DROP
         self.snapshot_identities: dict[int, int] = {}
@@ -191,6 +192,13 @@ class _Budget:
         ):
             self.record_slots.setdefault(origin[1], {})[slot] = restriction
 
+    def seen_payload(self, value: str | bytes) -> bool:
+        """Whether this object was already fingerprinted; kept for the capture so its id stays unique."""
+        if id(value) in self.fingerprinted:
+            return True
+        self.fingerprinted[id(value)] = value
+        return False
+
     def hide_payload(self, value: Any, *, detached: bool = False) -> None:
         """Index already captured payload values without keeping their app containers alive."""
         if self.stripped is None or self.hidden_text is None:
@@ -201,7 +209,7 @@ class _Budget:
             item = _argument_value(pending.pop())
             if isinstance(item, str):
                 text = str.__str__(item)
-                if len(text) <= MAX_CHARS:
+                if len(text) <= MAX_CHARS and not self.seen_payload(text):
                     self.hidden_text.add(hash(text))
                     self.hidden_text.add(hash(_base64_text(text)))
             elif type(item) is list or type(item) is dict:
@@ -236,6 +244,8 @@ class _Budget:
         if kind is not bytes and kind is not bytearray and kind is not memoryview:
             return
         if (kind is bytes or kind is bytearray) and len(value) > MAX_CHARS:
+            return
+        if type(value) is bytes and self.seen_payload(value):
             return
         try:
             view = memoryview(value)
