@@ -1,3 +1,4 @@
+import time
 from dataclasses import asdict
 from threading import Event, Thread
 
@@ -96,6 +97,36 @@ def test_usage_filters_parent_span_without_consuming_it(analytics):
     assert (usage.call_count, usage.input_tokens) == (1, 10)
     assert [(call, call.span_source) for call in interaction._calls] == before
     assert_usage_matches(interaction, interaction.end())
+
+
+def test_usage_after_end_does_not_filter_span_calls_again(analytics, monkeypatch):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    now = time.time_ns() // 1_000_000
+    # The sibling's clock runs ahead, so end() keeps both calls.
+    for span_id, start, tokens in [("prep", now, 0), ("sibling", now + 60_000, 10)]:
+        assert interaction.record_span_call(
+            provider="openai",
+            model="m",
+            input_tokens=tokens,
+            started_ns=start * 1_000_000,
+            ended_ns=(start + 1) * 1_000_000,
+            span_source={
+                "traceId": "trace",
+                "spanId": span_id,
+                "requestModel": "m",
+                "start": start,
+                "end": start + 1,
+                "usage": bool(tokens),
+                "output": False,
+                "error": False,
+                "llm": True,
+                "ancestors": [],
+            },
+        )
+    props = interaction.end()
+    assert props["llm_call_count"] == 2
+    monkeypatch.setattr(_core.time, "time_ns", lambda: (now + 120_000) * 1_000_000)
+    assert_usage_matches(interaction, props)
 
 
 def test_usage_does_not_wait_for_pricing_or_run_callbacks(analytics):
