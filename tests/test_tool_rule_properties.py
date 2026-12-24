@@ -3617,3 +3617,79 @@ def test_a_container_built_where_a_removed_argument_was_is_sent_whole(analytics)
     interaction.end()
 
     assert analytics.one("looked_up")["properties"]["picked"] == {"label": "new"}
+
+
+@dataclass
+class _Holder:
+    row: dict
+
+
+@dataclass(slots=True)
+class _SlotHolder:
+    row: dict
+
+
+_HELD = {
+    "dataclass": (_Holder, lambda held: held.row),
+    "slotted-dataclass": (_SlotHolder, lambda held: held.row),
+    "plain-object": (lambda row: SimpleNamespace(row=row), lambda held: held.row),
+    "mapping-proxy": (lambda row: MappingProxyType({"row": row}), lambda held: held["row"]),
+    "user-dict": (lambda row: UserDict({"row": row}), lambda held: held["row"]),
+    "dict-subclass": (lambda row: OrderedDict(row), lambda held: held),
+    "list-subclass": (lambda row: type("Rows", (list,), {})([row]), lambda held: held[0]),
+}
+
+
+@pytest.mark.parametrize("editor", ["app", "rule"])
+@pytest.mark.parametrize("held", _HELD)
+def test_a_container_captured_inside_an_app_value_follows_its_snapshot(analytics, held, editor):
+    wrap, unwrap = _HELD[held]
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "held": wrap({"label": "PUBLIC", "keep": "kept"})}
+
+    def edit(a):
+        unwrap(a["held"])["label"] = _PAYLOAD[2:]
+
+    def properties(a, _):
+        if editor == "rule":
+            edit(a)
+        return {"picked": unwrap(a["held"])}
+
+    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if editor == "app":
+        edit(args)
+    interaction.record_tool_result("t", result="ok")
+    interaction.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"keep": "kept"}
+
+
+@pytest.mark.parametrize("levels", [_call_content.MAX_DEPTH - 3, _call_content.MAX_DEPTH + 3])
+def test_a_container_past_the_depth_limit_is_not_sent_unverified(analytics, levels):
+    row = {"label": "PUBLIC"}
+    nested = row
+    for _ in range(levels):
+        nested = {"next": nested}
+
+    def properties(a, _):
+        row["label"] = _PAYLOAD[2:]
+        return {"picked": row, "keep": True}
+
+    report(properties, {"media": {"type": "image", "data": _PAYLOAD}, "deep": nested}, "ok")
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["keep"] is True and _PAYLOAD[2:] not in json.dumps(props)
+
+
+def test_an_incomplete_walk_still_checks_recorded_containers(analytics, monkeypatch):
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": {"label": "PUBLIC", "keep": "kept"}}
+    monkeypatch.setattr(_call_content, "whole_budget", lambda: _call_content._Budget(1))
+
+    def properties(a, _):
+        a["row"]["label"] = _PAYLOAD[2:]
+        return {"picked": a["row"]}
+
+    report(properties, args, "ok")
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"keep": "kept"}

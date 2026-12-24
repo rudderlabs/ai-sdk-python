@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import gc
 import inspect
 import json
 import logging
@@ -71,6 +72,8 @@ _OPAQUE = (
     types.CoroutineType,
     types.AsyncGeneratorType,
 )
+# Their referents are module globals and classes, not argument values.
+_UNWALKED = (*_OPAQUE, types.FunctionType, types.MethodType, types.BuiltinFunctionType)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +85,7 @@ class _ArgumentOutput:
 
 
 _ArgumentSeeds = dict[int, _ArgumentOutput]
+_ATOMS = frozenset((str, int, float, bool, type(None), bytes, bytearray))
 _ByteFingerprint = tuple[int, bytes | None]
 _BASE64_URL = str.maketrans("+/", "-_")
 
@@ -323,6 +327,7 @@ class _Pass:
         self.whole = False  # see :func:`_uncut`
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
+        self.deep = False  # the root held something past MAX_DEPTH, so left out
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
         self.origins: dict[int, tuple[Any, int]] | None = None
         self.live: dict[int, tuple[Any, Any]] | None = None
@@ -346,7 +351,7 @@ class _Pass:
             self.budget = whole_budget() if self.whole else _Budget()  # each root has its own
             self.sources = None
             self.cut.clear()
-            self.media_cut = False
+            self.media_cut = self.deep = False
         self.nesting += 1
         try:
             return self._resolve(value, depth)
@@ -428,6 +433,7 @@ class _Pass:
         if any(marker.key == key and marker.active for marker in _running.get()):
             return _NULL
         if key in self.path or depth >= MAX_DEPTH:
+            self.deep = self.deep or depth >= MAX_DEPTH
             return _DROP
         if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
             return _DROP
@@ -652,7 +658,7 @@ def capture_value(
         budget.opaque_seeds = opaque_seeds
     detached = byte_free(resolved, budget)
     if restrictions is not None and budget is not None:
-        restrictions.cut |= budget.cut or bool(capture.cut)
+        restrictions.cut |= budget.cut or bool(capture.cut) or capture.deep
     return detached
 
 
@@ -669,22 +675,27 @@ def recorded_containers(
             if (identity := restrictions.identities.get(id(item))) is not None:
                 saved.setdefault(identity, item)
             pending.extend(item.values() if type(item) is dict else item)
-    found = {id(arguments): (arguments, snapshot)}
+    found: dict[int, tuple[Any, Any]] = {id(arguments): (arguments, snapshot)}
     budget, seen = whole_budget(), set()
     for root, unsaved in ((arguments, restrictions.cut), (result, False)):
         pending = [root]
         while pending:
             item = pending.pop()
             kind = type(item)
-            if (kind is not dict and kind is not list and kind is not tuple) or id(item) in seen:
+            if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
                 continue
             seen.add(id(item))
-            if id(item) in saved or unsaved:
+            if (id(item) in saved or unsaved) and issubclass(kind, (dict, list, tuple, Mapping)):
                 found.setdefault(id(item), (item, saved.get(id(item), _DROP)))
-            for child in item.values() if kind is dict else item:
-                if not budget.take():
-                    break
-                pending.append(child)
+            # What the object holds, without running its code: app values keep containers too.
+            for child in gc.get_referents(item):
+                if type(child) not in _ATOMS:
+                    if not budget.take():
+                        break
+                    pending.append(child)
+    if budget.cut:  # an unreached container can't be told from a new one, so it is still checked
+        for identity, recorded in saved.items():
+            found.setdefault(identity, (None, recorded))
     return found
 
 
