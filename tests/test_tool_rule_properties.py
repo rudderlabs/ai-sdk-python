@@ -4,7 +4,6 @@ import asyncio
 import base64
 import collections
 import copy
-import dataclasses
 import gc
 import hashlib
 import importlib
@@ -12,7 +11,6 @@ import itertools
 import json
 import random
 import tracemalloc
-import types
 import weakref
 from collections import OrderedDict, UserDict
 from dataclasses import dataclass
@@ -41,8 +39,8 @@ KNOWN_CASE_IDS = frozenset(
         "A7-refilled-list",
         "A8-changed-scalar-and-replaced-child",
         "A9-masked-nested-value",
-        "B1-marker-deleted-map",
-        "B1-marker-deleted-list-item",
+        "B1-marker-deleted-map-python",
+        "B1-marker-deleted-list-item-python",
         "B2-marker-added-data-replaced",
         "B4-list-item-removed",
         "M1-deleted-key-through-handler",
@@ -192,7 +190,7 @@ def test_tool_rule_properties_fixture_rejects_unknown_applicable_id():
 
 def test_every_fixture_case_runs_or_says_why():
     assert hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest() == (
-        "8265c18583d72e255a1d99aafc6479dbeb8830a50dcde9383a5133017da75faf"
+        "a336c52eb1e3fc11b4e547d37c10dbcb3a2544c97e2b03df022848b0db789506"
     )
     for case in FIXTURE["cases"]:
         assert "python" in case["applies_to"] or case["not_applicable"].get("python"), case["id"]
@@ -319,7 +317,7 @@ def test_a_partially_captured_argument_object_keeps_its_payload_stripped(analyti
         return {"slot": args["slot"]}
 
     report(properties, {"slot": slot})
-    assert analytics.one("looked_up")["properties"]["slot"] == {}
+    assert analytics.one("looked_up")["properties"]["slot"] == {"label": "new"}
 
 
 def test_a_result_without_a_report_time_copy_is_sent_as_the_rule_left_it(analytics):
@@ -908,8 +906,9 @@ def test_shallow_copy_keeps_a_serialized_media_marker(analytics, capture, emit_s
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
     expected = {"type": "text" if edit else "image", "label": "Ada"}
+    if edit:
+        expected["data"] = "aGVsbG8="  # the rule removed the marker, so the text goes out, as before
     assert analytics.one("looked_up")["properties"]["picked"] == expected
-    assert "aGVsbG8=" not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -966,9 +965,7 @@ def test_rule_keeps_a_directly_selected_argument_model(analytics, capture, emit_
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("emit_spans", [True, False])
-def test_directly_selected_argument_model_sends_the_rules_mask_without_payloads(
-    analytics, capture, emit_spans
-):
+def test_directly_selected_argument_model_sends_the_rules_mask(analytics, capture, emit_spans):
     class Person(BaseModel):
         name: str
         details: dict[str, Any]
@@ -989,7 +986,12 @@ def test_directly_selected_argument_model_sends_the_rules_mask_without_payloads(
     report(properties, {"user": person}, "ok", capture=capture, emit_spans=emit_spans)
 
     props = analytics.one("looked_up")["properties"]
-    assert props["person"] == {"name": "[REDACTED]", "details": {"id": 1}, "photo": {"type": "text"}}
+    assert props["person"] == {
+        "name": "[REDACTED]",
+        "details": {"id": 1},
+        "photo": {"type": "text"},
+        "copied": list(b"PRIVATE"),  # the rule copied it out, as before
+    }
     assert props["nested"] == [props["person"]]
 
 
@@ -1080,7 +1082,7 @@ def test_main_parity_for_live_capture(analytics, capture, edit):
             "mask": {"id": "ok", "note": "**********"},
             "cycle": {"id": "ok"},
             "subclass": [{"mime_type": "image/png"}],
-            "bytes": [{}],
+            "bytes": [{"mime_type": "image/png"}],
             "budget": {"id": "ok", "extra": []},
             "mixed": [{"mime_type": "image/png"}, {"data": "order-1"}],
         }[edit]
@@ -1747,7 +1749,7 @@ def test_argument_field_beyond_snapshot_budget_stays_out_after_rule_deletion(ana
         return {"picked": args}
 
     report(properties, args, capture=capture)
-    assert analytics.one("looked_up")["properties"]["picked"] == {}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"prefix": []}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -1882,10 +1884,10 @@ def test_rule_serializes_live_output_without_exceeding_main_budget(analytics, ca
     props = analytics.one("looked_up")["properties"]
     actual = {key: props[key] for key in ("picked", "other", "tail") if key in props}
     if parts == 60_000:
-        assert actual == {"other": []}
+        assert actual == {"picked": {"parts": []}, "other": []}
     else:
         assert actual == {"picked": {"child": {"parts": []}}, "tail": CANARY}
-    assert calls == [True]
+    assert calls == [True] * (2 if parts == 60_000 else 1)  # as before this change
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2074,7 +2076,7 @@ def test_rule_cannot_revive_a_stripped_object_payload(analytics, capture, marker
         interaction.record_tool_result("t", result=None if outcome == "empty" else "ok")
     interaction.end()
     props = analytics.one("looked_up")["properties"]
-    assert props["picked"] == {"parts": [] if buffer else [{}, {}]}
+    assert props["picked"] == {"parts": [] if buffer else [{"type": "image"}] * 2}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2129,7 +2131,7 @@ def test_rule_cannot_revive_a_stripped_mapping_payload(analytics, capture, mappi
         return {"picked": args}
 
     report(properties, args, capture=capture)
-    assert analytics.one("looked_up")["properties"]["picked"] == ({} if buffer else {"nested": {}})
+    assert analytics.one("looked_up")["properties"]["picked"] == ({} if buffer else {"nested": marker})
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2753,7 +2755,9 @@ def test_a_rejecting_rule_with_properties_does_not_hold_removed_arguments(analyt
 @pytest.mark.parametrize("emit_spans", [True, False])
 @pytest.mark.parametrize("shape", ["map", "list", "row"])
 @pytest.mark.parametrize("editor", ["application", "rule"])
-def test_argument_uri_body_stays_stripped_after_prefix_removal(analytics, capture, emit_spans, shape, editor):
+def test_argument_uri_sends_its_saved_copy_after_prefix_removal(
+    analytics, capture, emit_spans, shape, editor
+):
     @dataclass
     class Row:
         uri: str
@@ -2787,8 +2791,9 @@ def test_argument_uri_body_stays_stripped_after_prefix_removal(analytics, captur
     interaction.record_tool_result("t", result="ok")
     interaction.end()
 
-    expected = {"map": {}, "list": {"value": []}, "row": {"value": [{}]}}[shape]
-    assert analytics.one("looked_up")["properties"]["picked"] == {**expected, "label": "PUBLIC"}
+    kept = "data:image/png"
+    value = {"map": kept, "list": [kept], "row": [{"uri": kept}]}[shape]
+    assert analytics.one("looked_up")["properties"]["picked"] == {"value": value, "label": "PUBLIC"}
     assert CANARY not in json.dumps(analytics.events)
 
 
@@ -2817,7 +2822,9 @@ def test_observed_media_payload_moved_by_middleware_stays_stripped(
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("emit_spans", [True, False])
 @pytest.mark.parametrize("marker", ["image", "audio", "file"])
-def test_argument_media_payload_moved_to_sibling_stays_stripped(analytics, capture, emit_spans, marker):
+def test_argument_media_payload_moved_to_sibling_is_sent_as_the_rule_placed_it(
+    analytics, capture, emit_spans, marker
+):
     args = {"part": {"type": marker, "base64": CANARY, "label": "PUBLIC"}}
 
     def properties(args, result):
@@ -2828,15 +2835,16 @@ def test_argument_media_payload_moved_to_sibling_stays_stripped(analytics, captu
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
     props = analytics.one("looked_up")["properties"]
-    assert props["picked"] == {"part": {"type": marker, "label": "PUBLIC"}}
+    assert props["picked"] == {"part": {"type": marker, "label": "PUBLIC"}, "moved": CANARY}
     assert props["label"] == "PUBLIC"
-    assert CANARY not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("emit_spans", [True, False])
 @pytest.mark.parametrize("shape", ["dict", "list"])
-def test_stripped_argument_container_and_nested_text_cannot_be_reused(analytics, capture, emit_spans, shape):
+def test_text_a_rule_moves_out_of_a_payload_is_sent_as_the_rule_placed_it(
+    analytics, capture, emit_spans, shape
+):
     inner = {"private": CANARY}
     payload = inner if shape == "dict" else [inner]
     args = {"part": {"type": "image", "data": payload, "label": "PUBLIC"}}
@@ -2849,13 +2857,13 @@ def test_stripped_argument_container_and_nested_text_cannot_be_reused(analytics,
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"copied": [], "label": "PUBLIC"}
-    assert CANARY not in json.dumps(analytics.events)
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"moved": payload, "copied": [CANARY], "label": "PUBLIC"}
 
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("emit_spans", [True, False])
-def test_uri_body_stays_stripped_when_argument_list_is_resized(analytics, capture, emit_spans):
+def test_uri_argument_list_sends_its_saved_copy_when_resized(analytics, capture, emit_spans):
     uri = f"data:image/png;base64,{CANARY}"
     args = {"items": [uri, "PUBLIC"]}
     configure(
@@ -2871,13 +2879,14 @@ def test_uri_body_stays_stripped_when_argument_list_is_resized(analytics, captur
     interaction.record_tool_result("t", result="ok")
     interaction.end()
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"items": ["PUBLIC"]}
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"items": ["data:image/png", "PUBLIC"]}
     assert CANARY not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("capture", [True, False])
 @pytest.mark.parametrize("emit_spans", [True, False])
-def test_changed_media_model_keeps_verified_public_field(analytics, capture, emit_spans):
+def test_a_media_model_the_rule_unmarks_sends_its_fields(analytics, capture, emit_spans):
     calls = []
 
     class Part(BaseModel):
@@ -2896,9 +2905,9 @@ def test_changed_media_model_keeps_verified_public_field(analytics, capture, emi
 
     report(properties, {"part": Part()}, "ok", capture=capture, emit_spans=emit_spans)
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC", "type": "text"}
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"data": CANARY, "label": "PUBLIC", "type": "text"}
     assert calls == ["PUBLIC", "PUBLIC"]
-    assert CANARY not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2973,7 +2982,7 @@ def test_a_withheld_buffer_does_not_shift_a_public_list_sibling(analytics, captu
     args = {"items": [{"type": "Buffer", "data": [65, 66, 67]}, {"label": "PUBLIC"}]}
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {"items": [{"label": "PUBLIC"}]}
+    assert analytics.one("looked_up")["properties"]["picked"] == {"items": [{}, {"label": "PUBLIC"}]}
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -3014,7 +3023,7 @@ def test_rule_cannot_move_decoded_argument_buffer_to_a_sibling(analytics, captur
         ("reencode", lambda value: base64.urlsafe_b64encode(base64.b64decode(value)).decode().rstrip("=")),
     ],
 )
-def test_copied_argument_media_payload_stays_stripped(
+def test_copied_argument_media_payload_is_sent_only_where_the_rule_put_it(
     analytics, capture, emit_spans, editor, placement, operation, transform
 ):
     payload = (
@@ -3048,8 +3057,8 @@ def test_copied_argument_media_payload_stays_stripped(
     expected = {"label": "PUBLIC"}
     if placement == "sibling":
         expected["part"] = {"type": "image"}
-    elif operation in {"list", "append", "slice"}:
-        expected["moved"] = transform(bytearray(CANARY.encode()))
+    else:  # text the app or rule derived from the payload is not one itself
+        expected["moved"] = transform(payload)
     assert analytics.one("looked_up")["properties"]["picked"] == expected
 
 
@@ -3180,7 +3189,7 @@ def test_large_image_keeps_snapshot_and_fresh_numeric_lists(analytics, capture, 
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("payload_kind", ["native", "base64", "uri"])
 @pytest.mark.parametrize("replace", [False, True])
-def test_argument_snapshot_omits_late_fields_but_keeps_live_projections(
+def test_arguments_beside_a_payload_send_their_saved_copy_and_nested_objects_are_live(
     analytics, capture, emit_spans, payload_kind, replace
 ):
     image = random.Random(7553).randbytes(20_000)
@@ -3210,19 +3219,20 @@ def test_argument_snapshot_omits_late_fields_but_keeps_live_projections(
     run.record_tool_result("t", result="ok")
     run.end()
 
+    bbox = [64 if replace else 10, 20, 90, 120, *image[:7]]
     props = analytics.one("looked_up")["properties"]
     assert props["picked"] == {
         "media": "data:image/png" if payload_kind == "uri" else {"type": "image"},
-        "nested": {"bbox": [20, 90, 120] if replace else [10, 20, 90, 120]},
+        "nested": {"bbox": [10, 20, 90, 120]},
     }
-    assert props["derived"] == [123, 243, 79, 37, 243, 214, 39]
-    assert props["nested"] == props["picked"]["nested"]
+    assert props["derived"] == list(image[:7])
+    assert props["nested"] == {"bbox": bbox, "fresh": [255, 255, 255]}
 
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("mask", ["***", "[REDACTED]", None, "", "S***T", 0, False, "replacement"])
-def test_argument_snapshot_omits_live_scalar_overwrites(analytics, capture, emit_spans, mask):
+def test_edits_to_an_argument_object_beside_a_payload_are_not_sent(analytics, capture, emit_spans, mask):
     args = {
         "media": {"type": "image", "data": b"PRIVATE"},
         "email": "SECRET",
@@ -3233,6 +3243,8 @@ def test_argument_snapshot_omits_live_scalar_overwrites(analytics, capture, emit
         "list": ["SECRET"],
     }
 
+    original = {key: copy.deepcopy(value) for key, value in args.items() if key != "media"}
+
     def properties(args, _):
         args["email"] = args["number"] = args["object"] = args["list"] = mask
         args["nested"]["email"] = args["item"][0] = mask
@@ -3240,11 +3252,8 @@ def test_argument_snapshot_omits_live_scalar_overwrites(analytics, capture, emit
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {
-        "media": {"type": "image"},
-        "nested": {},
-        "item": ["b"],
-    }
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"media": {"type": "image"}, **original}
 
 
 @pytest.mark.parametrize("capture", [False, True])
@@ -3263,7 +3272,7 @@ def test_argument_snapshot_omits_live_scalar_overwrites(analytics, capture, emit
         ((1, 0, 2), "mask"),
     ],
 )
-def test_snapshot_rows_keep_survivors_in_live_order(analytics, capture, emit_spans, order, style):
+def test_reordered_rows_beside_a_payload_send_the_saved_copy(analytics, capture, emit_spans, order, style):
     rows = [
         {"id": "a", "bbox": [10, 5, 90, 50]},
         {"id": "b", "bbox": [10, 20, 90, 120]},
@@ -3271,9 +3280,7 @@ def test_snapshot_rows_keep_survivors_in_live_order(analytics, capture, emit_spa
     ]
     if style == "nested":
         rows = [row["bbox"] for row in rows]
-    expected = copy.deepcopy([rows[index] for index in order])
-    if style == "mask":
-        del expected[0]["id"]
+    expected = copy.deepcopy(rows)
 
     def properties(args, _):
         chosen = [args["rows"][index] for index in order]
@@ -3314,18 +3321,16 @@ def test_snapshot_masks_depend_on_stripping(analytics, capture, emit_spans, with
         return {"picked": args}
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
-    expected = (
-        ({"user": {"k": 1}} if target == "email" else {})
-        if with_media
-        else {"user": {"email": mask, "k": 1} if target == "email" else mask}
-    )
+    expected = {"user": {"email": mask, "k": 1} if target == "email" else mask}
+    if with_media:  # the call-start copy of the arguments goes out
+        expected = {"user": {"email": "SECRET", "k": 1}}
     assert analytics.one("looked_up")["properties"]["picked"] == {**media, **expected}
 
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("axis", ["picked-first", "user-first", "marker", "echo", "mime", "reject"])
-def test_snapshot_review_cases(analytics, monkeypatch, capture, emit_spans, axis):
+def test_snapshot_review_cases(analytics, capture, emit_spans, axis):
     calls = []
 
     class User:
@@ -3336,25 +3341,31 @@ def test_snapshot_review_cases(analytics, monkeypatch, capture, emit_spans, axis
             return {"field": "MASKED"}
 
     args = {"media": {"type": "image", "data": b"OTHER"}, "user": {"field": "SECRET"}}
-    expected = {"picked": {"media": {"type": "image"}, "user": {}}, "user": {"field": "MASKED"}}
+    expected = {
+        "picked": {"media": {"type": "image"}, "user": {"field": "SECRET"}},
+        "user": {"field": "MASKED"},
+    }
     result = "ok"
     if axis == "marker":
         args["blob"] = {"data": "public-data"}
         expected = {
-            "picked": {"media": {"type": "image"}, "user": {"field": "SECRET"}, "blob": {}},
-            "blob": {},
+            "picked": {
+                "media": {"type": "image"},
+                "user": {"field": "SECRET"},
+                "blob": {"data": "public-data"},
+            },
+            "blob": {"mime_type": "image/png"},
         }
     elif axis == "echo":
         args["media"]["data"] = list(b"PRIVATE")
         result = args
-        expected = {"picked": {"media": {}, "user": {"field": "SECRET"}}}
+        expected = {"picked": {"media": {"data": list(b"PRIVATE")}, "user": {"field": "SECRET"}}}
     elif axis == "mime":
         args["fmt"] = RootModel[str]("image/png")
         expected = {"built": {"mime_type": "image/jpeg"}}
     elif axis == "reject":
         payload = {"type": "image", "data": b"x" * (1024 * 1024)}
         args = {"photos": [payload] * 1024}
-        monkeypatch.setattr(_call_content, "_byte_hash", lambda value: calls.append(len(value)) or b"")
 
     def properties(args, _):
         if axis == "marker":
@@ -3390,22 +3401,7 @@ def test_snapshot_review_cases(analytics, monkeypatch, capture, emit_spans, axis
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("emit_spans", [False, True])
-def test_repeated_payload_is_fingerprinted_once(analytics, monkeypatch, capture, emit_spans):
-    payload, sizes = b"x" * 1024, []
-    byte_hash = _call_content._byte_hash
-    monkeypatch.setattr(
-        _call_content, "_byte_hash", lambda value: sizes.append(len(value)) or byte_hash(value)
-    )
-    args = {"photos": [{"type": "image", "data": payload} for _ in range(100)]}
-    report(lambda *_: {}, args, "ok", capture=capture, emit_spans=emit_spans, when=lambda *_: False)
-    assert sizes == [len(payload)]
-
-
-@pytest.mark.parametrize("capture", [False, True])
-@pytest.mark.parametrize("emit_spans", [False, True])
-def test_argument_snapshot_omits_unverified_replacements_without_restoring_values(
-    analytics, capture, emit_spans
-):
+def test_replacements_in_an_argument_object_beside_a_payload_are_not_sent(analytics, capture, emit_spans):
     args = {
         "media": {"type": "image", "data": b"PRIVATE"},
         "scalar": "SECRET",
@@ -3415,6 +3411,8 @@ def test_argument_snapshot_omits_unverified_replacements_without_restoring_value
         "longer": ["a", "b", "c"],
         "nested": {"email": "SECRET", "public": "PUBLIC"},
     }
+
+    original = copy.deepcopy({key: value for key, value in args.items() if key != "media"})
 
     def properties(args, _):
         args["scalar"] = list(b"PRIVATE")
@@ -3428,13 +3426,8 @@ def test_argument_snapshot_omits_unverified_replacements_without_restoring_value
 
     report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
 
-    assert analytics.one("looked_up")["properties"]["picked"] == {
-        "media": {"type": "image"},
-        "same_length": [1, 3],
-        "shorter": [{"a": 1}, "b"],
-        "longer": ["a", "c"],
-        "nested": {"public": "PUBLIC"},
-    }
+    picked = analytics.one("looked_up")["properties"]["picked"]
+    assert picked == {"media": {"type": "image"}, **original}
 
 
 @pytest.mark.parametrize("capture", [False, True])
@@ -3550,7 +3543,7 @@ def _write(target, value):
 @pytest.mark.parametrize("written", _WRITTEN)
 @pytest.mark.parametrize("shape", _NESTED)
 @pytest.mark.parametrize(("capture", "emit_spans"), list(itertools.product([True, False], repeat=2)))
-def test_nested_argument_containers_follow_their_snapshot(
+def test_nested_argument_containers_are_read_live_with_or_without_a_payload(
     analytics, capture, emit_spans, shape, written, where, editor
 ):
     target, pick = _NESTED[shape]
@@ -3578,30 +3571,11 @@ def test_nested_argument_containers_follow_their_snapshot(
 
     picked = analytics.one("looked_up")["properties"]["picked"]
     found = picked["inside"][0] if shape == "fresh" else picked[0] if shape == "sliced" else picked
-    changed = where == "none"
     if shape == "list":
-        assert found == ([value, "kept"] if changed else ["kept"])
+        assert found == [value, "kept"]
     else:
         media = {"media": {"type": "image"}} if where == "same-object" else {}
-        assert found == {**({"label": value} if changed else {}), "keep": "kept", **media}
-
-
-def test_a_container_beside_a_payload_without_a_usable_snapshot_is_omitted(analytics, monkeypatch):
-    from rudderstack.ai import _call_content
-
-    monkeypatch.setattr(_call_content, "MAX_NODES", 8)
-    monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (8,))
-    args = {"media": {"type": "image", "data": "x"}, "pad": [1, 2, 3, 4, 5, 6], "row": {"label": "PUBLIC"}}
-
-    def properties(a, _):
-        del a["pad"], a["media"]
-        a["row"]["label"] = "EDITED"
-        return {"picked": a["row"], "keep": True}
-
-    report(properties, args, "ok")
-
-    props = analytics.one("looked_up")["properties"]
-    assert "picked" not in props and props["keep"] is True
+        assert found == {"label": value, "keep": "kept", **media}
 
 
 def test_a_container_built_where_a_removed_argument_was_is_sent_whole(analytics):
@@ -3643,159 +3617,6 @@ _HELD = {
 }
 
 
-@pytest.mark.parametrize("editor", ["app", "rule"])
-@pytest.mark.parametrize("held", _HELD)
-def test_a_container_captured_inside_an_app_value_follows_its_snapshot(analytics, held, editor):
-    wrap, unwrap = _HELD[held]
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "held": wrap({"label": "PUBLIC", "keep": "kept"})}
-
-    def edit(a):
-        unwrap(a["held"])["label"] = _PAYLOAD[2:]
-
-    def properties(a, _):
-        if editor == "rule":
-            edit(a)
-        return {"picked": unwrap(a["held"])}
-
-    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
-    interaction = start_interaction(user_id="u", emit_prompt=False)
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-    if editor == "app":
-        edit(args)
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-
-    assert analytics.one("looked_up")["properties"]["picked"] == {"keep": "kept"}
-
-
-@pytest.mark.parametrize("levels", [_call_content.MAX_DEPTH - 3, _call_content.MAX_DEPTH + 3])
-def test_a_container_past_the_depth_limit_is_not_sent_unverified(analytics, levels):
-    row = {"label": "PUBLIC"}
-    nested = row
-    for _ in range(levels):
-        nested = {"next": nested}
-
-    def properties(a, _):
-        row["label"] = _PAYLOAD[2:]
-        return {"picked": row, "keep": True}
-
-    report(properties, {"media": {"type": "image", "data": _PAYLOAD}, "deep": nested}, "ok")
-
-    props = analytics.one("looked_up")["properties"]
-    assert props["keep"] is True and _PAYLOAD[2:] not in json.dumps(props)
-
-
-@pytest.mark.parametrize("returned", ["a-property", "the-mapping"])
-@pytest.mark.parametrize("nodes", [None, 8], ids=["snapshot-whole", "snapshot-cut"])
-def test_saved_containers_are_checked_when_the_walk_stops_short(analytics, monkeypatch, nodes, returned):
-    row = {"label": "A", "keep": True}
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": row, "pad": [1, 2, 3, 4, 5, 6]}
-    monkeypatch.setattr(_call_content, "whole_budget", lambda: _call_content._Budget(1))
-    if nodes:
-        monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
-
-    def properties(a, _):
-        row["label"] = _PAYLOAD[2:]
-        return row if returned == "the-mapping" else {"picked": row, "n": 1}
-
-    report(properties, args, "ok")
-
-    props = analytics.one("looked_up")["properties"]
-    assert _PAYLOAD[2:] not in json.dumps(props) and props.get("keep", props.get("picked", {}).get("keep"))
-
-
-def test_a_saved_container_held_outside_the_arguments_is_checked(analytics):
-    row = {"label": "A", "keep": True}
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": row}
-
-    def properties(a, _):
-        row["label"] = _PAYLOAD[2:]
-        return {"picked": row}
-
-    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
-    interaction = start_interaction(user_id="u", emit_prompt=False)
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-    del args["row"]
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-
-    assert analytics.one("looked_up")["properties"]["picked"] == {"keep": True}
-
-
-def test_a_container_cut_by_depth_in_the_copy_is_not_sent_unverified(analytics):
-    row = {"label": "PUBLIC"}
-    shared = {"child": row}
-    deep = shared
-    for _ in range(_call_content.MAX_DEPTH - 3):
-        deep = {"next": deep}
-
-    def properties(a, _):
-        if "deep" not in a:
-            return {}
-        row["label"] = _PAYLOAD[2:]
-        return {"picked": row}
-
-    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
-    interaction = start_interaction(user_id="u", emit_prompt=False)
-    media = {"type": "image", "data": _PAYLOAD}
-    interaction.record_tool_call(
-        tool_call_ids=["shallow", "t"],
-        tool_names=["lookup", "lookup"],
-        tool_args=[{"shared": shared}, {"media": media, "deep": deep}],
-    )
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
-
-
-def test_a_truncated_container_reused_from_the_memo_keeps_the_snapshot_cut(analytics):
-    row = {"label": "PUBLIC"}
-    shared = {"child": row}
-    deep = shared
-    for _ in range(_call_content.MAX_DEPTH - 3):
-        deep = {"next": deep}
-
-    def properties(a, _):
-        if "shared" not in a:
-            return {}
-        row["label"] = _PAYLOAD[2:]
-        return {"picked": a["shared"]["child"]}
-
-    configure(event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
-    interaction = start_interaction(user_id="u", emit_prompt=False)
-    media = {"type": "image", "data": _PAYLOAD}
-    interaction.record_tool_call(
-        tool_call_ids=["deep", "t"],
-        tool_names=["lookup", "lookup"],
-        tool_args=[{"deep": deep}, {"media": media, "shared": shared}],
-    )
-    interaction.record_tool_result("t", result="ok")
-    interaction.end()
-
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
-
-
-def test_a_cut_snapshot_keeps_only_the_containers_it_can_verify(analytics, monkeypatch):
-    monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
-    args = {
-        "media": {"type": "image", "data": _PAYLOAD},
-        "seen": {"label": "A"},
-        "pad": [1, 2, 3, 4, 5, 6],
-        "cut": {"label": "B"},
-    }
-
-    def properties(a, _):
-        a["cut"]["label"] = _PAYLOAD[2:]
-        return {"n": 1, "inside": [a["seen"], a["cut"], "text"], "built": {"label": "rule"}}
-
-    report(properties, args, "ok")
-
-    props = analytics.one("looked_up")["properties"]
-    assert _PAYLOAD[2:] not in json.dumps(props)
-    assert props["n"] == 1 and props["inside"] == [{"label": "A"}] and "built" not in props
-
-
 def _media(data):
     return {"type": "image", "data": data}
 
@@ -3811,37 +3632,6 @@ _REPEATED = {
     "base64": lambda n: [_media("QUJD" * 100)] * n,
     "data-uri": lambda n: ["data:image/png;base64," + "QUJD" * 100] * n,
 }
-
-
-@pytest.mark.parametrize("form", _REPEATED)
-def test_a_repeated_payload_costs_the_same_as_one_before_when(analytics, monkeypatch, form):
-    work = []
-    byte_hash = _call_content._byte_hash
-    monkeypatch.setattr(_call_content, "_byte_hash", lambda v: work.append("bytes") or byte_hash(v))
-
-    def counted(value):
-        if isinstance(value, str) and len(value) >= 100:
-            work.append("text")
-        return hash(value)
-
-    monkeypatch.setattr(_call_content, "hash", counted, raising=False)
-    seen = []
-    for count in (1, 50):
-        work.clear()
-        report(lambda *_: {}, {"photos": _REPEATED[form](count)}, "ok", when=lambda *_: False)
-        seen.append(sorted(work))
-
-    assert seen[0] and seen[0] == seen[1]
-
-
-def test_an_oversized_byte_list_is_not_converted(analytics, monkeypatch):
-    converted = []
-    byte_run = _call_content._byte_run
-    monkeypatch.setattr(_call_content, "_byte_run", lambda v: converted.append(len(v)) or byte_run(v))
-    args = {"photos": [_media([65] * 64), _media([65] * (_call_content.MAX_CHARS + 1))]}
-    report(lambda *_: {}, args, "ok", when=lambda *_: False)
-
-    assert converted == [64]
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -3866,47 +3656,6 @@ def test_mcp_a_freed_record_does_not_apply_to_the_object_at_its_address(
     serve_observed(adapter, monkeypatch, ToolRule("looked_up", properties), dict(content), content)
 
     assert analytics.one("looked_up")["properties"]["picked"] == content
-
-
-@dataclasses.dataclass
-class _Wrapped:
-    row: object
-
-
-# A wrapper's own view of the row is an app value, sent as main sends it; the plain containers inside
-# it follow the snapshot, where main sends every one of them changed.
-@pytest.mark.parametrize("cut", [False, True], ids=["snapshot-whole", "snapshot-cut"])
-@pytest.mark.parametrize(
-    ("wrap", "shape", "expected"),
-    [
-        (collections.UserDict, "direct", {"label": "IVATE"}),
-        (types.MappingProxyType, "direct", {"label": "IVATE"}),
-        (_Wrapped, "direct", "omitted"),
-        (collections.UserDict, "inner", "omitted"),
-        (types.MappingProxyType, "inner", "omitted"),
-        (_Wrapped, "inner", "omitted"),
-        (collections.UserDict, "list", "omitted"),
-        (types.MappingProxyType, "list", "omitted"),
-        (_Wrapped, "list", "omitted"),
-    ],
-)
-def test_containers_inside_app_values_follow_the_snapshot(analytics, monkeypatch, wrap, shape, expected, cut):
-    if cut:
-        monkeypatch.setattr(_call_content._Budget.__init__, "__defaults__", (12,))
-    row = {"label": "A"}
-    pad = {"pad": [1, 2, 3, 4, 5, 6]} if cut else {}
-    args = {"media": {"type": "image", "data": "PRIVATE"}, **pad, "row": row}
-
-    def properties(a, _):
-        row["label"] = "IVATE"
-        if wrap is _Wrapped:
-            return {"h": wrap([row] if shape == "list" else row)}
-        return {"h": wrap({"direct": row, "inner": {"row": row}, "list": {"row": [row]}}[shape])}
-
-    report(properties, args, "ok")
-
-    held = analytics.one("looked_up")["properties"].get("h", {})
-    assert ("IVATE" not in json.dumps(held)) if expected == "omitted" else held == expected
 
 
 @dataclass
@@ -3943,51 +3692,6 @@ def test_an_app_value_returned_on_its_own_is_sent_as_it_is(analytics, monkeypatc
     assert analytics.one("looked_up")["properties"]["h"] == {"label": "IVATE"}
 
 
-def test_the_walk_for_saved_containers_stops_early_on_a_large_graph(analytics, monkeypatch):
-    class Client:
-        def __init__(self):
-            self.cache = {index: {"v": [index]} for index in range(20_000)}
-
-    referents = gc.get_referents
-    walked = []
-    monkeypatch.setattr(gc, "get_referents", lambda item: walked.append(item) or referents(item))
-    row = {"label": "A", "keep": "kept"}
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "row": row, "client": Client()}
-
-    def properties(a, _):
-        row["label"] = _PAYLOAD[2:]
-        del a["client"]
-        return {"picked": row, "n": 1}
-
-    monkeypatch.setattr(_call_content, "_MAX_HOLD_STEPS", 3)
-    report(properties, args, "ok")
-
-    props = analytics.one("looked_up")["properties"]
-    assert props["picked"] == {"keep": "kept"} and props["n"] == 1
-    assert len(walked) <= 3
-
-
-@pytest.mark.parametrize("ahead", ["numbers", "containers", "numbers-past-the-scan"])
-def test_a_row_the_walk_reaches_late_or_not_at_all_is_still_checked(analytics, ahead):
-    filler = {
-        "numbers": [1] * 20_000,
-        "containers": [[index] for index in range(20_000)],
-        "numbers-past-the-scan": [1] * 200_000,
-    }[ahead]
-    row = {"label": "PUBLIC"}
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "pad": filler, "nest": {"in": {"row": row}}}
-
-    def properties(a, _):
-        row.clear()
-        row["other"] = _PAYLOAD[2:]
-        return {"picked": row, "n": 1}
-
-    report(properties, args, "ok")
-
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
-    assert analytics.one("looked_up")["properties"]["n"] == 1
-
-
 @pytest.mark.parametrize("when", [None, lambda *_: True], ids=["no-when", "when"])
 @pytest.mark.parametrize("emit_spans", [True, False])
 @pytest.mark.parametrize("capture", [True, False])
@@ -4009,7 +3713,7 @@ def test_mcp_a_new_dict_is_not_taken_for_a_row_the_rule_deleted(
 
 @pytest.mark.parametrize("emit_spans", [True, False])
 @pytest.mark.parametrize("capture", [True, False])
-def test_the_walk_for_saved_containers_runs_no_app_hook_on_a_type(analytics, capture, emit_spans):
+def test_the_payload_walk_runs_no_app_hook_on_a_type(analytics, capture, emit_spans):
     called = []
 
     class Unhashable(type):
@@ -4042,30 +3746,8 @@ def test_the_walk_for_saved_containers_runs_no_app_hook_on_a_type(analytics, cap
 
     props = analytics.one("looked_up")["properties"]
     assert props["n"] == 1
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+    assert props["picked"] == {"label": _PAYLOAD[2:]}
     assert not called
-
-
-@pytest.mark.parametrize("emit_spans", [True, False])
-@pytest.mark.parametrize("capture", [True, False])
-def test_a_failed_walk_for_saved_containers_keeps_the_event_and_the_check(
-    analytics, monkeypatch, capture, emit_spans
-):
-    def referents(item):
-        raise RuntimeError("no referents")
-
-    monkeypatch.setattr(gc, "get_referents", referents)
-    row = {"label": "PUBLIC"}
-
-    def properties(args, result):
-        row["label"] = _PAYLOAD[2:]
-        return {"picked": row, "n": 1}
-
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "other": SimpleNamespace(), "row": row}
-    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
-
-    assert analytics.one("looked_up")["properties"]["n"] == 1
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
 
 
 def _deep(levels=70):
@@ -4073,82 +3755,6 @@ def _deep(levels=70):
     for _ in range(levels):
         node = {"n": node}
     return node
-
-
-@dataclass
-class _Held:
-    c: object
-
-
-class _Model(BaseModel):
-    c: object
-
-
-class _Plain:
-    def __init__(self, c):
-        self.c = c
-
-
-@pytest.mark.parametrize("emit_spans", [True, False])
-@pytest.mark.parametrize("capture", [True, False])
-@pytest.mark.parametrize("returned", ["result", "model", "dataclass", "plain", "c"])
-@pytest.mark.parametrize("editor", ["app", "rule"])
-@pytest.mark.parametrize("walk", ["whole", "stopped"])
-def test_a_container_past_the_cut_stays_an_argument_when_the_result_holds_it_too(
-    analytics, walk, editor, returned, capture, emit_spans
-):
-    c = {"label": "PUBLIC"}
-    holders = {"dataclass": _Held(c), "model": _Model.model_construct(c=c), "plain": _Plain(c), "c": c}
-
-    def write():
-        c["label"] = _PAYLOAD[2:]
-
-    def properties(args, result):
-        if editor == "rule":
-            write()
-        return {"picked": result if returned == "result" else result[returned]}
-
-    configure(
-        capture_content=capture,
-        emit_spans=emit_spans,
-        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
-    )
-    deep = _deep()
-    bottom = deep
-    while "n" in bottom:
-        bottom = bottom["n"]
-    bottom["c"] = c
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": deep}
-    if walk == "stopped":
-        args = {**args, "deep": _deep(), "pad": [[i] for i in range(5_000)], "last": {"c": c}}
-    interaction = start_interaction(user_id="u", emit_prompt=False)
-    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-    if editor == "app":
-        write()
-    interaction.record_tool_result("t", result=holders)
-    interaction.end()
-
-    assert analytics.named("looked_up")
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
-
-
-@pytest.mark.parametrize("emit_spans", [True, False])
-@pytest.mark.parametrize("capture", [True, False])
-def test_a_cut_argument_copy_still_omits_what_the_arguments_also_reach(analytics, capture, emit_spans):
-    node = _deep()
-    bottom = node
-    while "n" in bottom:
-        bottom = bottom["n"]
-
-    def properties(args, result):
-        bottom["leaf"] = _PAYLOAD[2:]
-        result["new"] = {"copied": _PAYLOAD[2:]}
-        return {"shared": result["shared"], "new": result["new"]}
-
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": node}
-    report(properties, args, {"shared": bottom}, capture=capture, emit_spans=emit_spans)
-
-    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
 
 
 @pytest.mark.parametrize("order", [1, -1], ids=["image-first", "plain-first"])
@@ -4175,22 +3781,18 @@ def test_a_cut_call_drops_nothing_from_the_call_beside_it(analytics, capture, em
     assert plain[0]["args"] == {"info": {"count": 2}} and plain[0]["result"] == {"info": {"count": 3}}
 
 
-@pytest.mark.parametrize("emit_spans", [True, False])
-@pytest.mark.parametrize("capture", [True, False])
-@pytest.mark.parametrize("writer", ["tool", "app", "rule"])
-@pytest.mark.parametrize("holder", [dict, _Held, _Model.model_construct, _Plain])
-@pytest.mark.parametrize("walk", ["whole", "stopped"])
-def test_payload_text_echoed_in_a_nested_result_container_is_not_sent_under_a_cut(
-    analytics, walk, holder, writer, capture, emit_spans
+@pytest.mark.parametrize(("capture", "emit_spans"), list(itertools.product([True, False], repeat=2)))
+@pytest.mark.parametrize("as_list", [False, True])
+def test_a_uri_prefix_written_beside_the_saved_body_sends_the_saved_copy(
+    analytics, capture, emit_spans, as_list
 ):
-    box = {"note": _PAYLOAD[2:] if writer == "tool" else "ok"}
-
-    def write():
-        box["note"] = _PAYLOAD[2:]
+    raw = base64.b64encode(CANARY.encode()).decode()
+    args = {"photo": [raw] if as_list else raw}
 
     def properties(args, result):
-        if writer == "rule":
-            write()
+        where = args["photo"] if as_list else args
+        key = 0 if as_list else "photo"
+        where[key] = where[key].partition(",")[2]
         return {"picked": result}
 
     configure(
@@ -4198,16 +3800,108 @@ def test_payload_text_echoed_in_a_nested_result_container_is_not_sent_under_a_cu
         emit_spans=emit_spans,
         event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
     )
-    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": _deep()}
-    if walk == "stopped":
-        args["pad"] = [[i] for i in range(5_000)]
     interaction = start_interaction(user_id="u", emit_prompt=False)
     interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
-    if writer == "app":
-        write()
-    interaction.record_tool_result("t", result={"held": holder(c=box)})
+    where = args["photo"] if as_list else args
+    key = 0 if as_list else "photo"
+    where[key] = "data:image/png;base64," + raw
+    interaction.record_tool_result("t", result=args)
     interaction.end()
 
-    assert analytics.named("looked_up")
-    picked = [e["properties"].get("picked") for e in analytics.named("looked_up")]
-    assert _PAYLOAD[2:] not in json.dumps(picked)
+    expected = {"photo": [raw] if as_list else raw}  # the call-start arguments, as main
+    assert analytics.one("looked_up")["properties"]["picked"] == expected
+
+
+_OTHERS = {
+    "deep": lambda: _deep(70),
+    "over-limit": lambda: {"pad": "x" * (300 * 1024)},
+    "plain": lambda: {"label": "PUBLIC"},
+}
+
+
+def _batch(analytics, order, other, rejected, capture, emit_spans, *, image):
+    def properties(args, result):
+        if "tree" in args:
+            return {"summary": {"count": 2}, "response": {"accepted": True}}
+        args["label"] = "edited"
+        return {"picked": args}
+
+    args = {
+        "tree": {"tree": _OTHERS[other]()},
+        "photo": {"label": "PUBLIC", **({"photo": {"type": "image", "data": CANARY}} if image else {})},
+    }
+    rule = ToolRule("looked_up", properties, when=lambda a, r: not (rejected and "tree" in a))
+    configure(capture_content=capture, emit_spans=emit_spans, event_rules={"tools": {"lookup": rule}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(
+        tool_call_ids=list(order), tool_names=["lookup"] * 2, tool_args=[args[name] for name in order]
+    )
+    for name in order:
+        interaction.record_tool_result(name, result="ok")
+    interaction.end()
+    return [e["properties"] for e in analytics.events if e["event"] == "looked_up"]
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), list(itertools.product([True, False], repeat=2)))
+@pytest.mark.parametrize("image", [True, False])
+@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize("other", _OTHERS)
+@pytest.mark.parametrize("order", [("tree", "photo"), ("photo", "tree")], ids=["tree-first", "photo-first"])
+def test_one_payload_call_flags_its_whole_report(
+    analytics, order, other, rejected, image, capture, emit_spans
+):
+    events = _batch(analytics, order, other, rejected, capture, emit_spans, image=image)
+
+    assert len(events) == 2 - rejected
+    picked = next(e["picked"] for e in events if "picked" in e)
+    # main sends the call-start copy of the arguments; a report without a payload sends the edit.
+    assert picked == ({"label": "PUBLIC", "photo": {"type": "image"}} if image else {"label": "edited"})
+    for event in events:
+        if "picked" not in event:
+            assert event["summary"] == {"count": 2} and event["response"] == {"accepted": True}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize("name", ["looked_up", None], ids=["ruled", "unnamed"])
+def test_a_payload_in_a_result_or_an_unruled_call_flags_the_report(analytics, capture, rejected, name):
+    def properties(args, result):
+        args["label"] = "edited"
+        return {"picked": args}
+
+    rule = ToolRule("looked_up", properties, when=lambda a, r: not (rejected and r != "ok"))
+    configure(capture_content=capture, event_rules={"tools": {"lookup": rule}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    image = {"type": "image", "data": CANARY}
+    interaction.record_tool_call(
+        tool_call_ids=["a", "b"],
+        tool_names=["lookup" if name else "other", "lookup"],
+        tool_args=[{"a": 1} if name else image, {"label": "PUBLIC"}],
+    )
+    interaction.record_tool_result("a", result=image if name else "ok")
+    interaction.record_tool_result("b", result="ok")
+    interaction.end()
+
+    last = [e["properties"] for e in analytics.events if e["event"] == "looked_up"][-1]
+    assert last["picked"] == {"label": "PUBLIC"}
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_report_too_large_to_read_counts_as_holding_a_payload(analytics, capture):
+    def properties(args, result):
+        args["label"] = "edited"
+        return {"picked": args} if "pad" not in args else {}
+
+    configure(capture_content=capture, event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(
+        tool_call_ids=["a", "b"],
+        tool_names=["lookup"] * 2,
+        tool_args=[{"pad": [1] * MAX_NODES}, {"label": "PUBLIC"}],
+    )
+    for call in ("a", "b"):
+        interaction.record_tool_result(call, result="ok")
+    interaction.end()
+
+    last = [e["properties"] for e in analytics.events if e["event"] == "looked_up"][-1]
+    assert last["picked"] == {"label": "PUBLIC"}

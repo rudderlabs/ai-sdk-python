@@ -35,7 +35,7 @@
     {
       "id": "A3-result-is-the-arguments-object",
       "group": "A",
-      "title": "Deleting a media marker from arguments the tool also returned keeps the payload out",
+      "title": "Arguments with a media payload the tool also returned send the saved copy, not the rule's deletion",
       "applies_to": ["node", "python", "go"],
       "not_applicable": {},
       "config": { "capture_content": true },
@@ -46,7 +46,7 @@
         "edits": [{ "op": "delete", "ref": "arguments.image", "key": "mime_type" }],
         "returns": { "input": { "$ref": "arguments" } }
       },
-      "expect": { "properties": { "input": { "image": {} } } }
+      "expect": { "properties": { "input": { "image": { "mime_type": "image/png" } } } }
     },
     {
       "id": "A5-rule-built-object",
@@ -114,9 +114,27 @@
     {
       "id": "B1-marker-deleted-map",
       "group": "B",
-      "title": "Deleting a media marker from a reported object keeps its payload out",
-      "applies_to": ["node", "python", "go"],
-      "not_applicable": {},
+      "title": "A reported object with a media payload sends its saved copy after the rule deletes the marker",
+      "applies_to": ["node", "go"],
+      "not_applicable": { "python": "Main reads nested argument objects live in Python; the -python case covers it." },
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "image": { "mime_type": "image/png", "data": "PRIVATE_CANARY" } },
+        "edits": [{ "op": "delete", "ref": "arguments.image", "key": "mime_type" }],
+        "returns": { "picture": { "$ref": "arguments.image" } }
+      },
+      "expect": { "properties": { "picture": { "mime_type": "image/png" } } }
+    },
+    {
+      "id": "B1-marker-deleted-map-python",
+      "group": "B",
+      "title": "Python: deleting a media marker from a reported object keeps its payload out",
+      "applies_to": ["python"],
+      "not_applicable": {
+        "node": "Main sends the saved copy; the case without -python covers it.",
+        "go": "Main sends the saved copy; the case without -python covers it."
+      },
       "config": {},
       "setup": {
         "scenario": "direct_report",
@@ -129,9 +147,27 @@
     {
       "id": "B1-marker-deleted-list-item",
       "group": "B",
-      "title": "Deleting a media marker from a reported list item keeps its payload out",
-      "applies_to": ["node", "python", "go"],
-      "not_applicable": {},
+      "title": "A reported list with a media payload sends its saved copy after the rule deletes an item's marker",
+      "applies_to": ["node", "go"],
+      "not_applicable": { "python": "Main reads nested argument objects live in Python; the -python case covers it." },
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "images": [{ "mime_type": "image/png", "data": "PRIVATE_CANARY" }] },
+        "edits": [{ "op": "delete", "ref": "arguments.images.0", "key": "mime_type" }],
+        "returns": { "pictures": { "$ref": "arguments.images" } }
+      },
+      "expect": { "properties": { "pictures": [{ "mime_type": "image/png" }] } }
+    },
+    {
+      "id": "B1-marker-deleted-list-item-python",
+      "group": "B",
+      "title": "Python: deleting a media marker from a reported list item keeps its payload out",
+      "applies_to": ["python"],
+      "not_applicable": {
+        "node": "Main sends the saved copy; the case without -python covers it.",
+        "go": "Main sends the saved copy; the case without -python covers it."
+      },
       "config": {},
       "setup": {
         "scenario": "direct_report",
@@ -162,7 +198,7 @@
     {
       "id": "B4-list-item-removed",
       "group": "B",
-      "title": "A list the rule shortened sends the items left",
+      "title": "Arguments holding a media payload in a list send the saved copy after the rule shortens the list",
       "applies_to": ["node", "python", "go"],
       "not_applicable": {},
       "config": {},
@@ -170,9 +206,9 @@
         "scenario": "direct_report",
         "arguments": { "parts": ["data:image/png;base64,PRIVATE_CANARY", "text"] },
         "edits": [{ "op": "remove_index", "ref": "arguments.parts", "index": 0 }],
-        "returns": { "parts": { "$ref": "arguments.parts" } }
+        "returns": { "input": { "$ref": "arguments" } }
       },
-      "expect": { "properties": { "parts": ["text"] } }
+      "expect": { "properties": { "input": { "parts": ["data:image/png", "text"] } } }
     },
     {
       "id": "M1-deleted-key-through-handler",

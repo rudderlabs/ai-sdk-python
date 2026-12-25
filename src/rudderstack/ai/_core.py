@@ -36,7 +36,6 @@ from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
 from ._call_content import (
     CallContent,
-    _ArgumentRestrictions,
     _ArgumentSeeds,
     capture_call_content,
     trim_input_messages,
@@ -1816,7 +1815,9 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
-    argument_restrictions: _ArgumentRestrictions | None = None
+    argument_payload: list[bool] | None = None  # one per report, shared: whether any of it held a payload
+    argument_ruled: bool = False  # a properties rule named the call at call start
+    argument_stripped: Any = None  # see _Pass.stripped
     opaque_args: _ArgumentSeeds | None = None
     projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
@@ -4507,33 +4508,37 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import Projection, _Pass, capture_value
+        from ._call_content import Projection, _Pass, capture_value, holds_payload
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
         names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
         capture = _Pass()  # one report: each call's arguments are their own captured value
         captured_args = []
-        restrictions_by_arg: dict[int, _ArgumentRestrictions] = {}
+        payload = [False]
+        ruled_args: set[int] = set()
         opaque_args: dict[int, _ArgumentSeeds] = {}
         if rules := _config.tool_rules:
             capture.track_argument_outputs = _capture_args is None or not any(
                 type(arg) is Projection for arg in capture_args
             )
-            capture.origins = {}
+            capture.stripped = {}
             for index, arg in enumerate(capture_args):
                 name = names[index] if index < len(names) else None
                 rule = rules.get(str.__str__(name)) if name is not None else None
-                restrictions = None
+                ruled = rule is not None and rule.properties is not None
                 opaque = None
-                if rule is not None and rule.properties is not None:
-                    restrictions = restrictions_by_arg[index] = _ArgumentRestrictions()
-                    if capture.track_argument_outputs:
-                        opaque = opaque_args[index] = {}
+                if ruled and capture.track_argument_outputs:
+                    opaque = opaque_args[index] = {}
+                if ruled:
+                    ruled_args.add(index)
+
+                def noting(resolved: Any) -> Any:
+                    payload[0] = payload[0] or holds_payload(resolved)  # before it is stripped
+                    return resolved
+
                 captured_args.append(
-                    capture_value(
-                        {"value": arg}, capture=capture, restrictions=restrictions, opaque_seeds=opaque
-                    )
+                    capture_value({"value": arg}, noting, capture=capture, opaque_seeds=opaque)
                 )
         resolved: list[_ToolCall] = []
         with self._lock:
@@ -4602,7 +4607,10 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
-                        seen.argument_restrictions = restrictions_by_arg.get(i)
+                        if not (seen.argument_payload and seen.argument_payload[0]):
+                            seen.argument_payload = payload if rules else None
+                        seen.argument_ruled = i in ruled_args
+                        seen.argument_stripped = capture.stripped
                         seen.opaque_args = opaque_args.get(i)
                         seen.projected_args = i < len(capture_args) and capture_args[i] is not arg
                     seen.agent_name = seen.agent_name or agent_name or None
@@ -4625,7 +4633,9 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
-                    argument_restrictions=restrictions_by_arg.get(i),
+                    argument_payload=payload if rules else None,
+                    argument_ruled=i in ruled_args,
+                    argument_stripped=capture.stripped,
                     opaque_args=opaque_args.get(i),
                     projected_args=i < len(capture_args) and capture_args[i] is not arg,
                     agent_name=agent_name or None,
@@ -4709,7 +4719,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
-            group.argument_restrictions = group.opaque_args = None
+            group.argument_payload = group.argument_stripped = group.opaque_args = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4857,23 +4867,28 @@ class Interaction:
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
-        restrictions, call.argument_restrictions = call.argument_restrictions, None
+        stripped, call.argument_stripped = call.argument_stripped, None
         opaque, call.opaque_args = call.opaque_args, None
         captured_args, call.captured_args = call.captured_args, None
         captured_result, call.captured_result = call.captured_result, _UNSET
         custom: Mapping[str, Any] = {}
+        suppressed = False
         if rule.when is not None:
             try:
-                if not rule.when(call.args, call.result):
-                    return {"suppressed": True, "properties": {}}
+                suppressed = not rule.when(call.args, call.result)
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
-                return {"suppressed": True, "properties": {}}
-        if rule.properties is not None:
-            if restrictions is not None and restrictions.removed:
-                from ._call_content import hold_containers
+                suppressed = True
+        payload = call.argument_payload
+        if payload is not None and not payload[0]:
+            from ._call_content import holds_payload
 
-                hold_containers(restrictions, captured_args, call.args, call.result)
+            # Even when suppressed: its when() may have copied a payload into what another call holds.
+            payload[0] = holds_payload(call.args, call.result)
+        if suppressed:
+            return {"suppressed": True, "properties": {}}
+        saved = captured_args is None or (payload is not None and payload[0])
+        if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):
@@ -4899,10 +4914,11 @@ class Interaction:
             call.has_result,
             arguments=call.args,
             captured_arguments=captured_args,
-            restrictions=restrictions,
+            saved=saved,
+            stripped=stripped,
             opaque_arguments=opaque,
             # An unnamed report had no rule with which to track stripped identities.
-            keep_argument_seed=call.projected_args or (restrictions is None and captured_args is not None),
+            keep_argument_seed=call.projected_args or (not call.argument_ruled and captured_args is not None),
             **capture_options,
         )
         outcome: dict[str, Any] = {
