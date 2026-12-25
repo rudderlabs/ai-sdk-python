@@ -909,6 +909,7 @@ def test_shallow_copy_keeps_a_serialized_media_marker(analytics, capture, emit_s
     if edit:
         expected["data"] = "aGVsbG8="  # the rule removed the marker, so the text goes out, as before
     assert analytics.one("looked_up")["properties"]["picked"] == expected
+    assert ("aGVsbG8=" in json.dumps(analytics.events)) is edit
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2837,6 +2838,7 @@ def test_argument_media_payload_moved_to_sibling_is_sent_as_the_rule_placed_it(
     props = analytics.one("looked_up")["properties"]
     assert props["picked"] == {"part": {"type": marker, "label": "PUBLIC"}, "moved": CANARY}
     assert props["label"] == "PUBLIC"
+    assert json.dumps(analytics.events).count(CANARY) == 1  # only where the rule put it
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2859,6 +2861,7 @@ def test_text_a_rule_moves_out_of_a_payload_is_sent_as_the_rule_placed_it(
 
     picked = analytics.one("looked_up")["properties"]["picked"]
     assert picked == {"moved": payload, "copied": [CANARY], "label": "PUBLIC"}
+    assert json.dumps(analytics.events).count(CANARY) == 2  # only the two places the rule put it
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -2908,6 +2911,7 @@ def test_a_media_model_the_rule_unmarks_sends_its_fields(analytics, capture, emi
     picked = analytics.one("looked_up")["properties"]["picked"]
     assert picked == {"data": CANARY, "label": "PUBLIC", "type": "text"}
     assert calls == ["PUBLIC", "PUBLIC"]
+    assert json.dumps(analytics.events).count(CANARY) == 1
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -3747,6 +3751,7 @@ def test_the_payload_walk_runs_no_app_hook_on_a_type(analytics, capture, emit_sp
     props = analytics.one("looked_up")["properties"]
     assert props["n"] == 1
     assert props["picked"] == {"label": _PAYLOAD[2:]}
+    assert json.dumps(analytics.events).count(_PAYLOAD[2:]) == 1
     assert not called
 
 
