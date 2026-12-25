@@ -89,6 +89,7 @@ class _ArgumentOutput:
 
 _ArgumentSeeds = dict[int, _ArgumentOutput]
 _ATOMS = frozenset((str, int, float, bool, type(None), bytes, bytearray))
+_ATOM_IDS = frozenset(map(id, _ATOMS))  # asked by identity: hashing a type runs its metaclass
 _ByteFingerprint = tuple[int, bytes | None]
 _BASE64_URL = str.maketrans("+/", "-_")
 
@@ -696,29 +697,37 @@ def hold_containers(restrictions: _ArgumentRestrictions, snapshot: Any, argument
     saved, held = restrictions.saved, {id(arguments): arguments}
     saved[id(arguments)] = snapshot
     restrictions.held = held
-    # Breadth first and briefly: the app's containers are near the top, but it may link to any graph.
-    pending, seen = [arguments, result], set[int]()
-    steps, scan = _MAX_HOLD_STEPS, 10 * _MAX_HOLD_STEPS  # containers to visit, values to look at
-    for item in pending:  # grows while it is walked
-        kind = type(item)
-        if kind in _ATOMS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
-            continue
-        seen.add(id(item))
-        if id(item) in saved and issubclass(kind, (dict, list, tuple)):
-            held[id(item)] = item
-        # What the object holds, without running its code: app values keep containers too.
-        if issubclass(kind, dict):
-            children: Any = dict.values(item)
-        else:
-            children = item if kind is list or kind is tuple else gc.get_referents(item)
-        looked = list(islice(children, scan))
-        scan -= len(looked)
-        # Scalars cost no step, so a long list of numbers can't use up the visits.
-        nested = list(compress(looked, map(not_, map(_ATOMS.__contains__, map(type, looked)))))
-        pending.extend(nested[:steps])
-        if len(looked) < len(children) or len(nested) > steps:
-            restrictions.walk_cut = True
-        steps = max(0, steps - len(nested))
+    try:
+        # Breadth first and briefly: the app's containers are near the top, but it may link to any graph.
+        pending, seen = [arguments, result], set[int]()
+        steps, scan = _MAX_HOLD_STEPS, 10 * _MAX_HOLD_STEPS  # containers to visit, values to look at
+        for item in pending:  # grows while it is walked
+            kind = type(item)
+            if id(kind) in _ATOM_IDS or id(item) in seen or issubclass(kind, (type, *_UNWALKED)):
+                continue
+            seen.add(id(item))
+            if id(item) in saved and issubclass(kind, (dict, list, tuple)):
+                held[id(item)] = item
+            # What the object holds, without running its code: app values keep containers too.
+            if issubclass(kind, dict):
+                children: Any = dict.values(item)
+            else:
+                children = item if kind is list or kind is tuple else gc.get_referents(item)
+            looked = list(islice(children, scan))
+            scan -= len(looked)
+            # Scalars cost no step, so a long list of numbers can't use up the visits.
+            nested = list(
+                compress(looked, map(not_, map(_ATOM_IDS.__contains__, map(id, map(type, looked)))))
+            )
+            pending.extend(nested[:steps])
+            if len(looked) < len(children) or len(nested) > steps:
+                restrictions.walk_cut = True
+            steps = max(0, steps - len(nested))
+    except Exception as exc:  # fail closed, and never lose the event: check every id match
+        restrictions.walk_cut = True
+        from ._errors import report
+
+        report("internal", "content.capture", exc)
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:

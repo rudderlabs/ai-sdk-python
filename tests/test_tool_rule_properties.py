@@ -23,7 +23,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field, RootModel, SecretStr, field_serializer
+from pydantic import BaseModel, Field, PrivateAttr, RootModel, SecretStr, field_serializer
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -4005,3 +4005,64 @@ def test_mcp_a_new_dict_is_not_taken_for_a_row_the_rule_deleted(
     serve_observed(adapter, monkeypatch, ToolRule("looked_up", when=when, properties=properties), wire, wire)
 
     assert analytics.one("looked_up")["properties"]["picked"] == {"label": "public"}
+
+
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+def test_the_walk_for_saved_containers_runs_no_app_hook_on_a_type(analytics, capture, emit_spans):
+    called = []
+
+    class Unhashable(type):
+        __hash__ = None
+
+    class Hooked(type):
+        def __hash__(cls):
+            called.append("hash")
+            return hash(str)
+
+        def __eq__(cls, other):
+            called.append("eq")
+            return True
+
+    class Model(BaseModel):
+        label: str = "PUBLIC"
+        _state: list = PrivateAttr(default_factory=list)
+
+    model = Model()
+    model._state = [meta("Private", (), {})() for meta in (Unhashable, Hooked)]
+    row = {"label": "PUBLIC"}
+
+    def properties(args, result):
+        called.clear()
+        row["label"] = _PAYLOAD[2:]
+        return {"picked": row, "n": 1}
+
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "model": model, "row": row}
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    props = analytics.one("looked_up")["properties"]
+    assert props["n"] == 1
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+    assert not called
+
+
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_failed_walk_for_saved_containers_keeps_the_event_and_the_check(
+    analytics, monkeypatch, capture, emit_spans
+):
+    def referents(item):
+        raise RuntimeError("no referents")
+
+    monkeypatch.setattr(gc, "get_referents", referents)
+    row = {"label": "PUBLIC"}
+
+    def properties(args, result):
+        row["label"] = _PAYLOAD[2:]
+        return {"picked": row, "n": 1}
+
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "other": SimpleNamespace(), "row": row}
+    report(properties, args, "ok", capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["n"] == 1
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
