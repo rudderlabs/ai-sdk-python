@@ -1,0 +1,506 @@
+{
+  "version": "0.1",
+  "description": "Tool-rule properties: a rule property is the value the rule returned, as it is after the rule ran, captured under the normal rules, so the rule's deletions and changes apply. A payload the SDK stripped from a reported object stays stripped. On an observed MCP write, a handler value the rule left unchanged sends what the client received, a value the rule changed or added in a handler object is sent only when it matches what the client received, and a handler value with nothing delivered behind it is left out. A string in the rule's output that equals a handler string the client received nowhere in the response, or a string the rule deleted or changed in a handler object it returned, is left out wherever it appears. SDK-7553, SDK-7692, SDK-7696.",
+  "cases": [
+    {
+      "id": "A1-delete-nested-key",
+      "group": "A",
+      "title": "A key the rule deletes from a reported object is not sent",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "delete", "ref": "arguments.user", "key": "ssn" }],
+        "returns": { "person": { "$ref": "arguments.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "A2-two-properties-share-a-report",
+      "group": "A",
+      "title": "A deletion shows in every property that reaches the edited object",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": { "capture_content": true },
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "delete", "ref": "arguments.user", "key": "ssn" }],
+        "returns": { "input": { "$ref": "arguments" }, "person": { "$ref": "arguments.user" } }
+      },
+      "expect": { "properties": { "input": { "user": { "name": "Ada" } }, "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "A3-result-is-the-arguments-object",
+      "group": "A",
+      "title": "Deleting a media marker from arguments the tool also returned keeps the payload out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": { "capture_content": true },
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "image": { "mime_type": "image/png", "data": "PRIVATE_CANARY" } },
+        "result": { "$same": "arguments" },
+        "edits": [{ "op": "delete", "ref": "arguments.image", "key": "mime_type" }],
+        "returns": { "input": { "$ref": "arguments" } }
+      },
+      "expect": { "properties": { "input": { "image": {} } } }
+    },
+    {
+      "id": "A5-rule-built-object",
+      "group": "A",
+      "title": "An object the rule builds is sent as returned",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [],
+        "returns": { "person": { "$copy": "arguments.user", "without": ["ssn"] } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "A7-refilled-list",
+      "group": "A",
+      "title": "A reported list refilled in place sends the rule's items",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": { "capture_content": true },
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "items": ["a", "b"] },
+        "edits": [{ "op": "replace_items", "ref": "arguments.items", "value": ["rule-a", "rule-b"] }],
+        "returns": { "items": { "$ref": "arguments.items" } }
+      },
+      "expect": { "properties": { "items": ["rule-a", "rule-b"] } }
+    },
+    {
+      "id": "A8-changed-scalar-and-replaced-child",
+      "group": "A",
+      "title": "A changed scalar or replaced child sends the rule's value",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": { "capture_content": true },
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "user": { "name": "Ada", "address": { "city": "Pune", "zip": "411001" } } },
+        "edits": [
+          { "op": "set", "ref": "arguments.user", "key": "name", "value": "rule-name" },
+          { "op": "set", "ref": "arguments.user", "key": "address", "value": { "city": "rule-city" } }
+        ],
+        "returns": { "person": { "$ref": "arguments.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "rule-name", "address": { "city": "rule-city" } } } }
+    },
+    {
+      "id": "A9-masked-nested-value",
+      "group": "A",
+      "title": "A value the rule masks in a reported object sends the masked value",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": { "capture_content": true },
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "edits": [{ "op": "set", "ref": "arguments.user", "key": "ssn", "value": "***" }],
+        "returns": { "person": { "$ref": "arguments.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada", "ssn": "***" } } }
+    },
+    {
+      "id": "B1-marker-deleted-map",
+      "group": "B",
+      "title": "Deleting a media marker from a reported object keeps its payload out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "image": { "mime_type": "image/png", "data": "PRIVATE_CANARY" } },
+        "edits": [{ "op": "delete", "ref": "arguments.image", "key": "mime_type" }],
+        "returns": { "picture": { "$ref": "arguments.image" } }
+      },
+      "expect": { "properties": { "picture": {} } }
+    },
+    {
+      "id": "B1-marker-deleted-list-item",
+      "group": "B",
+      "title": "Deleting a media marker from a reported list item keeps its payload out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "images": [{ "mime_type": "image/png", "data": "PRIVATE_CANARY" }] },
+        "edits": [{ "op": "delete", "ref": "arguments.images.0", "key": "mime_type" }],
+        "returns": { "pictures": { "$ref": "arguments.images" } }
+      },
+      "expect": { "properties": { "pictures": [{}] } }
+    },
+    {
+      "id": "B2-marker-added-data-replaced",
+      "group": "B",
+      "title": "A marker the rule adds strips the payload beside it",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "blob": { "data": "public-data" } },
+        "edits": [
+          { "op": "set", "ref": "arguments.blob", "key": "mime_type", "value": "image/png" },
+          { "op": "set", "ref": "arguments.blob", "key": "data", "value": "PRIVATE_CANARY" }
+        ],
+        "returns": { "blob": { "$ref": "arguments.blob" } }
+      },
+      "expect": { "properties": { "blob": { "mime_type": "image/png" } } }
+    },
+    {
+      "id": "B4-list-item-removed",
+      "group": "B",
+      "title": "A list the rule shortened sends the items left",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": { "parts": ["data:image/png;base64,PRIVATE_CANARY", "text"] },
+        "edits": [{ "op": "remove_index", "ref": "arguments.parts", "index": 0 }],
+        "returns": { "parts": { "$ref": "arguments.parts" } }
+      },
+      "expect": { "properties": { "parts": ["text"] } }
+    },
+    {
+      "id": "M1-deleted-key-through-handler",
+      "group": "M",
+      "title": "MCP: a key the rule deletes from a handler object is not sent",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "delete", "ref": "handler.user", "key": "ssn" }],
+        "returns": { "person": { "$ref": "handler.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "M1-deleted-key-through-result",
+      "group": "M",
+      "title": "MCP: a key the rule deletes from its result argument is not sent",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "delete", "ref": "result.user", "key": "ssn" }],
+        "returns": { "person": { "$ref": "result.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "M2-middleware-replaced-object",
+      "group": "M",
+      "title": "MCP: a handler object middleware replaced with other keys is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "secret": { "private": "PRIVATE_CANARY" } },
+        "delivered": { "secret": { "public": "ok" } },
+        "edits": [],
+        "returns": { "picked": { "$ref": "handler.secret" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M4-masked-field-through-handler",
+      "group": "M",
+      "title": "MCP: a field middleware masked sends the masked value",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "***" } },
+        "edits": [],
+        "returns": { "person": { "$ref": "handler.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada", "ssn": "***" } } }
+    },
+    {
+      "id": "M4-masked-field-through-result",
+      "group": "M",
+      "title": "MCP: a field middleware masked sends the masked value through the result argument",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "***" } },
+        "edits": [],
+        "returns": { "person": { "$ref": "result.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada", "ssn": "***" } } }
+    },
+    {
+      "id": "M10-rule-masks-handler-field",
+      "group": "M",
+      "title": "MCP: a field the rule masks in a handler object is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "set", "ref": "handler.user", "key": "ssn", "value": "***" }],
+        "returns": { "person": { "$ref": "handler.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "M10-rule-masks-result-field",
+      "group": "M",
+      "title": "MCP: a field the rule masks through the result argument is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "edits": [{ "op": "set", "ref": "result.user", "key": "ssn", "value": "***" }],
+        "returns": { "person": { "$ref": "result.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    },
+    {
+      "id": "M11-rule-change-keeps-middleware-mask",
+      "group": "M",
+      "title": "MCP: a handler field the rule changes is left out, and middleware's mask on another field is kept",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "***" } },
+        "edits": [{ "op": "set", "ref": "handler.user", "key": "name", "value": "Grace" }],
+        "returns": { "person": { "$ref": "handler.user" } }
+      },
+      "expect": { "properties": { "person": { "ssn": "***" } } }
+    },
+    {
+      "id": "M12-unchanged-handler-list",
+      "group": "M",
+      "title": "MCP: a handler list the rule left unchanged sends the delivered list",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "tags": ["a", "PRIVATE_CANARY"] },
+        "delivered": { "tags": ["a", "***"] },
+        "edits": [],
+        "returns": { "tags": { "$ref": "handler.tags" } }
+      },
+      "expect": { "properties": { "tags": ["a", "***"] } }
+    },
+    {
+      "id": "M5-dropped-list-item",
+      "group": "M",
+      "title": "MCP: a list item middleware dropped is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "id": "a" }, { "id": "b", "note": "PRIVATE_CANARY" }] },
+        "delivered": { "items": [{ "id": "a" }] },
+        "edits": [],
+        "returns": { "picked": { "$ref": "handler.items.1" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M6-replaced-list-item",
+      "group": "M",
+      "title": "MCP: a list item middleware replaced is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "id": "a", "secret": "PRIVATE_CANARY" }] },
+        "delivered": { "items": [{ "id": "a-public" }] },
+        "edits": [],
+        "returns": { "picked": { "$ref": "handler.items.0" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M7-under-dropped-item",
+      "group": "M",
+      "title": "MCP: a value under a dropped list item is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "id": "a" }, { "id": "b", "profile": { "contact": "PRIVATE_CANARY" } }] },
+        "delivered": { "items": [{ "id": "a" }] },
+        "edits": [],
+        "returns": { "profile": { "$ref": "handler.items.1.profile" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M7-under-item-replaced-by-string",
+      "group": "M",
+      "title": "MCP: a value under an item middleware replaced with a string is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "profile": { "contact": "PRIVATE_CANARY" } }] },
+        "delivered": { "items": ["redacted"] },
+        "edits": [],
+        "returns": { "profile": { "$ref": "handler.items.0.profile" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M7-under-removed-key",
+      "group": "M",
+      "title": "MCP: a value under a key middleware removed is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "id": "a", "profile": { "contact": { "email": "PRIVATE_CANARY" } } },
+        "delivered": { "id": "a" },
+        "edits": [],
+        "returns": { "contact": { "$ref": "handler.profile.contact" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M8-first-item-removed",
+      "group": "M",
+      "title": "MCP: items of a list middleware shortened are left out, not paired with a neighbour",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "id": "a", "note": "PRIVATE_CANARY" }, { "id": "b" }] },
+        "delivered": { "items": [{ "id": "b" }] },
+        "edits": [],
+        "returns": { "picked_a": { "$ref": "handler.items.0" }, "picked_b": { "$ref": "handler.items.1" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M9-bytes-first-list",
+      "group": "M",
+      "title": "MCP: an item after native bytes in a list is left out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "items": [{ "$bytes": "AAEC" }, { "id": "x", "secret": "PRIVATE_CANARY" }] },
+        "delivered": { "items": ["bytes", { "id": "x-public" }] },
+        "edits": [],
+        "returns": { "picked": { "$ref": "handler.items.1" } }
+      },
+      "expect": { "properties": {} }
+    },
+    {
+      "id": "M20-middleware-added-key",
+      "group": "M",
+      "title": "MCP: a rule deletion keeps keys middleware added",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "123-45-6789" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "123-45-6789", "tier": "gold" } },
+        "edits": [{ "op": "delete", "ref": "handler.user", "key": "ssn" }],
+        "returns": { "person": { "$ref": "handler.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada", "tier": "gold" } } }
+    },
+    {
+      "id": "M21-reordered-list-keeps-rule-deletion",
+      "group": "M",
+      "title": "MCP: a value the rule deleted is not sent through another item when middleware reorders a list",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "rows": [{ "id": "a", "note": "public" }, { "id": "b", "note": "b-secret" }] },
+        "delivered": { "rows": [{ "id": "b", "note": "b-secret" }, { "id": "a", "note": "public" }] },
+        "edits": [{ "op": "delete", "ref": "handler.rows.1", "key": "note" }],
+        "returns": { "rows": { "$ref": "handler.rows" } }
+      },
+      "expect": { "properties": { "rows": [{ "id": "b" }, { "id": "a" }] } }
+    },
+    {
+      "id": "M22-masked-scalar-copied-out",
+      "group": "M",
+      "title": "MCP: a handler string middleware masked is not sent when the rule copies it out",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "mcp_observed",
+        "handler": { "user": { "name": "Ada", "ssn": "PRIVATE_CANARY" } },
+        "delivered": { "user": { "name": "Ada", "ssn": "***" } },
+        "edits": [],
+        "returns": { "name": { "$ref": "handler.user.name" }, "ssn": { "$ref": "handler.user.ssn" } }
+      },
+      "expect": { "properties": { "name": "Ada" } }
+    },
+    {
+      "id": "S1-fits-after-deletions",
+      "group": "S",
+      "title": "A property too large at report time is sent once the rule's deletions make it fit",
+      "applies_to": ["node", "python", "go"],
+      "not_applicable": {},
+      "config": {},
+      "setup": {
+        "scenario": "direct_report",
+        "arguments": {
+          "user": {
+            "name": "Ada",
+            "notes_a": { "$string": { "repeat": "a", "count": 20000 } },
+            "notes_b": { "$string": { "repeat": "b", "count": 20000 } }
+          }
+        },
+        "edits": [
+          { "op": "delete", "ref": "arguments.user", "key": "notes_a" },
+          { "op": "delete", "ref": "arguments.user", "key": "notes_b" }
+        ],
+        "returns": { "person": { "$ref": "arguments.user" } }
+      },
+      "expect": { "properties": { "person": { "name": "Ada" } } }
+    }
+  ]
+}

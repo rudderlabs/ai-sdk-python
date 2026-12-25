@@ -793,3 +793,67 @@ Python JSON restoration of a pending tool deliberately omits its arguments:
 the L3 Python override expects the base callback's null after JSON restore;
 in-process resume retains the original value. Restore must still roundtrip JSON,
 check the snapshot omissions and invoke no serializer while restoring.
+
+## tool-rule-properties-v0.1.json (SDK-7553, SDK-7692, SDK-7696)
+
+Shared byte for byte by Node, Python and Go. A tool-rule property is the value
+the rule returned, as it is after the rule ran, captured under the normal
+capture rules (stripping, masking, serializer calls and limits), so the rule's
+deletions and changes apply, in objects and lists alike. A payload the SDK
+stripped from a reported object, such as a media object's data, stays stripped
+when the rule removes its marker, unless a capture limit cut that object at
+report time. On an observed MCP write, a handler value the
+rule left unchanged sends what the client received: an object key by key (a key
+the rule changed or added is sent only when it matches what the client
+received, one it deleted is left out, one middleware added is sent), a list
+whole when every item can be kept. A handler object or list with nothing
+delivered behind it, one reached separately from its list, or one reached by
+two paths is left out without suppressing its parent or siblings. A string in
+the rule's output that equals a handler string the client received nowhere in
+the response, or a string the rule deleted or changed in a handler object it
+returned, is left out wherever it appears: its key, list item or property is
+dropped. App serializers keep the existing capture behaviour.
+
+Top level: `version: "0.1"`, `description`, `cases`. Each case has `id`,
+`group` (`A` deletions, `B` content policy, `M` MCP delivery, `S` size),
+`title`, `applies_to`, `not_applicable`, `config`, `setup` and `expect`, with
+the rules of `serializer-capture-v0.1.json` for unknown ids, applicability and
+reasons. Each case starts with a fresh interaction and recorder. When `config`
+has no `capture_content`, run the case twice, with `capture_content` true and
+false; both runs must meet `expect`. `emit_spans` is off unless `config` says
+otherwise.
+
+The rule is installed for tool `lookup` and sends event `looked_up`. It has no
+`when`. Its `properties` callback applies `setup.edits` in order to its live
+inputs, then returns `setup.returns`.
+
+- `direct_report` records one `lookup` call with `setup.arguments` through the
+  SDK's direct tool report API, with `setup.result` as its result when given,
+  and ends the interaction.
+- `mcp_observed` serves `lookup` on the adapters and observed transports the
+  driver's `mcp_delivered` scenario uses. The handler returns a result whose
+  structured content is `setup.handler` (one materialization, kept for the
+  `handler` root) and whose content is one text block with its JSON.
+  Middleware replaces the structured content with `setup.delivered`, and the
+  text with its JSON, before delivery.
+
+Descriptors, materialized before use: `{ "$bytes": <base64> }` is native bytes;
+`{ "$string": { "repeat", "count" } }` is `repeat` repeated `count` times;
+`{ "$same": "arguments" }` as `setup.result` is the arguments object itself.
+
+References: `{ "$ref": "<root>.<path>" }` is the live object at that path,
+where `root` is `arguments` (the callback's arguments), `result` (the
+structured content of the callback's result argument) or `handler` (the
+handler's returned structured content, reached by closure). Path segments are
+separated by dots; a numeric segment is a list index. `{ "$copy": <ref path>,
+"without": [<key>] }` is a new shallow copy of that object without the keys.
+
+Edits mutate the referenced live object in place: `delete` removes `key`;
+`set` sets `key` to `value` (materialized); `remove_index` removes item `index`
+from the list; `replace_items` overwrites every item of the list with the
+items of `value`, which has the same length.
+
+`expect.properties` is the exact set of rule properties on the decoded
+`looked_up` event: every listed key with an equal value, and no other key from
+`setup.returns`. A missing key means the property is left out. In every case,
+no emitted event or span may contain the string `PRIVATE_CANARY`.
