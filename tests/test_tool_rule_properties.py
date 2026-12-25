@@ -4066,3 +4066,148 @@ def test_a_failed_walk_for_saved_containers_keeps_the_event_and_the_check(
 
     assert analytics.one("looked_up")["properties"]["n"] == 1
     assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+
+
+def _deep(levels=70):
+    node = {"leaf": 1}
+    for _ in range(levels):
+        node = {"n": node}
+    return node
+
+
+@dataclass
+class _Held:
+    c: object
+
+
+class _Model(BaseModel):
+    c: object
+
+
+class _Plain:
+    def __init__(self, c):
+        self.c = c
+
+
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("returned", ["result", "model", "dataclass", "plain", "c"])
+@pytest.mark.parametrize("editor", ["app", "rule"])
+@pytest.mark.parametrize("walk", ["whole", "stopped"])
+def test_a_container_past_the_cut_stays_an_argument_when_the_result_holds_it_too(
+    analytics, walk, editor, returned, capture, emit_spans
+):
+    c = {"label": "PUBLIC"}
+    holders = {"dataclass": _Held(c), "model": _Model.model_construct(c=c), "plain": _Plain(c), "c": c}
+
+    def write():
+        c["label"] = _PAYLOAD[2:]
+
+    def properties(args, result):
+        if editor == "rule":
+            write()
+        return {"picked": result if returned == "result" else result[returned]}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    deep = _deep()
+    bottom = deep
+    while "n" in bottom:
+        bottom = bottom["n"]
+    bottom["c"] = c
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": deep}
+    if walk == "stopped":
+        args = {**args, "deep": _deep(), "pad": [[i] for i in range(5_000)], "last": {"c": c}}
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if editor == "app":
+        write()
+    interaction.record_tool_result("t", result=holders)
+    interaction.end()
+
+    assert analytics.named("looked_up")
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_cut_argument_copy_still_omits_what_the_arguments_also_reach(analytics, capture, emit_spans):
+    node = _deep()
+    bottom = node
+    while "n" in bottom:
+        bottom = bottom["n"]
+
+    def properties(args, result):
+        bottom["leaf"] = _PAYLOAD[2:]
+        result["new"] = {"copied": _PAYLOAD[2:]}
+        return {"shared": result["shared"], "new": result["new"]}
+
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": node}
+    report(properties, args, {"shared": bottom}, capture=capture, emit_spans=emit_spans)
+
+    assert _PAYLOAD[2:] not in json.dumps(analytics.events)
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["image-first", "plain-first"])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_cut_call_drops_nothing_from_the_call_beside_it(analytics, capture, emit_spans, order):
+    calls = [{"media": {"type": "image", "data": _PAYLOAD}, "deep": _deep()}, {"info": {"count": 2}}][::order]
+
+    def properties(args, result):
+        return {} if "media" in args else {"args": args, "result": result}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(2, tool_call_ids=["a", "b"], tool_names=["lookup"] * 2, tool_args=calls)
+    for call_id in "ab":
+        interaction.record_tool_result(call_id, result={"info": {"count": 3}})
+    interaction.end()
+
+    plain = [e["properties"] for e in analytics.named("looked_up") if "args" in e["properties"]]
+    assert plain[0]["args"] == {"info": {"count": 2}} and plain[0]["result"] == {"info": {"count": 3}}
+
+
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("writer", ["tool", "app", "rule"])
+@pytest.mark.parametrize("holder", [dict, _Held, _Model.model_construct, _Plain])
+@pytest.mark.parametrize("walk", ["whole", "stopped"])
+def test_payload_text_echoed_in_a_nested_result_container_is_not_sent_under_a_cut(
+    analytics, walk, holder, writer, capture, emit_spans
+):
+    box = {"note": _PAYLOAD[2:] if writer == "tool" else "ok"}
+
+    def write():
+        box["note"] = _PAYLOAD[2:]
+
+    def properties(args, result):
+        if writer == "rule":
+            write()
+        return {"picked": result}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties=properties)}},
+    )
+    args = {"media": {"type": "image", "data": _PAYLOAD}, "deep": _deep()}
+    if walk == "stopped":
+        args["pad"] = [[i] for i in range(5_000)]
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[args])
+    if writer == "app":
+        write()
+    interaction.record_tool_result("t", result={"held": holder(c=box)})
+    interaction.end()
+
+    assert analytics.named("looked_up")
+    picked = [e["properties"].get("picked") for e in analytics.named("looked_up")]
+    assert _PAYLOAD[2:] not in json.dumps(picked)
