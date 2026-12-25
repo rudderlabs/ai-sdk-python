@@ -135,6 +135,9 @@ class HandlerRecord:
         self.fits = True
         # Records reachable at report time. Others may be of freed objects, whose ids new ones can take.
         self.reached: set[int] = set()
+        # Those of only plain data, held so that stays true through properties(). Holding one with an app
+        # object would keep it alive past the rule's own delete, so that id is trusted unheld.
+        self.held: dict[int, Any] = {}
         self.add_root(structured)
 
     @classmethod
@@ -248,12 +251,15 @@ class HandlerRecord:
         fingerprint: _Fingerprints,
         memo: dict[int, tuple[Any, Any]] | None,
         seen: set[int],
-    ) -> None:
+    ) -> bool:
+        """Whether ``value`` holds only plain data."""
         identity = id(value)
         record = self.containers.get(identity)
         kind = type(value)
-        if record is None or record.kind is not kind or identity in seen:
-            return
+        if record is None or record.kind is not kind:
+            return False
+        if identity in seen:
+            return identity in self.held
         seen.add(identity)
         self.reached.add(identity)
         if record.path == path and (
@@ -261,11 +267,20 @@ class HandlerRecord:
         ):
             pins[identity] = value
         items = value.items() if kind is dict else enumerate(value)
+        plain = True
         for key, item in items:
             if not budget.take():
-                break
-            if id(item) in self.containers:
-                self._pin(item, (*path, _slot(kind, key, fingerprint)), pins, budget, fingerprint, memo, seen)
+                return False
+            if _scalar(type(item)) or type(item) is bytes:
+                continue
+            segment = _slot(kind, key, fingerprint) if id(item) in self.containers else None
+            if segment is None or not self._pin(
+                item, (*path, segment), pins, budget, fingerprint, memo, seen
+            ):
+                plain = False
+        if plain:
+            self.held[identity] = value
+        return plain
 
     def capture(self, capture: _Pass, custom: Any, delivered: Callable[[], Any], pins: dict[int, Any]) -> Any:
         long_names: dict[int, dict[_Name, str]] = {}

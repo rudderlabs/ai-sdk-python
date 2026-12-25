@@ -23,7 +23,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field, PrivateAttr, RootModel, SecretStr, field_serializer
+from pydantic import BaseModel, Field, RootModel, SecretStr, field_serializer
 
 from rudderstack.ai import ToolRule, _call_content, configure, start_interaction
 from rudderstack.ai._call_content import MAX_NODES, Projection
@@ -3986,3 +3986,22 @@ def test_a_row_the_walk_reaches_late_or_not_at_all_is_still_checked(analytics, a
 
     assert _PAYLOAD[2:] not in json.dumps(analytics.events)
     assert analytics.one("looked_up")["properties"]["n"] == 1
+
+
+@pytest.mark.parametrize("when", [None, lambda *_: True], ids=["no-when", "when"])
+@pytest.mark.parametrize("emit_spans", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+@pytest.mark.parametrize("adapter", MCP_ADAPTERS)
+def test_mcp_a_new_dict_is_not_taken_for_a_row_the_rule_deleted(
+    analytics, monkeypatch, adapter, capture, emit_spans, when
+):
+    def properties(args, result):
+        freed = id(result.pop("row"))
+        fresh = [{"label": "public"} for _ in range(100)]
+        return {"picked": next((row for row in fresh if id(row) == freed), fresh[0])}
+
+    configure(capture_content=capture, emit_spans=emit_spans)
+    wire = {"row": {"id": 1}}
+    serve_observed(adapter, monkeypatch, ToolRule("looked_up", when=when, properties=properties), wire, wire)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "public"}

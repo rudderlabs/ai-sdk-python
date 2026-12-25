@@ -3118,8 +3118,9 @@ class _Middleware:
                         detached = byte_free(shared.resolve(custom))
                 finally:
                     shared.alias = None
-                    if pins is not None:
+                    if record is not None and pins is not None:
                         pins.clear()
+                        record.held.clear()
         custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v
