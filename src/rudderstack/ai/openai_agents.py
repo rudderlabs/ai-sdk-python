@@ -16,8 +16,10 @@ Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver``
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
+import importlib
 import inspect
 import logging
 import re
@@ -670,6 +672,14 @@ _legacy_model_owner: contextvars.ContextVar[_Run | None] = contextvars.ContextVa
 )
 
 
+_run_context: Any = None
+with contextlib.suppress(ImportError):
+    _run_context = importlib.import_module("agents.models._run_context")
+# Older versions charge every turn up front: nothing to hand over.
+_take_dispatch: Any = getattr(_run_context, "take_model_dispatch", None)
+_defer_dispatch: Any = getattr(_run_context, "defer_model_dispatch", None)
+
+
 class _ObservedModel(Model):
     """A runner's resolved model: its calls belong to its run, including runs started in hooks."""
 
@@ -695,6 +705,14 @@ class _ObservedModel(Model):
     def get_live_input_mode(self) -> Any:
         return cast(Any, self.delegate).get_live_input_mode()
 
+    def _reports_dispatch(self, *, stream: bool) -> bool:
+        return _take_dispatch is not None and cast(Any, self.delegate)._reports_dispatch(stream=stream)
+
+    def _pass_dispatch(self) -> None:
+        """Hand the runner's turn-charging callback, which only the model it names can claim, to the model."""
+        if _take_dispatch is not None and (charge := _take_dispatch(self)) is not None:
+            _defer_dispatch(self.delegate, charge)
+
     def get_retry_advice(self, request: Any) -> Any:
         return self.delegate.get_retry_advice(request)
 
@@ -708,6 +726,7 @@ class _ObservedModel(Model):
         return self.delegate._get_request_settings(*args, **kwargs)
 
     async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        self._pass_dispatch()
         token = _legacy_model_owner.set(_run_state(running_interaction()))
         hook_token = _hook_execution.set(False)
         model_token = _model_from_hook.set(self.from_hook)
@@ -721,6 +740,7 @@ class _ObservedModel(Model):
             _legacy_model_owner.reset(token)
 
     async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        self._pass_dispatch()
         iterator = self.delegate.stream_response(*args, **kwargs)
         try:
             while True:
@@ -837,6 +857,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
+            # A steered call never ends: what was noted for it is not this call's.
+            for noted in (self._owners, self._wrapped, self._models):
+                noted.pop((id(context), id(agent)), None)
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
