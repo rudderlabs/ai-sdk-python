@@ -4881,8 +4881,8 @@ class Interaction:
         saved = captured_args is None or self._held_payload
         marked: dict[int, tuple[Any, Any]] = {}  # noted after when(), so nothing is held through it
         if rule.properties is not None:
-            if saved:
-                holds_payload(call.args, call.result, marked=marked)
+            for value in (call.args, call.result) if saved else ():  # each with its own budget
+                holds_payload(value, marked=marked)
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):

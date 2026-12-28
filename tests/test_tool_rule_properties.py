@@ -4229,3 +4229,44 @@ def test_the_payload_walk_reads_marker_fields_under_their_text(marker):
     dict.update(item, {marker: "image", "data": "x"})
     assert _call_content.holds_payload(item)
     assert _call_content.holds_payload({marker: Text("image"), "data": "x"})
+
+
+_DICTS = {
+    "dict": dict,
+    "OrderedDict": OrderedDict,
+    "defaultdict": lambda d: collections.defaultdict(str, d),
+    "subclass": type("Custom", (dict,), {}),
+}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("place", ["args", "result"])
+@pytest.mark.parametrize("shape", _DICTS)
+def test_the_guard_covers_dict_subclasses(analytics, shape, place, capture, emit_spans):
+    image = _DICTS[shape]({"type": "image", "data": CANARY})
+
+    def properties(args, result):
+        del image["type"]
+        return {"picked": image}
+
+    args, result = ({"image": image}, "ok") if place == "args" else ({}, {"image": image})
+    report(properties, args, result, capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("size", [MAX_NODES - 10, MAX_NODES * 2])
+def test_a_large_result_does_not_stop_an_image_in_the_arguments_from_being_noted(
+    analytics, size, capture, emit_spans
+):
+    image = {"type": "image", "data": CANARY}
+
+    def properties(args, result):
+        del image["type"]
+        return {"picked": image}
+
+    result = {str(i): i for i in range(size)}
+    report(properties, {"a": {"b": image}}, result, capture=capture, emit_spans=emit_spans)
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {}

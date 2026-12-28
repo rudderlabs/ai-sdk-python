@@ -87,7 +87,7 @@ class _ArgumentOutput:
 _ArgumentSeeds = dict[int, _ArgumentOutput]
 _ATOMS = frozenset((str, int, float, bool, type(None), bytes, bytearray))
 _ATOM_IDS = frozenset(map(id, _ATOMS))  # asked by identity: hashing a type runs its metaclass
-_SIZED = (dict, list, tuple, set, frozenset, deque)
+_SIZED = (list, tuple, set, frozenset, deque)  # and dict
 
 
 def _argument_value(value: Any) -> Any:
@@ -532,7 +532,7 @@ def capture_value(
 def holds_payload(*values: Any, marked: dict[int, tuple[Any, Set[str]]] | None = None) -> bool:
     """Whether capture would strip a payload from ``values``, or it is unclear; runs no app code.
 
-    ``marked`` collects each media-marked plain dict and its payload keys, so reads on past the first.
+    ``marked`` collects each media-marked dict and its payload keys, so reads on past the first.
     """
     pending, seen, found = list(values), set[int](), False
     try:
@@ -546,14 +546,16 @@ def holds_payload(*values: Any, marked: dict[int, tuple[Any, Set[str]]] | None =
                 if issubclass(kind, (type, *_UNWALKED)):
                     continue
                 seen.add(id(item))
-                sized = next((base for base in _SIZED if issubclass(kind, base)), None)
+                sized = (
+                    dict if issubclass(kind, dict) else next((b for b in _SIZED if issubclass(kind, b)), None)
+                )
                 if sized is not None and sized.__len__(item) >= MAX_NODES - len(pending):
                     found = True  # unsure, and not read: a copy would be as large
                 elif issubclass(kind, dict):
                     fields = _marker_fields(item)
                     if (gone := _PAYLOAD_KEYS & fields.keys()) and _is_media(fields):
                         found = True
-                        if marked is not None and kind is dict:
+                        if marked is not None:
                             marked[id(item)] = (item, gone)
                     pending.extend(dict.values(item))
                 else:
