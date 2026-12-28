@@ -32,7 +32,7 @@ class _Reservation:
     parent_id: str | None = None
     """The framework parent of the span that took it: reservations outlive finished spans."""
     call_usage: bool = False
-    """A model call below this span reported its own token usage."""
+    """A model call of this span's own run reported its token usage."""
 
 
 class AgentsIntegrationSpans:
@@ -236,14 +236,19 @@ class AgentsIntegrationSpans:
             else None
         )
         usage = get(response, "usage") or get(data, "usage")
-        # Task and turn spans carry totals that include sub-agents. They repeat what the model calls
-        # below them reported, and are kept only when none did.
+        # Task and turn spans carry totals that include sub-agents. They repeat what their run's
+        # model calls reported, and are kept only when none did.
         reserved = self.ids.get((sdk.trace_id, sdk.span_id))
         if get(data, "type") in ("generation", "response"):
             while usage and reserved and reserved.parent_id:
-                reserved = self.ids.get((sdk.trace_id, reserved.parent_id))
-                if reserved:
-                    reserved.call_usage = True
+                above = (sdk.trace_id, reserved.parent_id)
+                # Stop at a tool call: a nested run's usage says nothing about its parent's own calls.
+                if get(get(self.sdk_spans.get(above), "span_data"), "type") == "function":
+                    break
+                reserved = self.ids.get(above)
+                if reserved is None or reserved.call_usage:
+                    break
+                reserved.call_usage = True
         elif reserved and reserved.call_usage:
             usage = None
         from .openai_agents import _usage_fields

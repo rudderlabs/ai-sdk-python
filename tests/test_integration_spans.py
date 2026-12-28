@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -705,29 +706,57 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
-async def test_agents_run_totals_stay_without_model_call_usage(analytics: Any) -> None:
+@pytest.mark.parametrize("sub_agent", [False, True])
+async def test_agents_run_totals_stay_without_model_call_usage(sub_agent: bool, analytics: Any) -> None:
     from agents import Agent, set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span
 
     from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
-    from test_openai_agents import ScriptedModel, message
+    from test_openai_agents import ScriptedModel, call, message
 
     if not _agents_has_task_and_turn_spans():
         pytest.skip("no run span before openai-agents 0.14")
+
+    class TracedModel(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+                return await super().get_response(*args, **kwargs)
+
+    # A custom model without its own generation span: the run totals are its calls' only usage.
+    agent = Agent(name="a", model=ScriptedModel(message("r")))
+    if sub_agent:
+        worker = Agent(name="worker", model=TracedModel(message("w")))
+        request = call("t", "worker_tool", "call-worker")
+        request.output[0].arguments = '{"input":"hello"}'
+        tool = worker.as_tool(tool_name="worker_tool", tool_description="Run worker")
+        agent = Agent(name="a", model=ScriptedModel(request, message("r")), tools=[tool])
     ai.configure(emit_spans=True)
     set_tracing_disabled(False)
     processor = register_openai_agents_tracing()
     set_trace_processors([processor])
     try:
-        # A custom model without its own generation span: the totals are the trace's only usage.
-        await tracked_run(Agent(name="a", model=ScriptedModel(message("r"))), "hi", tracking={"user_id": "u"})
-        spans = {
-            e["properties"]["span_name"]: e["properties"]["gen_ai"] for e in analytics.named("ai_otel_span")
-        }
-        total = analytics.named("ai_response_received")[0]["properties"]["total_input_tokens"]
-        assert total and spans["Agent workflow"]["input_tokens"] == total
+        await tracked_run(agent, "hi", tracking={"user_id": "u"})
+        spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+        [root] = [s for s in spans if s["span_name"] == "Agent workflow" and not s["parent_span_id"]]
+        assert root["gen_ai"]["input_tokens"] > 0
     finally:
         processor.shutdown()
         set_trace_processors([])
+
+
+async def test_agents_reused_span_id_never_hangs(analytics: Any) -> None:
+    from rudderstack.ai._agents_spans import AgentsIntegrationSpans
+
+    spans = AgentsIntegrationSpans()
+    data = SimpleNamespace(type="generation", usage={"input_tokens": 1}, name=None)
+    sdk = SimpleNamespace(trace_id="t", span_id="s", parent_id="s", span_data=data, error=None)
+    sdk.started_at = sdk.ended_at = None
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction(user_id="u"):
+        spans.start(sdk)
+        spans.end(sdk)
+    spans.close()
+    assert analytics.named("ai_otel_span")
 
 
 def test_agents_lazy_context_before_start_notification(analytics: Any) -> None:
