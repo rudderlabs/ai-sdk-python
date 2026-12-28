@@ -242,14 +242,17 @@ class AgentsIntegrationSpans:
         if get(data, "type") in ("generation", "response"):
             while usage and reserved and reserved.parent_id:
                 above = (sdk.trace_id, reserved.parent_id)
-                # Stop at a tool call or guardrail: a nested run's usage says nothing about its
-                # parent's own calls.
-                if get(get(self.sdk_spans.get(above), "span_data"), "type") in ("function", "guardrail"):
+                kind = get(get(self.sdk_spans.get(above), "span_data"), "type")
+                # Stop at a tool call or guardrail, or once the run's own task span is marked: a
+                # nested run's usage says nothing about its parent's own calls.
+                if kind in ("function", "guardrail"):
                     break
                 reserved = self.ids.get(above)
                 if reserved is None or reserved.call_usage:
                     break
                 reserved.call_usage = True
+                if kind == "task":
+                    break
         elif reserved and reserved.call_usage:
             usage = None
         from .openai_agents import _usage_fields

@@ -706,7 +706,7 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
-@pytest.mark.parametrize("nested", [None, "tool", "guardrail"])
+@pytest.mark.parametrize("nested", [None, "tool", "guardrail", "instructions"])
 async def test_agents_run_totals_stay_without_model_call_usage(nested: str | None, analytics: Any) -> None:
     from agents import (
         Agent,
@@ -739,6 +739,12 @@ async def test_agents_run_totals_stay_without_model_call_usage(nested: str | Non
             return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
 
         agent.input_guardrails = [InputGuardrail(guardrail_function=check)]
+    if nested == "instructions":
+
+        async def instructions(_context: Any, _agent: Any) -> str:
+            return str((await Runner.run(worker, "hi")).final_output)
+
+        agent.instructions = instructions
     if nested == "tool":
         request = call("t", "worker_tool", "call-worker")
         request.output[0].arguments = '{"input":"hello"}'
