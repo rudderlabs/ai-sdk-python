@@ -33,6 +33,8 @@ class _Reservation:
     """The framework parent of the span that took it: reservations outlive finished spans."""
     call_usage: bool = False
     """A model call of this span's own run reported its token usage."""
+    in_hook: bool = False
+    """Started inside a lifecycle hook."""
 
 
 class AgentsIntegrationSpans:
@@ -180,6 +182,7 @@ class AgentsIntegrationSpans:
             handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
         self.ids[key].parent_id = parent_id
+        self.ids[key].in_hook = _hook_execution.get()
         # A model span that took an OTel span's IDs keeps that span's parent too.
         if handle.otel_replaced:
             pass
@@ -247,8 +250,9 @@ class AgentsIntegrationSpans:
                 # nested run's usage says nothing about its parent's own calls.
                 if kind in ("function", "guardrail"):
                     break
-                reserved = self.ids.get(above)
-                if reserved is None or reserved.call_usage:
+                in_hook, reserved = reserved.in_hook, self.ids.get(above)
+                # Nor does a call made by one of the run's hooks.
+                if reserved is None or reserved.call_usage or (in_hook and not reserved.in_hook):
                     break
                 reserved.call_usage = True
                 if kind == "task":

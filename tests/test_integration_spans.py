@@ -706,12 +706,13 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
-@pytest.mark.parametrize("nested", [None, "tool", "guardrail", "instructions"])
+@pytest.mark.parametrize("nested", [None, "tool", "guardrail", "instructions", "hook run", "hook call"])
 async def test_agents_run_totals_stay_without_model_call_usage(nested: str | None, analytics: Any) -> None:
     from agents import (
         Agent,
         GuardrailFunctionOutput,
         InputGuardrail,
+        RunHooks,
         Runner,
         set_trace_processors,
         set_tracing_disabled,
@@ -745,6 +746,15 @@ async def test_agents_run_totals_stay_without_model_call_usage(nested: str | Non
             return str((await Runner.run(worker, "hi")).final_output)
 
         agent.instructions = instructions
+
+    class Hooks(RunHooks[Any]):
+        async def on_llm_start(self, *_: Any) -> None:
+            if nested == "hook run":
+                await Runner.run(worker, "hi")
+            elif nested == "hook call":
+                with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+                    pass
+
     if nested == "tool":
         request = call("t", "worker_tool", "call-worker")
         request.output[0].arguments = '{"input":"hello"}'
@@ -755,7 +765,7 @@ async def test_agents_run_totals_stay_without_model_call_usage(nested: str | Non
     processor = register_openai_agents_tracing()
     set_trace_processors([processor])
     try:
-        await tracked_run(agent, "hi", tracking={"user_id": "u"})
+        await tracked_run(agent, "hi", hooks=Hooks(), tracking={"user_id": "u"})
         spans = [e["properties"] for e in analytics.named("ai_otel_span")]
         [root] = [s for s in spans if s["span_name"] == "Agent workflow" and not s["parent_span_id"]]
         assert root["gen_ai"]["input_tokens"] > 0
