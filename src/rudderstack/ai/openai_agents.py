@@ -707,13 +707,7 @@ class _ObservedModel(Model):
     def _get_request_settings(self, *args: Any, **kwargs: Any) -> Any:
         return self.delegate._get_request_settings(*args, **kwargs)
 
-    def _note_called(self) -> None:
-        state = _run_state(running_interaction())
-        if state is not None and state.hooks is not None and not self.from_hook:
-            state.hooks._note_called()
-
     async def get_response(self, *args: Any, **kwargs: Any) -> Any:
-        self._note_called()
         token = _legacy_model_owner.set(_run_state(running_interaction()))
         hook_token = _hook_execution.set(False)
         model_token = _model_from_hook.set(self.from_hook)
@@ -727,7 +721,6 @@ class _ObservedModel(Model):
             _legacy_model_owner.reset(token)
 
     async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        self._note_called()
         iterator = self.delegate.stream_response(*args, **kwargs)
         try:
             while True:
@@ -820,8 +813,6 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.provider = provider
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
-        # The call in flight, once its model was asked: a run can be steered before that.
-        self._called: tuple[int, int] | None = None
         self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
         self._llm_inputs: BoundedDict[tuple[int, int], _Sent] = BoundedDict("openai-agents.llmInputs")
         # A model call made under an interaction the app activated inside the run (in a custom model)
@@ -846,10 +837,6 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
-            if self._called is not None and self._called == self._in_flight_key() == (id(context), id(agent)):
-                # Live input (openai-agents 0.30) replaced a request that was still open: it never ends.
-                self.fail_in_flight(asyncio.CancelledError())
-            self._called = None
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
@@ -884,9 +871,6 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 self._models.pop(key, None),
             )
         await self._forward("on_llm_end", context, agent, response)
-
-    def _note_called(self) -> None:
-        self._called = self._in_flight_key()
 
     def _in_flight_key(self) -> tuple[int, int] | None:
         """The run's own model call in flight: its calls never overlap, so otherwise it is unknown which."""
