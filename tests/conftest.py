@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -9,7 +10,7 @@ import pathlib
 import sys
 import uuid
 import zlib
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from typing import Any
 
 import pytest
@@ -170,6 +171,28 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         (keep if zlib.crc32(item.nodeid.encode()) % total == index - 1 else drop).append(item)
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
+
+
+@pytest.fixture(autouse=True)
+def litellm_logs_within_the_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiteLLM queues its success logging for a worker shared by all event loops. Work still queued when a
+    test's loop closes is dropped, and the next async test fails with "never awaited". Run it in tasks,
+    which end with their own loop."""
+    worker = sys.modules.get("litellm.litellm_core_utils.logging_worker")
+    if worker is None:
+        return
+    tasks: set[asyncio.Task[Any]] = set()
+
+    def run(async_coroutine: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.create_task(async_coroutine)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    monkeypatch.setattr(
+        worker.GLOBAL_LOGGING_WORKER,
+        "ensure_initialized_and_enqueue",
+        run,
+    )
 
 
 @pytest.fixture(scope="session")
