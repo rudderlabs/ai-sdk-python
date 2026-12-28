@@ -705,6 +705,31 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
+async def test_agents_run_totals_stay_without_model_call_usage(analytics: Any) -> None:
+    from agents import Agent, set_trace_processors, set_tracing_disabled
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_openai_agents import ScriptedModel, message
+
+    if not _agents_has_task_and_turn_spans():
+        pytest.skip("no run span before openai-agents 0.14")
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        # A custom model without its own generation span: the totals are the trace's only usage.
+        await tracked_run(Agent(name="a", model=ScriptedModel(message("r"))), "hi", tracking={"user_id": "u"})
+        spans = {
+            e["properties"]["span_name"]: e["properties"]["gen_ai"] for e in analytics.named("ai_otel_span")
+        }
+        total = analytics.named("ai_response_received")[0]["properties"]["total_input_tokens"]
+        assert total and spans["Agent workflow"]["input_tokens"] == total
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
 def test_agents_lazy_context_before_start_notification(analytics: Any) -> None:
     from agents import set_trace_processors, set_tracing_disabled
     from agents.tracing import generation_span, trace
