@@ -799,10 +799,13 @@ check the snapshot omissions and invoke no serializer while restoring.
 Shared byte for byte by Node, Python and Go. A tool-rule property is the value
 the rule returned, as it is after the rule ran, captured under the normal
 capture rules (stripping, masking, serializer calls and limits), so the rule's
-deletions and changes apply, in objects and lists alike. A payload the SDK
-stripped from a reported object, such as a media object's data, stays stripped
-when the rule removes its marker, unless a capture limit cut that object at
-report time. On an observed MCP write, a handler value the
+deletions and changes apply, in objects and lists alike. A direct report that
+held a payload the SDK strips, such as a media object's data, is the exception:
+it sends the copies captured when the values were reported, without the rule's
+changes. Node and Go do this for every reported object. Python does it for the
+arguments object as a whole; it reads nested objects and lists as the rule left
+them, and leaves out a dictionary's payload when the rule removed its marker.
+On an observed MCP write, a handler value the
 rule left unchanged sends what the client received: an object key by key (a key
 the rule changed or added is sent only when it matches what the client
 received, one it deleted is left out, one middleware added is sent), a list
