@@ -183,7 +183,7 @@ def litellm_logs_within_the_test(monkeypatch: pytest.MonkeyPatch) -> None:
         return
     tasks: set[asyncio.Task[Any]] = set()
 
-    def run(async_coroutine: Coroutine[Any, Any, Any]) -> None:
+    def run(async_coroutine: Coroutine[Any, Any, Any], *_: Any, **__: Any) -> None:
         task = asyncio.create_task(async_coroutine)
         tasks.add(task)
         task.add_done_callback(tasks.discard)
