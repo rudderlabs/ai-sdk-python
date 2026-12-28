@@ -1817,7 +1817,6 @@ class _ToolCall:
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
     argument_ruled: bool = False  # a properties rule named the call at call start
-    argument_stripped: Any = None  # see _Pass.stripped
     opaque_args: _ArgumentSeeds | None = None
     projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
@@ -4523,7 +4522,6 @@ class Interaction:
             capture.track_argument_outputs = _capture_args is None or not any(
                 type(arg) is Projection for arg in capture_args
             )
-            capture.stripped = {}
             for index, arg in enumerate(capture_args):
                 name = names[index] if index < len(names) else None
                 rule = rules.get(str.__str__(name)) if name is not None else None
@@ -4604,7 +4602,6 @@ class Interaction:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
                         seen.argument_ruled = i in ruled_args
-                        seen.argument_stripped = capture.stripped
                         seen.opaque_args = opaque_args.get(i)
                         seen.projected_args = i < len(capture_args) and capture_args[i] is not arg
                     seen.agent_name = seen.agent_name or agent_name or None
@@ -4628,7 +4625,6 @@ class Interaction:
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
                     argument_ruled=i in ruled_args,
-                    argument_stripped=capture.stripped,
                     opaque_args=opaque_args.get(i),
                     projected_args=i < len(capture_args) and capture_args[i] is not arg,
                     agent_name=agent_name or None,
@@ -4718,7 +4714,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
-            group.argument_stripped = group.opaque_args = None
+            group.opaque_args = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4866,7 +4862,6 @@ class Interaction:
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
-        stripped, call.argument_stripped = call.argument_stripped, None
         opaque, call.opaque_args = call.opaque_args, None
         captured_args, call.captured_args = call.captured_args, None
         captured_result, call.captured_result = call.captured_result, _UNSET
@@ -4884,7 +4879,10 @@ class Interaction:
         if suppressed:
             return {"suppressed": True, "properties": {}}
         saved = captured_args is None or self._held_payload
+        marked: dict[int, tuple[Any, Any]] = {}  # noted after when(), so nothing is held through it
         if rule.properties is not None:
+            if saved:
+                holds_payload(call.args, call.result, marked=marked)
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):
@@ -4911,9 +4909,9 @@ class Interaction:
             arguments=call.args,
             captured_arguments=captured_args,
             saved=saved,
-            stripped=stripped,
+            stripped=marked,
             opaque_arguments=opaque,
-            # An unnamed report had no rule with which to track stripped identities.
+            # An unnamed report had no rule, so its arguments were captured without seeds.
             keep_argument_seed=call.projected_args or (not call.argument_ruled and captured_args is not None),
             **capture_options,
         )

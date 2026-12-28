@@ -87,6 +87,7 @@ class _ArgumentOutput:
 _ArgumentSeeds = dict[int, _ArgumentOutput]
 _ATOMS = frozenset((str, int, float, bool, type(None), bytes, bytearray))
 _ATOM_IDS = frozenset(map(id, _ATOMS))  # asked by identity: hashing a type runs its metaclass
+_SIZED = (dict, list, tuple, set, frozenset, deque)
 
 
 def _argument_value(value: Any) -> Any:
@@ -217,8 +218,6 @@ class _Pass:
         self.live: dict[int, tuple[Any, Any]] | None = None
         self.recorded: Set[int] | None = None
         self.mapping_visits: dict[int, tuple[int, dict[str, Any]]] | None = None
-        # App dicts capture strips a payload from (a serializer's are not kept alive) and the keys it takes.
-        self.stripped: dict[int, tuple[Any, Set[str]]] | None = None
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
         self.track_argument_outputs = False
@@ -286,11 +285,7 @@ class _Pass:
                     return _DROP
                 model_seed = seed
         if key in memo:
-            held, done = memo[key]
-            # A dict first seen under a serializer and now reached directly is the app's: note its keys.
-            if self.stripped is not None and not _running.get() and type(done) is dict and _is_media(done):
-                self.stripped[key] = (held, _PAYLOAD_KEYS & done.keys())
-            return done
+            return memo[key][1]
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
             alias, self.alias = self.alias, None
             try:
@@ -314,11 +309,7 @@ class _Pass:
                 if value.fallback is not _DROP and id(value.value) not in self.serialized
                 else value.project(resolved)
             )
-            recorded = len(self.stripped or ())
-            resolved = self.resolve(projected, depth)
-            while self.stripped and len(self.stripped) > recorded:  # built here: not the app's to keep alive
-                self.stripped.popitem()
-            return resolved
+            return self.resolve(projected, depth)
         if value is None or isinstance(value, str | bool | int | float | bytes | bytearray | memoryview):
             return value
         if isinstance(value, datetime | date | time | Decimal):
@@ -421,10 +412,6 @@ class _Pass:
                 if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
                     self.mapping_visits[key] = (visited, resolved)
                 cut_media = key in self.cut and _is_media(value)
-                if self.stripped is not None and not _running.get() and (cut_media or _is_media(resolved)):
-                    gone = _PAYLOAD_KEYS if cut_media else _PAYLOAD_KEYS & resolved.keys()
-                    if gone:
-                        self.stripped[key] = (value, gone)
                 if cut_media:
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
@@ -453,7 +440,6 @@ class _Pass:
                 )
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
                 mapping = type(resolved) is dict
-                (self.stripped or {}).pop(id(state), None)  # our copy of the fields, not the app's dict
             if self.origins is not None and (
                 mapping
                 or (self.alias is not None and type(value) is list)
@@ -543,34 +529,55 @@ def capture_value(
     return byte_free(resolved, budget)
 
 
-def holds_payload(*values: Any) -> bool:
-    """Whether capture would strip a payload from ``values``, or it is unclear; runs no app code."""
-    pending, seen = list(values), set[int]()
+def holds_payload(*values: Any, marked: dict[int, tuple[Any, Set[str]]] | None = None) -> bool:
+    """Whether capture would strip a payload from ``values``, or it is unclear; runs no app code.
+
+    ``marked`` collects each media-marked plain dict and its payload keys, so reads on past the first.
+    """
+    pending, seen, found = list(values), set[int](), False
     try:
         for item in pending:  # grows while it is walked
             kind = type(item)
             if issubclass(kind, str):
-                if _DATA_URI.match(item):
-                    return True
+                found = found or _DATA_URI.match(item) is not None
             elif issubclass(kind, _BYTES):
-                return True
+                found = True
             elif id(kind) not in _ATOM_IDS and id(item) not in seen:  # by identity: hashing runs a metaclass
                 if issubclass(kind, (type, *_UNWALKED)):
                     continue
                 seen.add(id(item))
-                if issubclass(kind, dict):
-                    keys = [k for k in _PAYLOAD_KEYS if dict.__contains__(item, k)]
-                    if keys and _is_media(dict(dict.items(item))):
-                        return True
-                    children: Any = dict.values(item)
+                sized = next((base for base in _SIZED if issubclass(kind, base)), None)
+                if sized is not None and sized.__len__(item) >= MAX_NODES - len(pending):
+                    found = True  # unsure, and not read: a copy would be as large
+                elif issubclass(kind, dict):
+                    fields = _marker_fields(item)
+                    if (gone := _PAYLOAD_KEYS & fields.keys()) and _is_media(fields):
+                        found = True
+                        if marked is not None and kind is dict:
+                            marked[id(item)] = (item, gone)
+                    pending.extend(dict.values(item))
                 else:
                     children = item if kind is list or kind is tuple else gc.get_referents(item)
-                pending.extend(islice(children, MAX_NODES - len(pending)))
-                if len(pending) >= MAX_NODES:  # the rest is unread: unsure
-                    return True
+                    pending.extend(islice(children, MAX_NODES - len(pending)))
+                    found = found or len(pending) >= MAX_NODES  # the rest is unread: unsure
+            if found and marked is None:
+                return True
     except Exception:  # unsure is a payload
         return True
-    return False
+    return found
+
+
+def _marker_fields(item: dict[Any, Any]) -> dict[str, Any]:
+    """A dict's marker and payload fields under plain names, without hashing or comparing its own keys."""
+    fields = {}
+    for key, value in dict.items(item):
+        if issubclass(type(key), str):
+            name = str.__str__(key)
+            if name == "type" and issubclass(type(kind := _argument_value(value)), str):
+                fields[name] = str.__str__(kind)
+            elif name in _PAYLOAD_KEYS or name in _MEDIA_KEYS:
+                fields[name] = value
+    return fields
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:

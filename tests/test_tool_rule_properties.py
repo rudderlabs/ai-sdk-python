@@ -4004,7 +4004,8 @@ def test_a_payload_keeps_later_calls_of_its_interaction_on_saved_copies(
 
 @pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
 @pytest.mark.parametrize("kind", ["image", "Buffer"])
-def test_a_dict_a_serializer_made_is_released_before_when(analytics, kind, capture, emit_spans):
+@pytest.mark.parametrize("ruled", [True, False])
+def test_a_dict_a_serializer_made_is_released_before_when(analytics, ruled, kind, capture, emit_spans):
     class Buffer(bytearray):
         pass
 
@@ -4021,27 +4022,24 @@ def test_a_dict_a_serializer_made_is_released_before_when(analytics, kind, captu
         alive.extend(ref() is not None for ref in made)
         return False
 
-    report(None, {"photo": Wrapper()}, "ok", when=when, capture=capture, emit_spans=emit_spans)
+    properties = (lambda args, result: {}) if ruled else None
+    report(properties, {"photo": Wrapper()}, "ok", when=when, capture=capture, emit_spans=emit_spans)
 
     assert alive and not any(alive)
 
 
 _SERIALIZED = {
-    "serializer-first": (lambda d, model: {"model": model(d), "direct": d}, True),
-    "direct-first": (lambda d, model: {"direct": d, "model": model(d)}, True),
-    "after-a-wide-mapping": (lambda d, model: {"wide": {str(i): i for i in range(5_000)}, "direct": d}, True),
-    # Main sends these too: the dict is never reached except through what a serializer returned.
-    "serializer-only": (lambda d, model: {"model": model(d)}, False),
-    "serializer-first-parent": (
-        lambda d, model: (lambda w: {"model": model(w), "direct": w})({"in": d}),
-        False,
-    ),
+    "serializer-first": lambda d, model: {"model": model(d), "direct": d},
+    "direct-first": lambda d, model: {"direct": d, "model": model(d)},
+    "after-a-wide-mapping": lambda d, model: {"wide": {str(i): i for i in range(5_000)}, "direct": d},
+    "serializer-only": lambda d, model: {"model": model(d)},
+    "serializer-first-parent": lambda d, model: (lambda w: {"model": model(w), "direct": w})({"in": d}),
 }
 
 
 @pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
 @pytest.mark.parametrize("shape", _SERIALIZED)
-def test_the_guard_covers_a_dict_capture_reaches_outside_a_serializer(analytics, shape, capture, emit_spans):
+def test_the_guard_covers_a_dict_the_arguments_hold(analytics, shape, capture, emit_spans):
     class Model:
         def __init__(self, held):
             self.held = held
@@ -4049,17 +4047,16 @@ def test_the_guard_covers_a_dict_capture_reaches_outside_a_serializer(analytics,
         def model_dump(self, **_):
             return self.held
 
-    build, guarded = _SERIALIZED[shape]
     held = {"type": "image", "data": CANARY, "label": "public"}
 
     def properties(args, result):
         del held["type"]
         return {"dict": held}
 
-    report(properties, build(held, Model), "ok", capture=capture, emit_spans=emit_spans)
+    report(properties, _SERIALIZED[shape](held, Model), "ok", capture=capture, emit_spans=emit_spans)
 
     sent = next(e["properties"] for e in analytics.events if "dict" in e.get("properties", {}))
-    assert sent["dict"] == ({"label": "public"} if guarded else {"label": "public", "data": CANARY})
+    assert sent["dict"] == {"label": "public"}
 
 
 @pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
@@ -4069,8 +4066,8 @@ def test_a_report_without_a_payload_leaves_another_reports_flag_set(
     core = importlib.import_module("rudderstack.ai._core")
     walk, reports = core.holds_payload, []
 
-    def interleaved(value):
-        found = walk(value)
+    def interleaved(*values, **options):
+        found = walk(*values, **options)
         if not reports:
             reports.append(True)  # a second report lands while the first is still being read
             image = {"type": "image", "data": CANARY}
@@ -4121,3 +4118,114 @@ def test_a_marker_when_deletes_from_an_image_added_after_recording_is_still_seen
     interaction.end()
 
     assert analytics.one("looked_up")["properties"]["whole"] == {"label": "PUBLIC"}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("remover", ["app", "when"])
+def test_a_marker_removed_before_properties_sends_the_data_as_main_does(
+    analytics, remover, capture, emit_spans
+):
+    image = {"type": "image", "data": CANARY}
+
+    def when(args, result):
+        image.pop("type", None)
+        return True
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={
+            "tools": {
+                "lookup": ToolRule(
+                    "looked_up", lambda a, r: {"picked": a["image"]}, when=when if remover == "when" else None
+                )
+            }
+        },
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["a"], tool_names=["lookup"], tool_args=[{"image": image}])
+    if remover == "app":
+        del image["type"]
+    interaction.record_tool_result("a", result="ok")
+    interaction.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"data": CANARY}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("ruled", [True, False])
+def test_an_image_the_app_drops_after_recording_is_released_before_when(
+    analytics, ruled, capture, emit_spans
+):
+    class Buffer(bytearray):
+        pass
+
+    held, alive = Buffer(1 << 20), []
+    reference = weakref.ref(held)
+    args = {"child": {"type": "image", "data": held}}
+    del held
+
+    def when(args, result):
+        gc.collect()
+        alive.append(reference() is not None)
+        return False
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={
+            "tools": {
+                "lookup": ToolRule("looked_up", (lambda a, r: {"whole": a}) if ruled else None, when=when)
+            }
+        },
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["a"], tool_names=["lookup"], tool_args=[args])
+    del args["child"]
+    interaction.record_tool_result("a", result="ok")
+    interaction.end()
+
+    assert alive == [False]
+
+
+def test_the_payload_walk_reads_a_large_dict_without_copying_it_or_hashing_its_keys():
+    ran = []
+
+    class Key:
+        def __hash__(self):
+            ran.append("hash")
+            return hash("data")
+
+        def __eq__(self, other):
+            ran.append("eq")
+            return False
+
+    keyed = {Key(): 1, "type": "image"}
+    large = {"data": "ok", **{str(i): i for i in range(250_000)}}
+    others = [[0] * 250_000, set(range(250_000)), collections.deque(range(250_000))]
+    ran.clear()
+    assert _call_content.holds_payload(keyed) is False
+    tracemalloc.start()
+    try:
+        assert all(_call_content.holds_payload(value) for value in [large, *others])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 64 * 1024
+    assert ran == []
+
+
+@pytest.mark.parametrize("marker", ["type", "mime_type"])
+def test_the_payload_walk_reads_marker_fields_under_their_text(marker):
+
+    class Text(str):
+        def __hash__(self):
+            raise AssertionError("ran")
+
+        __eq__ = __hash__
+
+    item = dict.fromkeys(())
+    dict.update(item, {marker: "image", "data": "x"})
+    assert _call_content.holds_payload(item)
+    assert _call_content.holds_payload({marker: Text("image"), "data": "x"})
