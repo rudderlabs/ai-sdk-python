@@ -337,6 +337,11 @@ trace and parent. OpenAI Agents follows SDK `parent_id`, including late parents,
 handoffs, agents used as tools, function tools, generation/response spans, and
 structural/custom nodes. Agents SDK tracing must be enabled.
 
+In OpenAI Agents traces, run and turn spans carry token totals only when none of
+that run's own model calls reported usage, so sum the `chat` spans. A trace can miss
+tokens when calls report unevenly, for example a sub-agent with tracing off or a
+model span that records only input tokens; `ai_response_received` totals are not affected.
+
 Integration model spans own their calls. Wrapped provider clients executing in
 these model contexts enrich the same span ID instead of emitting another model
 span. Wrappers inside a chain, tool or agent emit children. This deduplication

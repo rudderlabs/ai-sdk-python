@@ -39,7 +39,7 @@ claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
 # 1.51.0: the first release whose FunctionCall carries partial_args (streamed tool arguments).
 google-genai = ["google-genai>=1.51.0,<4"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
-openai-agents = ["openai-agents>=0.8.4,<0.27"]
+openai-agents = ["openai-agents>=0.8.4,<0.30"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
 # Native-provider event bus fields verified on 1.15.39.

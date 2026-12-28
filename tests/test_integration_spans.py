@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -696,9 +697,145 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
             assert not any(e["properties"]["span_name"] in ("Agent workflow", "turn") for e in spans)
         assert any(e["properties"]["span_name"] == "handoff" for e in spans)
         assert all(attrs(e)["rudderstack.span_source"] == "integration" for e in spans)
+        # Run and turn totals include sub-agents: on those spans they would repeat the calls' tokens.
+        with_usage = [e for e in spans if "input_tokens" in e["properties"]["gen_ai"]]
+        assert len(with_usage) == len(models)
+        assert all(e["properties"]["gen_ai"]["operation_name"] == "chat" for e in with_usage)
     finally:
         processor.shutdown()
         set_trace_processors([])
+
+
+@pytest.mark.parametrize(
+    "nested", [None, "tool", "guardrail", "instructions", "hook run", "hook call", "direct call"]
+)
+async def test_agents_run_totals_stay_without_model_call_usage(nested: str | None, analytics: Any) -> None:
+    from agents import (
+        Agent,
+        GuardrailFunctionOutput,
+        InputGuardrail,
+        RunHooks,
+        Runner,
+        set_trace_processors,
+        set_tracing_disabled,
+    )
+    from agents.tracing import generation_span
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_openai_agents import ScriptedModel, call, message
+
+    if not _agents_has_task_and_turn_spans():
+        pytest.skip("no run span before openai-agents 0.14")
+
+    class TracedModel(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+                return await super().get_response(*args, **kwargs)
+
+    # A custom model without its own generation span: the run totals are its calls' only usage.
+    agent = Agent(name="a", model=ScriptedModel(message("r")))
+    worker = Agent(name="worker", model=TracedModel(message("w")))
+    if nested == "guardrail":
+
+        async def check(*_: Any) -> Any:
+            await Runner.run(worker, "hi")
+            return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+        agent.input_guardrails = [InputGuardrail(guardrail_function=check)]
+    if nested == "instructions":
+
+        async def instructions(_context: Any, _agent: Any) -> str:
+            return str((await Runner.run(worker, "hi")).final_output)
+
+        agent.instructions = instructions
+    if nested == "direct call":
+
+        async def direct(_context: Any, _agent: Any) -> str:
+            await TracedModel(message("d")).get_response()
+            return "Help"
+
+        agent.instructions = direct
+
+    class Hooks(RunHooks[Any]):
+        async def on_llm_start(self, *_: Any) -> None:
+            if nested == "hook run":
+                await Runner.run(worker, "hi")
+            elif nested == "hook call":
+                with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+                    pass
+
+    if nested == "tool":
+        request = call("t", "worker_tool", "call-worker")
+        request.output[0].arguments = '{"input":"hello"}'
+        tool = worker.as_tool(tool_name="worker_tool", tool_description="Run worker")
+        agent = Agent(name="a", model=ScriptedModel(request, message("r")), tools=[tool])
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        await tracked_run(agent, "hi", hooks=Hooks(), tracking={"user_id": "u"})
+        spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+        [root] = [s for s in spans if s["span_name"] == "Agent workflow" and not s["parent_span_id"]]
+        assert root["gen_ai"]["input_tokens"] > 0
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+async def test_a_tracked_run_inside_a_model_keeps_its_totals(analytics: Any) -> None:
+    from agents import Agent, set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_openai_agents import ScriptedModel, message
+
+    if not _agents_has_task_and_turn_spans():
+        pytest.skip("no run span before openai-agents 0.14")
+
+    async def direct(_context: Any, _agent: Any) -> str:
+        with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+            return "Help"
+
+    inner = Agent(name="inner", instructions=direct, model=ScriptedModel(message("i")))
+
+    class Delegating(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            await tracked_run(inner, "hi", tracking={"user_id": "inner"})
+            return await super().get_response(*args, **kwargs)
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        await tracked_run(
+            Agent(name="outer", model=Delegating(message("o"))), "hi", tracking={"user_id": "u"}
+        )
+        runs = [
+            s
+            for e in analytics.named("ai_otel_span")
+            if (s := e["properties"])["span_name"] == "Agent workflow"
+        ]
+        assert [bool(s["gen_ai"].get("input_tokens")) for s in runs] == [True, True]
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+async def test_agents_reused_span_id_never_hangs(analytics: Any) -> None:
+    from rudderstack.ai._agents_spans import AgentsIntegrationSpans
+
+    spans = AgentsIntegrationSpans()
+    data = SimpleNamespace(type="generation", usage={"input_tokens": 1}, name=None)
+    sdk = SimpleNamespace(trace_id="t", span_id="s", parent_id="s", span_data=data, error=None)
+    sdk.started_at = sdk.ended_at = None
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction(user_id="u"):
+        spans.start(sdk)
+        spans.end(sdk)
+    spans.close()
+    assert analytics.named("ai_otel_span")
 
 
 def test_agents_lazy_context_before_start_notification(analytics: Any) -> None:
