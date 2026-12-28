@@ -934,7 +934,8 @@ def _wrap[ClientT](
 
     from ._intercept import scoped_interceptor
 
-    interceptors = {
-        path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
-    }
+    if any(value is not None for value in details.values()):
+        interceptors = {
+            path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
+        }
     return cast(ClientT, ClientProxy(client, interceptors, rewrap=rewrap))

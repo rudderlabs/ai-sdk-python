@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._errors import report
+from ._tool_rule_capture import HandlerRecord
 from .mcp import (
+    _WANTED,
     _cap,
     _header,
     _InitializeReceipt,
@@ -284,7 +286,11 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
         except BaseException as exc:
             failure = exc
             raise
-        wired = _wire(getattr(served, "root", served))
+        root = getattr(served, "root", served)
+        capture = _response.get()
+        if capture is not None and capture.handler is _WANTED:
+            capture.handler = HandlerRecord.from_envelope(root)
+        wired = _wire(root)
         return wired
 
     try:

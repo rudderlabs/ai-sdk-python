@@ -34,7 +34,13 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
-from ._call_content import CallContent, capture_call_content, trim_input_messages
+from ._call_content import (
+    CallContent,
+    _ArgumentSeeds,
+    capture_call_content,
+    holds_payload,
+    trim_input_messages,
+)
 from ._callbacks import callback_sequence, caller, in_error_handler, sdk_callback, sdk_pricing
 from ._capture import (
     NO_CAPTURE,
@@ -1810,6 +1816,9 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
+    argument_ruled: bool = False  # a properties rule named the call at call start
+    opaque_args: _ArgumentSeeds | None = None
+    projected_args: bool = False
     captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
@@ -2939,6 +2948,8 @@ class Interaction:
     # IDs of this segment's tool calls folded past the cap, oldest first (at most
     # max_calls_per_interaction), so a later outcome reaches its group. Set on the instance at the first.
     _folded_by_id: OrderedDict[str, _FoldedCall] | None = None
+    # A tool call held a payload: every rule run from now on sends the copies taken at report time.
+    _held_payload = False
 
     def __init__(
         self,
@@ -4573,20 +4584,34 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import _Pass, capture_value
+        from ._call_content import Projection, _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
+        names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
         capture = _Pass()  # one report: each call's arguments are their own captured value
-        captured_args = (
-            [capture_value({"value": arg}, capture=capture) for arg in capture_args]
-            if _config.tool_rules
-            else []
-        )
+        captured_args = []
+        ruled_args: set[int] = set()
+        opaque_args: dict[int, _ArgumentSeeds] = {}
+        if rules := _config.tool_rules:
+            capture.track_argument_outputs = _capture_args is None or not any(
+                type(arg) is Projection for arg in capture_args
+            )
+            for index, arg in enumerate(capture_args):
+                name = names[index] if index < len(names) else None
+                rule = rules.get(str.__str__(name)) if name is not None else None
+                ruled = rule is not None and rule.properties is not None
+                opaque = None
+                if ruled and capture.track_argument_outputs:
+                    opaque = opaque_args[index] = {}
+                if ruled:
+                    ruled_args.add(index)
+                captured_args.append(
+                    capture_value({"value": arg}, self._note_payload, capture=capture, opaque_seeds=opaque)
+                )
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
-            names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             servers = [_text_or_none(s) for s in mcp_servers] if mcp_servers is not None else []
             parents = [_text_or_none(p) for p in parent_tools] if parent_tools is not None else []
             parent_tool = _text_or_none(parent_tool)
@@ -4651,6 +4676,9 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
+                        seen.argument_ruled = i in ruled_args
+                        seen.opaque_args = opaque_args.get(i)
+                        seen.projected_args = i < len(capture_args) and capture_args[i] is not arg
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent
@@ -4671,6 +4699,9 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
+                    argument_ruled=i in ruled_args,
+                    opaque_args=opaque_args.get(i),
+                    projected_args=i < len(capture_args) and capture_args[i] is not arg,
                     agent_name=agent_name or None,
                     mcp_server=server,
                     parent_tool=parent,
@@ -4704,6 +4735,12 @@ class Interaction:
         for call in resolved:
             self._fire_tool_event(call)
         self._report_cap()
+
+    def _note_payload(self, value: Any) -> Any:
+        """Pass ``value`` on, noting a payload in it before capture strips it."""
+        if not self._held_payload and holds_payload(value):  # never writes False over another report's True
+            self._held_payload = True
+        return value
 
     def _remember_tool_id(self, tool_call_id: str) -> None:
         """Add to the counted IDs, dropping the oldest past ``max_calls_per_interaction`` (lock held)."""
@@ -4752,6 +4789,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
+            group.opaque_args = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4884,7 +4922,7 @@ class Interaction:
 
         with self._sdk_scope():
             capture, copied = _Pass(), _Budget()
-            detached = capture_value(projection, capture=capture, budget=copied)
+            detached = capture_value(projection, self._note_payload, capture=capture, budget=copied)
             # The size isn't captured content, so it is main's copy's, made without the budget once cut.
             whole = (
                 byte_free(_uncut(capture, projection), whole_budget())
@@ -4899,15 +4937,27 @@ class Interaction:
         self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
     ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
+        opaque, call.opaque_args = call.opaque_args, None
+        captured_args, call.captured_args = call.captured_args, None
+        captured_result, call.captured_result = call.captured_result, _UNSET
         custom: Mapping[str, Any] = {}
+        suppressed = False
         if rule.when is not None:
+            self._note_payload((call.args, call.result))  # when() may delete a marker
             try:
-                if not rule.when(call.args, call.result):
-                    return {"suppressed": True, "properties": {}}
+                suppressed = not rule.when(call.args, call.result)
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
-                return {"suppressed": True, "properties": {}}
+                suppressed = True
+        # Even when suppressed: its when() may have copied a payload into what a later call holds.
+        self._note_payload((call.args, call.result))
+        if suppressed:
+            return {"suppressed": True, "properties": {}}
+        saved = captured_args is None or self._held_payload
+        marked: dict[int, tuple[Any, Any]] = {}  # noted after when(), so nothing is held through it
         if rule.properties is not None:
+            for value in (call.args, call.result) if saved else ():  # each with its own budget
+                holds_payload(value, marked=marked)
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):
@@ -4925,14 +4975,19 @@ class Interaction:
         capture_options: dict[str, Any] = {}
         if projection is not _UNSET:
             capture_options["projected_result"] = projection
-        if call.captured_result is not _UNSET:
-            capture_options["stored_result"] = call.captured_result
+        if captured_result is not _UNSET:
+            capture_options["stored_result"] = captured_result
         custom, result_size = capture_properties(
             custom,
             call.result,
             call.has_result,
             arguments=call.args,
-            captured_arguments=call.captured_args,
+            captured_arguments=captured_args,
+            saved=saved,
+            stripped=marked,
+            opaque_arguments=opaque,
+            # An unnamed report had no rule, so its arguments were captured without seeds.
+            keep_argument_seed=call.projected_args or (not call.argument_ruled and captured_args is not None),
             **capture_options,
         )
         outcome: dict[str, Any] = {

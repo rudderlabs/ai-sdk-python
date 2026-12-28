@@ -244,6 +244,7 @@ async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success, clos
     monkeypatch.setattr(mw, "_send", lambda event, req, props, **kw: events.append(props))
     monkeypatch.setattr(mw, "_declared_event", lambda *a, **kw: None)
     mw.capabilities = mw.feedback_capabilities = None
+    mw.use_global_rules, mw.rules = False, None
     req.params = {"name": "lookup"}
     writes = m._ResponseWrites()
     capture = m._ResponseCapture(1, "tools/call", claimed=True)

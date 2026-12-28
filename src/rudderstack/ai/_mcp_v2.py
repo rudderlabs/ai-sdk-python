@@ -16,7 +16,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
-from .mcp import _observe_elicitation_write, _response, _ResponseCapture, delivering
+from ._tool_rule_capture import HandlerRecord, handler_structured
+from .mcp import _WANTED, _observe_elicitation_write, _response, _ResponseCapture, delivering
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -39,6 +40,28 @@ def install() -> None:
         _install_modern()
     except Exception:
         logger.debug("rudderstack.ai: cannot observe MCP responses on modern HTTP", exc_info=True)
+    try:
+        _install_handler_result()
+    except Exception:
+        logger.debug("rudderstack.ai: cannot read MCP tool handler results", exc_info=True)
+
+
+def _install_handler_result() -> None:
+    runner = importlib.import_module("mcp.server.runner").ServerRunner
+    serialize = runner._serialize
+    if getattr(serialize, _PATCHED, False):
+        return
+
+    @functools.wraps(serialize)
+    def observed_serialize(self: Any, method: str, version: str, result: Any) -> Any:
+        wired = serialize(self, method, version, result)
+        capture = _response.get()
+        if capture is not None and not capture.closed and capture.handler is _WANTED:
+            capture.handler = HandlerRecord(handler_structured(result))
+        return wired
+
+    setattr(observed_serialize, _PATCHED, True)
+    runner._serialize = observed_serialize
 
 
 def _missing(where: str, *names: str) -> None:

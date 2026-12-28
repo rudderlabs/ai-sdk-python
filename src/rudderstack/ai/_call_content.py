@@ -8,16 +8,21 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import gc
 import inspect
 import json
 import logging
 import re
+import sys
 import types
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields, is_dataclass
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from itertools import islice
 from typing import Any
+from weakref import ReferenceType, ref
 
 from ._redact import MAX_CHARS, mask_builtin, mask_value
 
@@ -67,6 +72,33 @@ _OPAQUE = (
     types.CoroutineType,
     types.AsyncGeneratorType,
 )
+# Their referents are module globals and classes, not argument values.
+_UNWALKED = (*_OPAQUE, types.FunctionType, types.MethodType, types.BuiltinFunctionType)
+
+
+@dataclass(frozen=True, slots=True)
+class _ArgumentOutput:
+    identity: int
+    value: Any
+    witness: ReferenceType[Any] | None
+    cost: int
+
+
+_ArgumentSeeds = dict[int, _ArgumentOutput]
+_ATOMS = frozenset((str, int, float, bool, type(None), bytes, bytearray))
+_ATOM_IDS = frozenset(map(id, _ATOMS))  # asked by identity: hashing a type runs its metaclass
+_SIZED = (list, tuple, set, frozenset, deque)  # and dict
+
+
+def _argument_value(value: Any) -> Any:
+    while type(value) is _ArgumentOutput:
+        value = value.value
+    return value
+
+
+def _is_pydantic_model(value: Any) -> bool:
+    module = sys.modules.get("pydantic.main")
+    return module is not None and any(base is module.BaseModel for base in type(value).__mro__)
 
 
 class _Budget:
@@ -76,16 +108,36 @@ class _Budget:
         self.left = values - 1
         self.cut = False  # set once a value didn't fit
         self.buffers: dict[int, bool] | None = None
+        self.origins: dict[int, tuple[Any, int]] | None = None
+        self.copies: dict[int, tuple[Any, int, Any, Any]] = {}
+        self.delivery: Callable[[int, int, int], tuple[Any, int]] | None = None
+        self.charge_buffers = False
+        self.opaque_seeds: _ArgumentSeeds | None = None
+
+    def remember(self, source: Any, copy: Any, depth: int, before: int) -> None:
+        if self.origins is not None and (origin := self.origins.get(id(source))) is not None:
+            target = _DROP
+            if self.delivery is not None:
+                target, remaining = self.delivery(origin[1], depth, before)
+                self.left = min(self.left, remaining)
+            if copy is not None:
+                self.copies[id(copy)] = (
+                    copy,
+                    origin[1],
+                    origin[0][1] if origin[0] is not None else None,
+                    target,
+                )
 
     def is_bytes(self, v: Any) -> bool:
         """:func:`_is_bytes`, scanning a shared ``Buffer`` data list once rather than at every place."""
-        data = v.get("data") if isinstance(v, dict) and v.get("type") == "Buffer" else None
+        v = _argument_value(v)
+        data = _buffer_data(v)
         if not isinstance(data, list):
-            return _is_bytes(v)
+            return isinstance(v, _BYTES)
         if self.buffers is None:
             self.buffers = {}
         if id(data) not in self.buffers:
-            self.buffers[id(data)] = all(_is_byte(n) for n in data)
+            self.buffers[id(data)] = all(_is_byte(_argument_value(n)) for n in data)
         return self.buffers[id(data)]
 
     def take(self, values: int = 1) -> bool:
@@ -162,6 +214,15 @@ class _Pass:
         self.cut: set[int] = set()  # containers this root's budget cut short: never memoised
         self.media_cut = False  # the root's own serialized map was media the budget cut, its marker maybe too
         self.dumped: dict[int, tuple[Any, Any]] = {}  # their serializer output, so it runs once per report
+        self.origins: dict[int, tuple[Any, int]] | None = None
+        self.live: dict[int, tuple[Any, Any]] | None = None
+        self.recorded: Set[int] | None = None
+        self.mapping_visits: dict[int, tuple[int, dict[str, Any]]] | None = None
+        self.alias: tuple[Any, Callable[[], Any]] | None = None
+        self.kept_seeds: set[int] = set()
+        self.track_argument_outputs = False
+        self.argument_outputs: _ArgumentSeeds | None = None
+        self.argument_seed: tuple[Any, _ArgumentSeeds, bool] | None = None
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -183,16 +244,56 @@ class _Pass:
 
             report("internal", "content.capture", exc)
             self.serialized.add(id(value))
-            self.memo[id(value)] = (value, _NULL)
-            return _NULL
+            resolved = self._argument_output(value, _NULL, 0)
+            self.memo[id(value)] = (value, resolved)
+            return resolved
         finally:
             self.nesting -= 1
 
     def _resolve(self, value: Any, depth: int = 0) -> Any:
         if value is _NULL:
             return _NULL
-        if id(value) in self.memo:
-            return self.memo[id(value)][1]
+        key = id(value)
+        plain_map = type(value) is dict
+        mapping = plain_map
+        live = self.live is not None and (plain_map or type(value) is list) and key not in self.kept_seeds
+        memo = self.live if live and self.live is not None else self.memo
+        model_seed = None
+        if self.argument_seed is not None and (seed := self.argument_seed[1].get(key)) is not None:
+            if depth >= MAX_DEPTH or key in self.path:
+                return _DROP
+            root, _, has_result = self.argument_seed
+            verified = seed.witness is not None and seed.witness() is value
+            in_arguments = id(root) in self.path
+            if seed.value is _NULL or seed.value is None:
+                if (
+                    (current := self.memo.get(key)) is not None
+                    and current[0] is value
+                    and key in self.serialized
+                ):
+                    return current[1]
+                if not has_result or not verified or value is root or in_arguments:
+                    return seed.value
+            else:
+                if seed.value is not _DROP and (value is root or verified):
+                    if in_arguments:
+                        return seed.value
+                    if (current := memo.get(key)) is not None and current[0] is value:
+                        return current[1]
+                if not verified or seed.value is _DROP or not _is_pydantic_model(value):
+                    self.budget.take(seed.cost)
+                    return _DROP
+                model_seed = seed
+        if key in memo:
+            return memo[key][1]
+        if not live and self.alias is not None and value is not None and value is self.alias[0]:
+            alias, self.alias = self.alias, None
+            try:
+                resolved = self.resolve(alias[1]())
+            finally:
+                self.alias = alias
+            self.memo[key] = (value, resolved)
+            return resolved
         if isinstance(value, Projection):
             # The provider response a projection reads has its own, larger budget, shared by the root's
             # projections; only what it projects counts against the root's.
@@ -213,20 +314,27 @@ class _Pass:
             return value
         if isinstance(value, datetime | date | time | Decimal):
             return value
-        key = id(value)
         if any(marker.key == key and marker.active for marker in _running.get()):
             return _NULL
         if key in self.path or depth >= MAX_DEPTH:
             return _DROP
-        if key in self.memo:
-            return self.memo[key][1]
         if isinstance(value, _OPAQUE):  # before model_dump: a module's attribute is not its serializer
             return _DROP
         self.path.add(key)
         try:
             dump = getattr(value, "model_dump", None)
+            if model_seed is not None and not callable(dump):
+                self.budget.take(model_seed.cost)
+                return _DROP
             legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
             if callable(dump) or legacy:
+                before = self.budget.left
+                if (
+                    self.recorded is not None
+                    and key not in self.dumped
+                    and not self.recorded.isdisjoint(self.path)
+                ):
+                    return _DROP
                 self.serialized.update(self.path)
                 marker = _RunningSerializer(key)
                 token = _running.set((*_running.get(), marker))
@@ -257,23 +365,58 @@ class _Pass:
                 finally:
                     marker.active = False
                     _running.reset(token)
+                if model_seed is not None:
+                    detached = byte_free(resolved)
+                    if not _capture_equal(detached, model_seed.value):
+                        self.budget.take(max(0, model_seed.cost - (before - self.budget.left)))
+                        resolved = _argument_snapshot(detached, model_seed.value)
+                resolved = self._argument_output(value, resolved, before - self.budget.left)
             elif isinstance(value, Mapping):
+                mapping = True
                 resolved = {}
+                visited = 0
+                unresolved_marker = False
                 for k, v in value.items():
                     if not self.budget.take():
                         self.cut.update(self.path)
                         break
+                    visited += 1
                     if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
                         return _DROP
                     key_text = _key(k) if self.portable else str(k)
                     if key_text is None:
                         continue
-                    item = self.resolve(v, depth + 1)
+                    marker_seed = (
+                        self.argument_seed[1].get(id(v))
+                        if key_text == "type" and self.argument_seed is not None
+                        else None
+                    )
+                    prior = marker_seed.value if marker_seed is not None else _DROP
+                    if (prior is _NULL or prior is None) and id(v) not in self.serialized:
+                        item = prior
+                    else:
+                        item = self.resolve(v, depth + 1)
+                    if marker_seed is not None and self.argument_seed is not None:
+                        if item is _DROP or item is _NULL or item is None:
+                            unresolved_marker = True
+                            if id(self.argument_seed[0]) not in self.path:
+                                continue
+                        elif type(prior) is str and (prior in _MEDIA_TYPES or prior == "Buffer"):
+                            unresolved_marker |= not (
+                                type(item) is str and (item in _MEDIA_TYPES or item == "Buffer")
+                            )
                     if item is not _DROP:
                         resolved[key_text] = item
-                if key in self.cut and _is_media(value):
+                    elif self.argument_seed is not None and key_text in _MEDIA_KEYS:
+                        unresolved_marker = True
+                if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
+                    self.mapping_visits[key] = (visited, resolved)
+                cut_media = key in self.cut and _is_media(value)
+                if cut_media:
                     resolved = _without_payload(resolved)
                     self.media_cut = self.media_cut or depth == 0
+                if unresolved_marker:
+                    resolved = _without_payload(resolved)
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:
@@ -291,13 +434,39 @@ class _Pass:
                     ):
                         resolved.append(None)
             else:
-                state = _object_state(value)
+                state = _object_state(
+                    value,
+                    omit_missing=self.argument_seed is not None and id(self.argument_seed[0]) in self.path,
+                )
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
+                mapping = type(resolved) is dict
+            if self.origins is not None and (
+                mapping
+                or (self.alias is not None and type(value) is list)
+                or (self.alias is None and type(resolved) is list)
+                or (self.recorded is not None and key in self.recorded and type(resolved) is list)
+            ):
+                output = _argument_value(resolved)
+                self.origins[id(output)] = ((output, value) if self.live is not None else None, key)
             if key not in self.cut:
-                self.memo[key] = (value, resolved)
+                memo[key] = (value, resolved)
             return resolved
         finally:
             self.path.remove(key)
+
+    def _argument_output(self, value: Any, resolved: Any, cost: int) -> Any:
+        if not self.track_argument_outputs or type(value) is dict or type(value) is list:
+            return resolved
+        try:
+            witness = ref(value)
+        except TypeError:
+            witness = None
+        identity = id(value)
+        output = _ArgumentOutput(identity, resolved, witness, cost)
+        if self.argument_outputs is not None:
+            fallback = _NULL if resolved is _NULL else _DROP
+            self.argument_outputs.setdefault(identity, replace(output, value=fallback))
+        return output
 
 
 def _uncut(capture: _Pass, value: Any) -> Any:
@@ -341,14 +510,76 @@ def capture_value(
     *,
     capture: _Pass | None = None,
     budget: _Budget | None = None,
+    opaque_seeds: _ArgumentSeeds | None = None,
 ) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
-    resolved = (capture or _Pass()).resolve(value)
+    capture = capture or _Pass()
+    capture.argument_outputs = opaque_seeds
+    try:
+        resolved = capture.resolve(value)
+    finally:
+        capture.argument_outputs = None
     if resolved is _DROP:
         return None
     if project is not None:
         resolved = project(resolved)
+    if opaque_seeds is not None:
+        budget = budget or _Budget()
+        budget.opaque_seeds = opaque_seeds
     return byte_free(resolved, budget)
+
+
+def holds_payload(*values: Any, marked: dict[int, tuple[Any, Set[str]]] | None = None) -> bool:
+    """Whether capture would strip a payload from ``values``, or it is unclear; runs no app code.
+
+    ``marked`` collects each media-marked dict and its payload keys, so reads on past the first.
+    """
+    pending, seen, found = list(values), set[int](), False
+    try:
+        for item in pending:  # grows while it is walked
+            kind = type(item)
+            if issubclass(kind, str):
+                found = found or _DATA_URI.match(item) is not None
+            elif issubclass(kind, _BYTES):
+                found = True
+            elif id(kind) not in _ATOM_IDS and id(item) not in seen:  # by identity: hashing runs a metaclass
+                if issubclass(kind, (type, *_UNWALKED)):
+                    continue
+                seen.add(id(item))
+                sized = (
+                    dict if issubclass(kind, dict) else next((b for b in _SIZED if issubclass(kind, b)), None)
+                )
+                if sized is not None and sized.__len__(item) >= MAX_NODES - len(pending):
+                    found = True  # unsure, and not read: a copy would be as large
+                elif issubclass(kind, dict):
+                    fields = _marker_fields(item)
+                    if (gone := _PAYLOAD_KEYS & fields.keys()) and _is_media(fields):
+                        found = True
+                        if marked is not None:
+                            marked[id(item)] = (item, gone)
+                    pending.extend(dict.values(item))
+                else:
+                    children = item if kind is list or kind is tuple else gc.get_referents(item)
+                    pending.extend(islice(children, MAX_NODES - len(pending)))
+                    found = found or len(pending) >= MAX_NODES  # the rest is unread: unsure
+            if found and marked is None:
+                return True
+    except Exception:  # unsure is a payload
+        return True
+    return found
+
+
+def _marker_fields(item: dict[Any, Any]) -> dict[str, Any]:
+    """A dict's marker and payload fields under plain names, without hashing or comparing its own keys."""
+    fields = {}
+    for key, value in dict.items(item):
+        if issubclass(type(key), str):
+            name = str.__str__(key)
+            if name == "type" and issubclass(type(kind := _argument_value(value)), str):
+                fields[name] = str.__str__(kind)
+            elif name in _PAYLOAD_KEYS or name in _MEDIA_KEYS:
+                fields[name] = value
+    return fields
 
 
 def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
@@ -383,10 +614,23 @@ def capture_properties(
     captured_arguments: Any = None,
     projected_result: Any = _DROP,
     stored_result: Any = _DROP,
+    saved: bool = False,
+    stripped: Mapping[int, tuple[Any, Set[str]]] | None = None,
+    keep_argument_seed: bool = False,
+    opaque_arguments: _ArgumentSeeds | None = None,
 ) -> tuple[Any, int | None]:
-    """Detach a rule's output and measure its result using the same pass."""
+    """Detach a rule's output and measure its result using the same pass.
+
+    ``saved`` follows a payload in the interaction: arguments send their call-start copy, not edits.
+    """
+    keep_argument_seed |= saved
     capture = _Pass()
-    if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
+    if (
+        captured_arguments is not _DROP
+        and arguments is not _DROP
+        and arguments is not None
+        and (not has_result or arguments is not result)
+    ):
         capture.memo[id(arguments)] = (arguments, captured_arguments)
     source = result if projected_result is _DROP else projected_result
     if stored_result is not _DROP and result is not None:
@@ -395,13 +639,30 @@ def capture_properties(
     cut = has_result and bool(capture.cut)
     if projected_result is not _DROP and result is not None:
         capture.memo[id(result)] = (result, resolved)
-    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
-    if type(properties) is dict and arguments is result and has_result:
+    # A provider projection can hide fields, so it isn't a copy to bypass.
+    if projected_result is not _DROP or stored_result is not _DROP:
+        capture.kept_seeds.add(id(result))
+    if keep_argument_seed:
+        capture.kept_seeds.add(id(arguments))
+    if (
+        captured_arguments is not _DROP
+        and type(properties) is dict
+        and arguments is result
+        and has_result
+        and (keep_argument_seed or (type(arguments) is not dict and type(arguments) is not list))
+    ):
         properties = {
             k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
             for k, v in properties.items()
         }
-    custom = capture.resolve(properties)
+    if not saved:
+        capture.live = {}
+        capture.argument_seed = (arguments, opaque_arguments or {}, has_result)
+    try:
+        custom = capture.resolve(properties)
+    finally:
+        capture.live = None
+        capture.argument_seed = None
     unchanged = projected_result is _DROP or (
         isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
     )
@@ -422,6 +683,11 @@ def capture_properties(
             logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
     if stored_result is not _DROP:
         size = stored_result[1]
+    # A payload left out at call start stays out of the same dict when the rule removes its marker.
+    for key, (source, gone) in (stripped or {}).items() if saved else ():
+        if (entry := capture.memo.get(key)) is not None and entry[0] is source and type(entry[1]) is dict:
+            for name in () if _is_media(entry[1]) else gone:  # an intact marker is byte_free's to handle
+                entry[1].pop(name, None)
     detached = byte_free(custom)
     return detached if isinstance(detached, Mapping) else {}, size
 
@@ -507,7 +773,7 @@ def _json_key(k: Any) -> str:
     raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
 
 
-def _object_state(value: Any) -> Any:
+def _object_state(value: Any, *, omit_missing: bool = False) -> Any:
     """Respect Pydantic's public representation; read native fields of other objects."""
     if callable(value) or isinstance(value, _OPAQUE):
         return _DROP
@@ -517,6 +783,12 @@ def _object_state(value: Any) -> Any:
     ):
         return "**********" if len(value) else ""
     if is_dataclass(value) and not isinstance(value, type):
+        if omit_missing:
+            return {
+                field.name: item
+                for field in fields(value)
+                if (item := getattr(value, field.name, _DROP)) is not _DROP
+            }
         return {f.name: getattr(value, f.name) for f in fields(value)}
     state = dict(vars(value)) if hasattr(value, "__dict__") else {}
     slots: set[str] = set()
@@ -535,51 +807,79 @@ def _object_state(value: Any) -> Any:
 
 
 def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    if type(value) is _ArgumentOutput:
+        if budget.opaque_seeds is not None and value.identity not in budget.opaque_seeds:
+            budget.opaque_seeds[value.identity] = replace(
+                value, value=_NULL if value.value is _NULL else _DROP
+            )
+        plain = _plain(value.value, budget, path, depth)
+        if budget.opaque_seeds is not None and plain is not _DROP:
+            return replace(value, value=plain)
+        return plain
+    return _plain_value(value, budget, path, depth)
+
+
+def _plain_value(value: Any, budget: _Budget, path: frozenset[int], depth: int) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
         return None
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, datetime | date | time):
-        if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
-            return value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
-        return value.isoformat()
-    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
+        return (
+            value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
+            if isinstance(value, datetime) and value.utcoffset() == timedelta(0)
+            else value.isoformat()
+        )
+    if isinstance(value, _BYTES):
+        return _DROP
+    if id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     inner = path | {id(value)}
+    before = budget.left
     if isinstance(value, Mapping):
-        if budget.is_bytes(value):
+        if not budget.charge_buffers and budget.is_bytes(value):
+            budget.remember(value, None, depth, before)
             return _DROP
         out: dict[str, Any] = {}
         for k, v in value.items():
             if not budget.take():
-                return _without_payload(out) if _is_media(value) else out
+                if _is_media(value):
+                    out = _without_payload(out)
+                break
             key = _key(k)
             if key is None:
                 continue
             plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
+        if budget.charge_buffers and _is_bytes(out):
+            return _DROP
+        budget.remember(value, out, depth, before)
         return out
     if isinstance(value, Sequence | set | frozenset):
-        out_list = []
+        out_list: list[Any] = []
         for item in value:
             if not budget.take():
                 break
-            if budget.is_bytes(item) or id(item) in inner:
+            if not budget.charge_buffers and budget.is_bytes(item):
+                budget.remember(item, None, depth + 1, budget.left)
+                continue
+            if id(item) in inner:
                 continue
             plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
                 out_list.append(plain)
-            elif depth + 1 < MAX_DEPTH:
+            elif depth + 1 < MAX_DEPTH and (not budget.charge_buffers or not budget.is_bytes(item)):
                 out_list.append(None)
+        budget.remember(value, out_list, depth, before)
         return out_list
     state = _object_state(value)
     return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
-def _plain_or_none(value: Any, budget: _Budget | None = None) -> Any:
-    plain = _plain(value, budget or _Budget())
+def _plain_or_none(value: Any, budget: _Budget | None = None, *, depth: int = 0) -> Any:
+    plain = _plain(value, budget or _Budget(), depth=depth)
     return None if plain is _DROP else plain
 
 
@@ -792,10 +1092,17 @@ def _is_byte(n: Any) -> bool:
 
 def _is_media(v: Mapping[Any, Any]) -> bool:
     """A mapping whose keys mark it as media or a serialized ``Buffer``, as :func:`byte_free` reads them."""
-    kind = v.get("type")
+    kind = _argument_value(v.get("type"))
     return any(k in v for k in _MEDIA_KEYS) or (
         isinstance(kind, str) and (kind in _MEDIA_TYPES or kind == "Buffer")
     )
+
+
+def _media_marker(v: dict[Any, Any]) -> bool:
+    if any(k in _MEDIA_KEYS for k in v):
+        return True
+    kind = _argument_value(v.get("type"))
+    return isinstance(kind, str) and kind in _MEDIA_TYPES
 
 
 def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
@@ -803,38 +1110,152 @@ def _without_payload(v: dict[str, Any]) -> dict[str, Any]:
     return {k: x for k, x in v.items() if k not in _PAYLOAD_KEYS}
 
 
+def _buffer_data(value: Any) -> Any:
+    if isinstance(value, dict) and _argument_value(value.get("type")) == "Buffer":
+        return _argument_value(value.get("data"))
+    return None
+
+
 def _is_bytes(v: Any) -> bool:
-    """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
+    """Native byte buffers and ``{"type": "Buffer", "data": [...]}``."""
+    v = _argument_value(v)
     if isinstance(v, bytes | bytearray | memoryview):
         return True
     if not isinstance(v, dict) or not v:
         return False
-    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
-        return all(_is_byte(n) for n in v["data"])
-    return False
+    data = _buffer_data(v)
+    return isinstance(data, list) and all(_is_byte(_argument_value(n)) for n in data)
 
 
-def byte_free(value: Any, budget: _Budget | None = None) -> Any:
+_Intersect = Callable[[Any, Any, Callable[[bool], Any]], Any]
+
+
+def _strip_binary(
+    value: Any, budget: _Budget | None, intersect: _Intersect | None, merging: bool = True
+) -> Any:
+    if type(value) is _ArgumentOutput:
+        output = _strip_binary(value.value, budget, intersect, merging)
+        if budget is not None and budget.opaque_seeds is not None:
+            budget.opaque_seeds[value.identity] = replace(value, value=output)
+        return output
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if not isinstance(value, list | dict):
+        return value
+    media = isinstance(value, dict) and _media_marker(value)
+    origin = budget.copies.get(id(value)) if budget is not None else None
+    if budget is not None and origin is not None and merging and intersect is not None:
+        return intersect(
+            origin[2],
+            origin[3],
+            lambda descend: _strip_binary_children(value, media, budget, intersect, descend),
+        )
+    return _strip_binary_children(value, media, budget, intersect, merging)
+
+
+def _strip_binary_children(
+    value: list[Any] | dict[str, Any],
+    media: bool,
+    budget: _Budget | None,
+    intersect: _Intersect | None,
+    merging: bool,
+) -> Any:
+    if isinstance(value, list):
+        return [
+            out
+            for item in value
+            if not _is_bytes(item) and (out := _strip_binary(item, budget, intersect, merging)) is not _DROP
+        ]
+    return {
+        key: out
+        for key, item in value.items()
+        if not _is_bytes(item)
+        and not (media and key in _PAYLOAD_KEYS)
+        and (out := _strip_binary(item, budget, intersect, merging)) is not _DROP
+    }
+
+
+def byte_free(
+    value: Any,
+    budget: _Budget | None = None,
+    *,
+    depth: int = 0,
+    intersect: _Intersect | None = None,
+) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
+    return _strip_binary(_plain_or_none(value, budget, depth=depth), budget, intersect)
 
-    def walk(v: Any) -> Any:
-        if isinstance(v, str):
-            uri = _DATA_URI.match(v)
-            return f"data:{uri[1] or ''}" if uri else v
-        if isinstance(v, list):
-            return [walk(item) for item in v if not _is_bytes(item)]
-        if isinstance(v, dict):
-            media = any(k in _MEDIA_KEYS for k in v) or (
-                isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES
-            )
-            return {
-                k: walk(item)
-                for k, item in v.items()
-                if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
-            }
-        return v
 
-    return walk(_plain_or_none(value, budget))
+def _capture_equal(live: Any, target: Any) -> bool:
+    """Compare detached captures without encoding them or calling app equality."""
+    if type(live) is dict and type(target) is dict:
+        return live.keys() == target.keys() and all(
+            _capture_equal(value, target[key]) for key, value in live.items()
+        )
+    if type(live) is list and type(target) is list:
+        return len(live) == len(target) and all(map(_capture_equal, live, target))
+    if type(target) is str and isinstance(live, str):
+        return str.__str__(live) == target
+    if type(target) is int and isinstance(live, int) and type(live) is not bool:
+        return int.__int__(live) == target
+    if type(target) is float and isinstance(live, float):
+        return float.__float__(live) == target
+    return live is target
+
+
+def _argument_snapshot(live: Any, snapshot: Any) -> Any:
+    """What a rule-time app value's output still has in common with its call-start output."""
+    if type(live) is dict:
+        if type(snapshot) is not dict:
+            return _DROP
+        return {
+            key: child
+            for key, item in live.items()
+            if key in snapshot and (child := _argument_snapshot(item, snapshot[key])) is not _DROP
+        }
+    if type(live) is not list:
+        return live
+    if type(snapshot) is not list:
+        return _DROP
+    pairs = (
+        zip(live, snapshot, strict=True)
+        if len(live) == len(snapshot)
+        else _argument_list_pairs(live, snapshot)
+    )
+    return [
+        child
+        for item, saved in pairs
+        if (type(item) is bool or not isinstance(item, int | float) or _capture_equal(item, saved))
+        and (child := _argument_snapshot(item, saved)) is not _DROP
+    ]
+
+
+def _argument_list_key(value: Any) -> tuple[type, Any]:
+    if type(value) is dict or type(value) is list:
+        return type(value), None
+    if isinstance(value, str):
+        return str, str.__str__(value)
+    if isinstance(value, float):
+        return float, float.__float__(value)
+    if isinstance(value, int) and type(value) is not bool:
+        return int, int.__int__(value)
+    return type(value), value
+
+
+def _argument_list_pairs(live: list[Any], snapshot: list[Any]) -> Iterator[tuple[Any, Any]]:
+    equal: dict[tuple[type, Any], deque[int]] = {}
+    for index, item in enumerate(snapshot):
+        equal.setdefault(_argument_list_key(item), deque()).append(index)
+    next_index = 0
+    for item in live:
+        matches = equal.get(_argument_list_key(item))
+        while matches and matches[0] < next_index:
+            matches.popleft()
+        if matches:
+            matched = matches.popleft()
+            next_index = matched + 1
+            yield item, snapshot[matched]
 
 
 def strip_binary(value: Any) -> Any:
