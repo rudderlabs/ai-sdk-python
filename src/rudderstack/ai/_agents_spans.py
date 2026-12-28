@@ -33,8 +33,8 @@ class _Reservation:
     """The framework parent of the span that took it: reservations outlive finished spans."""
     call_usage: bool = False
     """A model call of this span's own run reported its token usage."""
-    in_hook: bool = False
-    """Started inside a lifecycle hook."""
+    run_call: bool = False
+    """Started by the runner's own model call, not by one the app makes in a hook or callback."""
 
 
 class AgentsIntegrationSpans:
@@ -96,7 +96,14 @@ class AgentsIntegrationSpans:
         # activated inside a tracked run owns the work started in it, with or without a join, and never
         # moves the trace's owner either; so does the interaction a plain run in a tool or guardrail
         # started in.
-        from .openai_agents import _hook_execution, _processor, _run_state, work_owner
+        from .openai_agents import (
+            _hook_execution,
+            _legacy_model_owner,
+            _processor,
+            _run_state,
+            running_interaction,
+            work_owner,
+        )
 
         run_owner, run_interaction = work_owner(sdk)
         # A hook's, tool's or guardrail's own provider call is not the run's: a join there wins.
@@ -182,7 +189,8 @@ class AgentsIntegrationSpans:
             handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
         self.ids[key].parent_id = parent_id
-        self.ids[key].in_hook = _hook_execution.get()
+        # Models are observed in tracked runs only.
+        self.ids[key].run_call = _legacy_model_owner.get() is not None or running_interaction() is None
         # A model span that took an OTel span's IDs keeps that span's parent too.
         if handle.otel_replaced:
             pass
@@ -243,6 +251,8 @@ class AgentsIntegrationSpans:
         # model calls reported, and are kept only when none did.
         reserved = self.ids.get((sdk.trace_id, sdk.span_id))
         if get(data, "type") in ("generation", "response"):
+            if reserved and not reserved.run_call:
+                reserved = None
             while usage and reserved and reserved.parent_id:
                 above = (sdk.trace_id, reserved.parent_id)
                 kind = get(get(self.sdk_spans.get(above), "span_data"), "type")
@@ -250,9 +260,8 @@ class AgentsIntegrationSpans:
                 # nested run's usage says nothing about its parent's own calls.
                 if kind in ("function", "guardrail"):
                     break
-                in_hook, reserved = reserved.in_hook, self.ids.get(above)
-                # Nor does a call made by one of the run's hooks.
-                if reserved is None or reserved.call_usage or (in_hook and not reserved.in_hook):
+                reserved = self.ids.get(above)
+                if reserved is None or reserved.call_usage:
                     break
                 reserved.call_usage = True
                 if kind == "task":

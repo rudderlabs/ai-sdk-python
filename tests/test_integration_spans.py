@@ -706,7 +706,9 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
-@pytest.mark.parametrize("nested", [None, "tool", "guardrail", "instructions", "hook run", "hook call"])
+@pytest.mark.parametrize(
+    "nested", [None, "tool", "guardrail", "instructions", "hook run", "hook call", "direct call"]
+)
 async def test_agents_run_totals_stay_without_model_call_usage(nested: str | None, analytics: Any) -> None:
     from agents import (
         Agent,
@@ -746,6 +748,13 @@ async def test_agents_run_totals_stay_without_model_call_usage(nested: str | Non
             return str((await Runner.run(worker, "hi")).final_output)
 
         agent.instructions = instructions
+    if nested == "direct call":
+
+        async def direct(_context: Any, _agent: Any) -> str:
+            await TracedModel(message("d")).get_response()
+            return "Help"
+
+        agent.instructions = direct
 
     class Hooks(RunHooks[Any]):
         async def on_llm_start(self, *_: Any) -> None:
