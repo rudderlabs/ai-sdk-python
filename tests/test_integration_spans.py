@@ -706,9 +706,16 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         set_trace_processors([])
 
 
-@pytest.mark.parametrize("sub_agent", [False, True])
-async def test_agents_run_totals_stay_without_model_call_usage(sub_agent: bool, analytics: Any) -> None:
-    from agents import Agent, set_trace_processors, set_tracing_disabled
+@pytest.mark.parametrize("nested", [None, "tool", "guardrail"])
+async def test_agents_run_totals_stay_without_model_call_usage(nested: str | None, analytics: Any) -> None:
+    from agents import (
+        Agent,
+        GuardrailFunctionOutput,
+        InputGuardrail,
+        Runner,
+        set_trace_processors,
+        set_tracing_disabled,
+    )
     from agents.tracing import generation_span
 
     from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
@@ -724,8 +731,15 @@ async def test_agents_run_totals_stay_without_model_call_usage(sub_agent: bool, 
 
     # A custom model without its own generation span: the run totals are its calls' only usage.
     agent = Agent(name="a", model=ScriptedModel(message("r")))
-    if sub_agent:
-        worker = Agent(name="worker", model=TracedModel(message("w")))
+    worker = Agent(name="worker", model=TracedModel(message("w")))
+    if nested == "guardrail":
+
+        async def check(*_: Any) -> Any:
+            await Runner.run(worker, "hi")
+            return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+        agent.input_guardrails = [InputGuardrail(guardrail_function=check)]
+    if nested == "tool":
         request = call("t", "worker_tool", "call-worker")
         request.output[0].arguments = '{"input":"hello"}'
         tool = worker.as_tool(tool_name="worker_tool", tool_description="Run worker")

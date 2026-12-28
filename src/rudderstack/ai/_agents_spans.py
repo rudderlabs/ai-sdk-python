@@ -242,8 +242,9 @@ class AgentsIntegrationSpans:
         if get(data, "type") in ("generation", "response"):
             while usage and reserved and reserved.parent_id:
                 above = (sdk.trace_id, reserved.parent_id)
-                # Stop at a tool call: a nested run's usage says nothing about its parent's own calls.
-                if get(get(self.sdk_spans.get(above), "span_data"), "type") == "function":
+                # Stop at a tool call or guardrail: a nested run's usage says nothing about its
+                # parent's own calls.
+                if get(get(self.sdk_spans.get(above), "span_data"), "type") in ("function", "guardrail"):
                     break
                 reserved = self.ids.get(above)
                 if reserved is None or reserved.call_usage:
