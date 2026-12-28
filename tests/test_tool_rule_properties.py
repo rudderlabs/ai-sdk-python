@@ -4270,3 +4270,19 @@ def test_a_large_result_does_not_stop_an_image_in_the_arguments_from_being_noted
     report(properties, {"a": {"b": image}}, result, capture=capture, emit_spans=emit_spans)
 
     assert analytics.one("looked_up")["properties"]["picked"] == {}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("place", ["args", "result"])
+@pytest.mark.parametrize("data", [[1, 2, 3], "QUJD", {"0": 1}])
+def test_the_guard_leaves_an_intact_marker_to_byte_free(analytics, data, place, capture, emit_spans):
+    buffer = {"type": "Buffer", "data": data}
+
+    def properties(args, result):
+        return {"picked": {"media": buffer, "label": "x"}}
+
+    args, result = ({"m": buffer}, "ok") if place == "args" else ({}, {"m": buffer})
+    report(properties, args, result, capture=capture, emit_spans=emit_spans)
+
+    kept = {} if isinstance(data, list) else {"media": {"type": "Buffer", "data": data}}
+    assert analytics.one("looked_up")["properties"]["picked"] == {**kept, "label": "x"}

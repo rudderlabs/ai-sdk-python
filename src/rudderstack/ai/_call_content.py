@@ -686,7 +686,7 @@ def capture_properties(
     # A payload left out at call start stays out of the same dict when the rule removes its marker.
     for key, (source, gone) in (stripped or {}).items() if saved else ():
         if (entry := capture.memo.get(key)) is not None and entry[0] is source and type(entry[1]) is dict:
-            for name in gone:
+            for name in () if _is_media(entry[1]) else gone:  # an intact marker is byte_free's to handle
                 entry[1].pop(name, None)
     detached = byte_free(custom)
     return detached if isinstance(detached, Mapping) else {}, size
