@@ -4093,3 +4093,31 @@ def test_a_report_without_a_payload_leaves_another_reports_flag_set(
     interaction.end()
 
     assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC"}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+def test_a_marker_when_deletes_from_an_image_added_after_recording_is_still_seen(
+    analytics, capture, emit_spans
+):
+    image = {"type": "image", "data": CANARY}
+    recorded = {"label": "PUBLIC"}
+
+    def when(args, result):
+        image.pop("type")
+        return True
+
+    def properties(args, result):
+        return {"whole": args}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties, when=when)}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_call_ids=["a"], tool_names=["lookup"], tool_args=[recorded])
+    recorded["photo"] = image
+    interaction.record_tool_result("a", result="ok")
+    interaction.end()
+
+    assert analytics.one("looked_up")["properties"]["whole"] == {"label": "PUBLIC"}

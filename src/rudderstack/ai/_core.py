@@ -4873,6 +4873,7 @@ class Interaction:
         custom: Mapping[str, Any] = {}
         suppressed = False
         if rule.when is not None:
+            self._note_payload((call.args, call.result))  # when() may delete a marker
             try:
                 suppressed = not rule.when(call.args, call.result)
             except Exception as exc:  # a broken filter can't say the call qualifies
