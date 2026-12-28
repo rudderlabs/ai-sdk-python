@@ -217,7 +217,7 @@ class _Pass:
         self.live: dict[int, tuple[Any, Any]] | None = None
         self.recorded: Set[int] | None = None
         self.mapping_visits: dict[int, tuple[int, dict[str, Any]]] | None = None
-        # Dicts capture strips a payload from, and the keys it takes; holding each keeps its id its own.
+        # App dicts capture strips a payload from (a serializer's are not kept alive) and the keys it takes.
         self.stripped: dict[int, tuple[Any, Set[str]]] | None = None
         self.alias: tuple[Any, Callable[[], Any]] | None = None
         self.kept_seeds: set[int] = set()
@@ -310,7 +310,11 @@ class _Pass:
                 if value.fallback is not _DROP and id(value.value) not in self.serialized
                 else value.project(resolved)
             )
-            return self.resolve(projected, depth)
+            recorded = len(self.stripped or ())
+            resolved = self.resolve(projected, depth)
+            while self.stripped and len(self.stripped) > recorded:  # built here: not the app's to keep alive
+                self.stripped.popitem()
+            return resolved
         if value is None or isinstance(value, str | bool | int | float | bytes | bytearray | memoryview):
             return value
         if isinstance(value, datetime | date | time | Decimal):
@@ -413,7 +417,7 @@ class _Pass:
                 if self.mapping_visits is not None and self.recorded is not None and key in self.recorded:
                     self.mapping_visits[key] = (visited, resolved)
                 cut_media = key in self.cut and _is_media(value)
-                if self.stripped is not None and (cut_media or _is_media(resolved)):
+                if self.stripped is not None and not _running.get() and (cut_media or _is_media(resolved)):
                     gone = _PAYLOAD_KEYS if cut_media else _PAYLOAD_KEYS & resolved.keys()
                     if gone:
                         self.stripped[key] = (value, gone)
@@ -445,6 +449,7 @@ class _Pass:
                 )
                 resolved = self.resolve(state, depth) if state is not _DROP else _DROP
                 mapping = type(resolved) is dict
+                (self.stripped or {}).pop(id(state), None)  # our copy of the fields, not the app's dict
             if self.origins is not None and (
                 mapping
                 or (self.alias is not None and type(value) is list)
@@ -603,7 +608,7 @@ def capture_properties(
 ) -> tuple[Any, int | None]:
     """Detach a rule's output and measure its result using the same pass.
 
-    ``saved`` is a call of a report that held a payload: arguments send their call-start copy, not edits.
+    ``saved`` follows a payload in the interaction: arguments send their call-start copy, not edits.
     """
     keep_argument_seed |= saved
     capture = _Pass()

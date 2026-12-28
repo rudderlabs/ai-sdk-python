@@ -38,6 +38,7 @@ from ._call_content import (
     CallContent,
     _ArgumentSeeds,
     capture_call_content,
+    holds_payload,
     trim_input_messages,
 )
 from ._callbacks import callback_sequence, caller, in_error_handler, sdk_callback, sdk_pricing
@@ -1815,7 +1816,6 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     captured_args: Any = None  # detached output of the argument report, never used by rules
-    argument_payload: list[bool] | None = None  # one per report, shared: whether any of it held a payload
     argument_ruled: bool = False  # a properties rule named the call at call start
     argument_stripped: Any = None  # see _Pass.stripped
     opaque_args: _ArgumentSeeds | None = None
@@ -2906,6 +2906,8 @@ class Interaction:
     # IDs of this segment's tool calls folded past the cap, oldest first (at most
     # max_calls_per_interaction), so a later outcome reaches its group. Set on the instance at the first.
     _folded_by_id: OrderedDict[str, _FoldedCall] | None = None
+    # A tool call held a payload: every rule run from now on sends the copies taken at report time.
+    _held_payload = False
 
     def __init__(
         self,
@@ -4508,14 +4510,13 @@ class Interaction:
         """
         if self._untracked or _framework_owns_tools():
             return
-        from ._call_content import Projection, _Pass, capture_value, holds_payload
+        from ._call_content import Projection, _Pass, capture_value
 
         args = list(tool_args) if tool_args is not None else []
         capture_args = list(_capture_args) if _capture_args is not None else args
         names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
         capture = _Pass()  # one report: each call's arguments are their own captured value
         captured_args = []
-        payload = [False]
         ruled_args: set[int] = set()
         opaque_args: dict[int, _ArgumentSeeds] = {}
         if rules := _config.tool_rules:
@@ -4532,13 +4533,8 @@ class Interaction:
                     opaque = opaque_args[index] = {}
                 if ruled:
                     ruled_args.add(index)
-
-                def noting(resolved: Any) -> Any:
-                    payload[0] = payload[0] or holds_payload(resolved)  # before it is stripped
-                    return resolved
-
                 captured_args.append(
-                    capture_value({"value": arg}, noting, capture=capture, opaque_seeds=opaque)
+                    capture_value({"value": arg}, self._note_payload, capture=capture, opaque_seeds=opaque)
                 )
         resolved: list[_ToolCall] = []
         with self._lock:
@@ -4607,8 +4603,6 @@ class Interaction:
                     if _replace_args or seen.args is None:
                         seen.args = arg
                         seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
-                        if not (seen.argument_payload and seen.argument_payload[0]):
-                            seen.argument_payload = payload if rules else None
                         seen.argument_ruled = i in ruled_args
                         seen.argument_stripped = capture.stripped
                         seen.opaque_args = opaque_args.get(i)
@@ -4633,7 +4627,6 @@ class Interaction:
                     call_id=provider_id,
                     args=arg,
                     captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
-                    argument_payload=payload if rules else None,
                     argument_ruled=i in ruled_args,
                     argument_stripped=capture.stripped,
                     opaque_args=opaque_args.get(i),
@@ -4671,6 +4664,11 @@ class Interaction:
         for call in resolved:
             self._fire_tool_event(call)
         self._report_cap()
+
+    def _note_payload(self, value: Any) -> Any:
+        """Pass ``value`` on, noting a payload in it before capture strips it."""
+        self._held_payload = self._held_payload or holds_payload(value)
+        return value
 
     def _remember_tool_id(self, tool_call_id: str) -> None:
         """Add to the counted IDs, dropping the oldest past ``max_calls_per_interaction`` (lock held)."""
@@ -4719,7 +4717,7 @@ class Interaction:
         if group is None:
             group = _ToolGroup(**{f.name: getattr(call, f.name) for f in fields(_ToolCall)})
             group.args = group.captured_args = group.error = group.error_type = group.duration_ms = None
-            group.argument_payload = group.argument_stripped = group.opaque_args = None
+            group.argument_stripped = group.opaque_args = None
             group.fired = group.resolved = True
             self._tool_overflow[key] = group
         else:
@@ -4852,7 +4850,7 @@ class Interaction:
 
         with self._sdk_scope():
             capture, copied = _Pass(), _Budget()
-            detached = capture_value(projection, capture=capture, budget=copied)
+            detached = capture_value(projection, self._note_payload, capture=capture, budget=copied)
             # The size isn't captured content, so it is main's copy's, made without the budget once cut.
             whole = (
                 byte_free(_uncut(capture, projection), whole_budget())
@@ -4879,15 +4877,11 @@ class Interaction:
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
                 suppressed = True
-        payload = call.argument_payload
-        if payload is not None and not payload[0]:
-            from ._call_content import holds_payload
-
-            # Even when suppressed: its when() may have copied a payload into what another call holds.
-            payload[0] = holds_payload(call.args, call.result)
+        # Even when suppressed: its when() may have copied a payload into what a later call holds.
+        self._note_payload((call.args, call.result))
         if suppressed:
             return {"suppressed": True, "properties": {}}
-        saved = captured_args is None or (payload is not None and payload[0])
+        saved = captured_args is None or self._held_payload
         if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)

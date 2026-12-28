@@ -3910,3 +3910,117 @@ def test_a_report_too_large_to_read_counts_as_holding_a_payload(analytics, captu
 
     last = [e["properties"] for e in analytics.events if e["event"] == "looked_up"][-1]
     assert last["picked"] == {"label": "PUBLIC"}
+
+
+_MODES = list(itertools.product([True, False], repeat=2))
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")], ids=["a-first", "b-first"])
+@pytest.mark.parametrize("batch", [False, True], ids=["apart", "batch"])
+@pytest.mark.parametrize("variant", ["unmark", "copy"])
+def test_a_shared_object_is_sent_as_main_sends_it(analytics, variant, batch, order, capture, emit_spans):
+    shared = {"label": "public"}
+    source = {"type": "image", "data": CANARY}
+
+    def properties(args, result):
+        if "mine" not in args:
+            return {"object": args["row"], "whole": args}
+        if variant == "unmark":
+            del result["image"]["type"]
+        else:
+            args["mine"]["note"] = CANARY
+        return {}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    reports = [("a", {"mine": shared}), ("b", {"row": shared})]
+    for report_ in [reports] if batch else [[reports[0]], [reports[1]]]:
+        ids, args = zip(*report_, strict=True)
+        interaction.record_tool_call(tool_call_ids=ids, tool_names=["lookup"] * len(ids), tool_args=args)
+    if variant == "unmark":
+        shared.update(source)
+    for call in order:
+        image = shared if variant == "unmark" else source
+        interaction.record_tool_result(call, result={"image": image} if call == "a" else "ok")
+    interaction.end()
+
+    sent = next(e["properties"] for e in analytics.events if "object" in e.get("properties", {}))
+    # The rule of "a" ran first: the object is read live and the arguments are the saved copy, as on main.
+    later = {"data": CANARY} if variant == "unmark" else {"note": CANARY}
+    early = {"type": "image"} if variant == "unmark" else {}
+    assert sent["object"] == {"label": "public", **(later if order[0] == "a" else early)}
+    assert sent["whole"] == {"row": {"label": "public"}}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("source", ["arguments", "unruled-arguments", "result", "rejected"])
+def test_a_payload_keeps_later_calls_of_its_interaction_on_saved_copies(
+    analytics, source, capture, emit_spans
+):
+    def properties(args, result):
+        args["label"] = "edited"
+        return {"picked": args}
+
+    def when(args, result):
+        return source != "rejected" or "photo" not in args
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties, when=when)}},
+    )
+    interaction, other = (start_interaction(user_id="u", emit_prompt=False) for _ in range(2))
+    image = {"type": "image", "data": CANARY}
+    holds = source in {"arguments", "unruled-arguments", "rejected"}
+    for owner, call, name, args, result in (
+        (interaction, "before", "lookup", {"label": "PUBLIC"}, "ok"),
+        (
+            interaction,
+            "photo",
+            "other" if source == "unruled-arguments" else "lookup",
+            {"photo": image} if holds else {},
+            image if source == "result" else "ok",
+        ),
+        (interaction, "after", "lookup", {"label": "PUBLIC"}, "ok"),
+        (other, "elsewhere", "lookup", {"label": "PUBLIC"}, "ok"),
+    ):
+        owner.record_tool_call(tool_call_ids=[call], tool_names=[name], tool_args=[args])
+        owner.record_tool_result(call, result=result)
+    interaction.end()
+    other.end()
+
+    labels = [
+        e["properties"]["picked"]["label"]
+        for e in analytics.events
+        if e["event"] == "looked_up" and "label" in e["properties"]["picked"]
+    ]
+    assert labels == ["edited", "PUBLIC", "edited"]
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("kind", ["image", "Buffer"])
+def test_a_dict_a_serializer_made_is_released_before_when(analytics, kind, capture, emit_spans):
+    class Buffer(bytearray):
+        pass
+
+    made, alive = [], []
+
+    class Wrapper:
+        def model_dump(self, **_):
+            data = Buffer(1024)
+            made.append(weakref.ref(data))
+            return {"type": kind, "data": data}
+
+    def when(args, result):
+        gc.collect()
+        alive.extend(ref() is not None for ref in made)
+        return False
+
+    report(None, {"photo": Wrapper()}, "ok", when=when, capture=capture, emit_spans=emit_spans)
+
+    assert alive and not any(alive)
