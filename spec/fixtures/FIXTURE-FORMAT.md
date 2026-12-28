@@ -805,6 +805,9 @@ it sends the copies captured when the values were reported, without the rule's
 changes. Node and Go do this for every reported object. Python does it for the
 arguments object as a whole; it reads nested objects and lists as the rule left
 them, and leaves out a dictionary's payload when the rule removed its marker.
+From the first such payload captured in an interaction, rules that run later in
+that interaction are resolved the same way, even for calls without a payload;
+rules that already ran are unaffected.
 On an observed MCP write, a handler value the
 rule left unchanged sends what the client received: an object key by key (a key
 the rule changed or added is sent only when it matches what the client
