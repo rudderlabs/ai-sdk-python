@@ -516,11 +516,17 @@ class Driver:
             if step.get("provider") != "anthropic":
                 pytest.fail("abort_after_ms needs an async client per model: only ChatAnthropic has one here")
 
+            streaming = asyncio.Event()
+
             async def consume() -> None:
-                async for _ in model.astream(step["input"], config=config):
-                    pass
+                try:
+                    async for _ in model.astream(step["input"], config=config):
+                        streaming.set()
+                finally:
+                    streaming.set()
 
             task = asyncio.ensure_future(consume())
+            await streaming.wait()  # a slow first call must not be aborted before it streams
             await asyncio.sleep(step["abort_after_ms"] / 1000)
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
