@@ -4667,7 +4667,8 @@ class Interaction:
 
     def _note_payload(self, value: Any) -> Any:
         """Pass ``value`` on, noting a payload in it before capture strips it."""
-        self._held_payload = self._held_payload or holds_payload(value)
+        if not self._held_payload and holds_payload(value):  # never writes False over another report's True
+            self._held_payload = True
         return value
 
     def _remember_tool_id(self, tool_call_id: str) -> None:

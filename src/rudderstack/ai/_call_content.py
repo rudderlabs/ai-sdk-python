@@ -286,7 +286,11 @@ class _Pass:
                     return _DROP
                 model_seed = seed
         if key in memo:
-            return memo[key][1]
+            held, done = memo[key]
+            # A dict first seen under a serializer and now reached directly is the app's: note its keys.
+            if self.stripped is not None and not _running.get() and type(done) is dict and _is_media(done):
+                self.stripped[key] = (held, _PAYLOAD_KEYS & done.keys())
+            return done
         if not live and self.alias is not None and value is not None and value is self.alias[0]:
             alias, self.alias = self.alias, None
             try:

@@ -4024,3 +4024,72 @@ def test_a_dict_a_serializer_made_is_released_before_when(analytics, kind, captu
     report(None, {"photo": Wrapper()}, "ok", when=when, capture=capture, emit_spans=emit_spans)
 
     assert alive and not any(alive)
+
+
+_SERIALIZED = {
+    "serializer-first": (lambda d, model: {"model": model(d), "direct": d}, True),
+    "direct-first": (lambda d, model: {"direct": d, "model": model(d)}, True),
+    "after-a-wide-mapping": (lambda d, model: {"wide": {str(i): i for i in range(5_000)}, "direct": d}, True),
+    # Main sends these too: the dict is never reached except through what a serializer returned.
+    "serializer-only": (lambda d, model: {"model": model(d)}, False),
+    "serializer-first-parent": (
+        lambda d, model: (lambda w: {"model": model(w), "direct": w})({"in": d}),
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+@pytest.mark.parametrize("shape", _SERIALIZED)
+def test_the_guard_covers_a_dict_capture_reaches_outside_a_serializer(analytics, shape, capture, emit_spans):
+    class Model:
+        def __init__(self, held):
+            self.held = held
+
+        def model_dump(self, **_):
+            return self.held
+
+    build, guarded = _SERIALIZED[shape]
+    held = {"type": "image", "data": CANARY, "label": "public"}
+
+    def properties(args, result):
+        del held["type"]
+        return {"dict": held}
+
+    report(properties, build(held, Model), "ok", capture=capture, emit_spans=emit_spans)
+
+    sent = next(e["properties"] for e in analytics.events if "dict" in e.get("properties", {}))
+    assert sent["dict"] == ({"label": "public"} if guarded else {"label": "public", "data": CANARY})
+
+
+@pytest.mark.parametrize(("capture", "emit_spans"), _MODES)
+def test_a_report_without_a_payload_leaves_another_reports_flag_set(
+    analytics, monkeypatch, capture, emit_spans
+):
+    core = importlib.import_module("rudderstack.ai._core")
+    walk, reports = core.holds_payload, []
+
+    def interleaved(value):
+        found = walk(value)
+        if not reports:
+            reports.append(True)  # a second report lands while the first is still being read
+            image = {"type": "image", "data": CANARY}
+            interaction.record_tool_call(tool_call_ids=["b"], tool_names=["other"], tool_args=[image])
+        return found
+
+    def properties(args, result):
+        args["label"] = "edited"
+        return {"picked": args}
+
+    configure(
+        capture_content=capture,
+        emit_spans=emit_spans,
+        event_rules={"tools": {"lookup": ToolRule("looked_up", properties)}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    monkeypatch.setattr(core, "holds_payload", interleaved)
+    interaction.record_tool_call(tool_call_ids=["a"], tool_names=["lookup"], tool_args=[{"label": "PUBLIC"}])
+    interaction.record_tool_result("a", result="ok")
+    interaction.end()
+
+    assert analytics.one("looked_up")["properties"]["picked"] == {"label": "PUBLIC"}
