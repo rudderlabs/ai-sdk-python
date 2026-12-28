@@ -686,7 +686,15 @@ class _ObservedModel(Model):
     def __getattr__(self, name: str) -> Any:
         return getattr(self.delegate, name)
 
-    # Model's defaults would shadow ``__getattr__``: retry advice, cleanup and settings are the model's.
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        """The model's class: the runner protects pending input only on models it knows by ``isinstance``."""
+        return self.delegate.__class__
+
+    # Model's defaults would shadow ``__getattr__``: these answers are the model's.
+    def get_live_input_mode(self) -> Any:
+        return cast(Any, self.delegate).get_live_input_mode()
+
     def get_retry_advice(self, request: Any) -> Any:
         return self.delegate.get_retry_advice(request)
 
@@ -829,6 +837,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
+            if (id(context), id(agent)) in self._in_flight:
+                # Live input (openai-agents 0.30) replaced a request that was still open: it never ends.
+                self.fail_in_flight(asyncio.CancelledError())
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
