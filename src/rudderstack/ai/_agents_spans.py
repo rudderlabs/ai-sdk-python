@@ -233,7 +233,12 @@ class AgentsIntegrationSpans:
             if isinstance(output, list) and output
             else None
         )
-        usage = get(response, "usage") or get(data, "usage")
+        # Task and turn spans carry totals that include sub-agents: only model calls report usage.
+        usage = (
+            get(response, "usage") or get(data, "usage")
+            if get(data, "type") in ("generation", "response")
+            else None
+        )
         from .openai_agents import _usage_fields
 
         fields = _usage_fields(usage)

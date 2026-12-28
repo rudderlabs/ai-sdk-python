@@ -696,6 +696,10 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
             assert not any(e["properties"]["span_name"] in ("Agent workflow", "turn") for e in spans)
         assert any(e["properties"]["span_name"] == "handoff" for e in spans)
         assert all(attrs(e)["rudderstack.span_source"] == "integration" for e in spans)
+        # Run and turn totals include sub-agents: on those spans they would repeat the calls' tokens.
+        with_usage = [e for e in spans if "input_tokens" in e["properties"]["gen_ai"]]
+        assert len(with_usage) == len(models)
+        assert all(e["properties"]["gen_ai"]["operation_name"] == "chat" for e in with_usage)
     finally:
         processor.shutdown()
         set_trace_processors([])
