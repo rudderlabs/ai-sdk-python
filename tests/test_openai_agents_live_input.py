@@ -9,7 +9,7 @@ import agents
 import httpx2
 import openai
 import pytest
-from agents import Agent, HostedMCPTool, ModelSettings, OpenAIProvider, RunConfig
+from agents import Agent, AgentHooks, HostedMCPTool, ModelSettings, OpenAIProvider, RunConfig
 from agents.exceptions import UserError
 
 from conftest import Recorder
@@ -130,6 +130,25 @@ async def test_a_steered_openai_request_counts_once(wrapped: bool, analytics: Re
 
     [response] = analytics.named("ai_response_received")
     assert (requests, response["properties"]["llm_call_count"]) == (2, 2)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_run_steered_before_its_request_counts_one_call(streamed: bool, analytics: Recorder) -> None:
+    queue = agents.RunInputQueue()
+
+    class SteerOnStart(AgentHooks[Any]):
+        steered = False
+
+        async def on_llm_start(self, *_: Any) -> None:
+            if not self.steered:
+                self.steered = True
+                queue.steer("use metric units")
+
+    agent = Agent(name="a", model=ScriptedModel(message("only")), hooks=SteerOnStart())
+    await _run(agent, RunConfig(input_queue=queue), streamed)
+
+    [response] = analytics.named("ai_response_received")
+    assert response["properties"]["llm_call_count"] == 1
 
 
 async def test_an_override_cannot_drop_a_tool_decision(analytics: Recorder) -> None:
