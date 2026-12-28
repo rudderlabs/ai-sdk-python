@@ -190,7 +190,8 @@ class AgentsIntegrationSpans:
         self.ids[key].span = handle
         self.ids[key].parent_id = parent_id
         # Models are observed in tracked runs only.
-        self.ids[key].run_call = _legacy_model_owner.get() is not None or running_interaction() is None
+        tracked = running_interaction()
+        self.ids[key].run_call = tracked is None or _legacy_model_owner.get() is _run_state(tracked)
         # A model span that took an OTel span's IDs keeps that span's parent too.
         if handle.otel_replaced:
             pass

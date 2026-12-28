@@ -783,6 +783,46 @@ async def test_agents_run_totals_stay_without_model_call_usage(nested: str | Non
         set_trace_processors([])
 
 
+async def test_a_tracked_run_inside_a_model_keeps_its_totals(analytics: Any) -> None:
+    from agents import Agent, set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_openai_agents import ScriptedModel, message
+
+    if not _agents_has_task_and_turn_spans():
+        pytest.skip("no run span before openai-agents 0.14")
+
+    async def direct(_context: Any, _agent: Any) -> str:
+        with generation_span(model="m", usage={"input_tokens": 3, "output_tokens": 1}):
+            return "Help"
+
+    inner = Agent(name="inner", instructions=direct, model=ScriptedModel(message("i")))
+
+    class Delegating(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            await tracked_run(inner, "hi", tracking={"user_id": "inner"})
+            return await super().get_response(*args, **kwargs)
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        await tracked_run(
+            Agent(name="outer", model=Delegating(message("o"))), "hi", tracking={"user_id": "u"}
+        )
+        runs = [
+            s
+            for e in analytics.named("ai_otel_span")
+            if (s := e["properties"])["span_name"] == "Agent workflow"
+        ]
+        assert [bool(s["gen_ai"].get("input_tokens")) for s in runs] == [True, True]
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
 async def test_agents_reused_span_id_never_hangs(analytics: Any) -> None:
     from rudderstack.ai._agents_spans import AgentsIntegrationSpans
 
